@@ -1,0 +1,45 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'com.ft.perftest'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.ft.perftest'
+        minSdkVersion 21
+        targetSdkVersion 34
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+        }
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+def guanceSdkVersions = rootProject.ext.sdkVersions
+
+dependencies {
+    implementation "com.cloudcare.ft.mobile.sdk.tracker.agent:ft-sdk:${guanceSdkVersions.ftSdk}"
+    implementation "com.cloudcare.ft.mobile.sdk.tracker.agent:ft-native:${guanceSdkVersions.ftNative}"
+    implementation "com.cloudcare.ft.mobile.sdk.tracker.agent:ft-session-replay:${guanceSdkVersions.ftSessionReplay}"
+    implementation "com.cloudcare.ft.mobile.sdk.tracker.agent:ft-session-replay-material:${guanceSdkVersions.ftSessionReplay}"
+    implementation "com.cloudcare.ft.mobile.sdk.tracker.agent:ft-session-replay-compose:${guanceSdkVersions.ftSessionReplay}"
+
+    implementation 'com.google.code.gson:gson:2.10.1'
+    implementation 'com.squareup.okhttp3:okhttp:4.5.0'
+    implementation 'androidx.fragment:fragment:1.6.1'
+    implementation 'com.google.android.material:material:1.8.0'
+    implementation files("${rootProject.ext.sdkSourceRoot}/tbs_sdk_thirdapp_v4.3.0.185_44085_sharewithdownloadwithfile_withoutGame_obfs_20210809_201442.jar")
+}
