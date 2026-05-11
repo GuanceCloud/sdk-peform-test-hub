@@ -1,0 +1,169 @@
+package com.ft.perftest;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+class PerfConfig {
+    static final String DEFAULT_RUM_APP_ID = "perf_offline_rum_app";
+
+    String datawayUrl = "";
+    String clientToken = "";
+    String datakitUrl = "";
+    String rumAppId = DEFAULT_RUM_APP_ID;
+    boolean enableLog = true;
+    boolean enableRum = true;
+    boolean enableTrace = true;
+    boolean enableSessionReplay = false;
+    boolean useFileDataStore = false;
+    boolean autoSync = false;
+    boolean compress = true;
+    boolean allowDestructive = false;
+    int pageSize = 10;
+    int syncSleepTimeMs = 100;
+    int durationSeconds = 10;
+    int lightRatePerSecond = 20;
+    int mediumRatePerSecond = 80;
+    int threadCount = 2;
+    String scenario = "all";
+
+    static PerfConfig load(Context context, Intent intent) {
+        PerfConfig config = new PerfConfig();
+        SharedPreferences sp = context.getSharedPreferences("perf_config", Context.MODE_PRIVATE);
+        config.datawayUrl = sp.getString("datawayUrl", config.datawayUrl);
+        config.clientToken = sp.getString("clientToken", config.clientToken);
+        config.datakitUrl = sp.getString("datakitUrl", config.datakitUrl);
+        config.rumAppId = sp.getString("rumAppId", config.rumAppId);
+        config.enableLog = sp.getBoolean("enableLog", config.enableLog);
+        config.enableRum = sp.getBoolean("enableRum", config.enableRum);
+        config.enableTrace = sp.getBoolean("enableTrace", config.enableTrace);
+        config.enableSessionReplay = sp.getBoolean("enableSessionReplay", config.enableSessionReplay);
+        config.useFileDataStore = sp.getBoolean("useFileDataStore", config.useFileDataStore);
+        config.autoSync = sp.getBoolean("autoSync", config.autoSync);
+        config.compress = sp.getBoolean("compress", config.compress);
+        config.allowDestructive = sp.getBoolean("allowDestructive", config.allowDestructive);
+        config.pageSize = sp.getInt("pageSize", config.pageSize);
+        config.syncSleepTimeMs = sp.getInt("syncSleepTimeMs", config.syncSleepTimeMs);
+        config.durationSeconds = sp.getInt("durationSeconds", config.durationSeconds);
+        config.lightRatePerSecond = sp.getInt("lightRatePerSecond", config.lightRatePerSecond);
+        config.mediumRatePerSecond = sp.getInt("mediumRatePerSecond", config.mediumRatePerSecond);
+        config.threadCount = sp.getInt("threadCount", config.threadCount);
+        config.scenario = sp.getString("scenario", config.scenario);
+        config.applyIntent(intent);
+        config.normalize();
+        return config;
+    }
+
+    void save(Context context) {
+        context.getSharedPreferences("perf_config", Context.MODE_PRIVATE)
+                .edit()
+                .putString("datawayUrl", datawayUrl)
+                .putString("clientToken", clientToken)
+                .putString("datakitUrl", datakitUrl)
+                .putString("rumAppId", rumAppId)
+                .putBoolean("enableLog", enableLog)
+                .putBoolean("enableRum", enableRum)
+                .putBoolean("enableTrace", enableTrace)
+                .putBoolean("enableSessionReplay", enableSessionReplay)
+                .putBoolean("useFileDataStore", useFileDataStore)
+                .putBoolean("autoSync", autoSync)
+                .putBoolean("compress", compress)
+                .putBoolean("allowDestructive", allowDestructive)
+                .putInt("pageSize", pageSize)
+                .putInt("syncSleepTimeMs", syncSleepTimeMs)
+                .putInt("durationSeconds", durationSeconds)
+                .putInt("lightRatePerSecond", lightRatePerSecond)
+                .putInt("mediumRatePerSecond", mediumRatePerSecond)
+                .putInt("threadCount", threadCount)
+                .putString("scenario", scenario)
+                .apply();
+    }
+
+    static PerfConfig defaults() {
+        return new PerfConfig();
+    }
+
+    private void applyIntent(Intent intent) {
+        if (intent == null || intent.getExtras() == null) {
+            return;
+        }
+        datawayUrl = intent.getStringExtra("dataway_url") != null ? intent.getStringExtra("dataway_url") : datawayUrl;
+        clientToken = intent.getStringExtra("client_token") != null ? intent.getStringExtra("client_token") : clientToken;
+        datakitUrl = intent.getStringExtra("datakit_url") != null ? intent.getStringExtra("datakit_url") : datakitUrl;
+        rumAppId = intent.getStringExtra("rum_app_id") != null ? intent.getStringExtra("rum_app_id") : rumAppId;
+        scenario = intent.getStringExtra("scenario") != null ? intent.getStringExtra("scenario") : scenario;
+        enableLog = intent.getBooleanExtra("enable_log", enableLog);
+        enableRum = intent.getBooleanExtra("enable_rum", enableRum);
+        enableTrace = intent.getBooleanExtra("enable_trace", enableTrace);
+        enableSessionReplay = intent.getBooleanExtra("enable_session_replay", enableSessionReplay);
+        useFileDataStore = intent.getBooleanExtra("enable_file_datastore", useFileDataStore);
+        autoSync = intent.getBooleanExtra("auto_sync", autoSync);
+        compress = intent.getBooleanExtra("compress", compress);
+        allowDestructive = intent.getBooleanExtra("allow_destructive", allowDestructive);
+        pageSize = intent.getIntExtra("page_size", pageSize);
+        syncSleepTimeMs = intent.getIntExtra("sync_sleep_time_ms", syncSleepTimeMs);
+        durationSeconds = intent.getIntExtra("duration_seconds", durationSeconds);
+        lightRatePerSecond = intent.getIntExtra("light_rate_per_second", lightRatePerSecond);
+        mediumRatePerSecond = intent.getIntExtra("medium_rate_per_second", mediumRatePerSecond);
+        int flatRate = intent.getIntExtra("rate_per_second", -1);
+        if (flatRate > 0) {
+            lightRatePerSecond = flatRate;
+            mediumRatePerSecond = flatRate;
+        }
+        threadCount = intent.getIntExtra("thread_count", threadCount);
+    }
+
+    void normalize() {
+        if (rumAppId == null || rumAppId.trim().isEmpty()) {
+            rumAppId = DEFAULT_RUM_APP_ID;
+        }
+        pageSize = Math.max(1, pageSize);
+        syncSleepTimeMs = Math.max(0, Math.min(5000, syncSleepTimeMs));
+        durationSeconds = Math.max(1, durationSeconds);
+        lightRatePerSecond = Math.max(1, lightRatePerSecond);
+        mediumRatePerSecond = Math.max(1, mediumRatePerSecond);
+        threadCount = Math.max(1, Math.min(8, threadCount));
+    }
+
+    JSONObject toJson() throws JSONException {
+        JSONObject json = new JSONObject();
+        json.put("dataway_url_present", !isBlank(datawayUrl));
+        json.put("client_token_present", !isBlank(clientToken));
+        json.put("datakit_url_present", !isBlank(datakitUrl));
+        json.put("rum_app_id", rumAppId);
+        json.put("enable_log", enableLog);
+        json.put("enable_rum", enableRum);
+        json.put("enable_trace", enableTrace);
+        json.put("enable_session_replay", enableSessionReplay);
+        json.put("use_file_datastore", useFileDataStore);
+        json.put("auto_sync", autoSync);
+        json.put("page_size", pageSize);
+        json.put("sync_sleep_time_ms", syncSleepTimeMs);
+        json.put("compress", compress);
+        json.put("duration_seconds", durationSeconds);
+        json.put("light_rate_per_second", lightRatePerSecond);
+        json.put("medium_rate_per_second", mediumRatePerSecond);
+        json.put("thread_count", threadCount);
+        json.put("allow_destructive", allowDestructive);
+        json.put("scenario", scenario);
+        return json;
+    }
+
+    String summaryText() {
+        return "Log=" + enableLog
+                + ", RUM=" + enableRum
+                + ", Trace=" + enableTrace
+                + ", FileDataStore=" + useFileDataStore
+                + ", autoSync=" + autoSync
+                + ", duration=" + durationSeconds + "s"
+                + ", rates=" + lightRatePerSecond + "/" + mediumRatePerSecond + "/s"
+                + ", threads=" + threadCount;
+    }
+
+    static boolean isBlank(String value) {
+        return value == null || value.trim().isEmpty();
+    }
+}

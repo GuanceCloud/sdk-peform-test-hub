@@ -1,0 +1,2 @@
+-keep class com.ft.sdk.** { *; }
+-keep class com.ft.perftest.** { *; }
