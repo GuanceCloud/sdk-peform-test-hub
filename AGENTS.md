@@ -50,6 +50,14 @@ Run commands from `android/ft-perf-test-app` unless noted otherwise.
 - Collect host-side Android metrics while the app is running:
   `tools/perf/collect_android_metrics.sh <run_id> [out_dir]`
 
+## Release And Tagging
+
+- Follow the root `README.md` release and tagging rules.
+- Keep `CHANGELOG.md` as one reverse-chronological repository timeline.
+- Use annotated repository-level tags by default: `v<major>.<minor>.<patch>`.
+- Only introduce platform-specific tags after documenting that platform's
+  independent release cadence.
+
 ## App Entry Points
 
 - `MainActivity.java`: simple native Android UI, configuration form, run history,
