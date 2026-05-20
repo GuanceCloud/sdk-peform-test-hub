@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+if [ -z "${BASH_VERSION:-}" ]; then
+  exec bash "$0" "$@"
+fi
+
 set -euo pipefail
 
 PACKAGE_NAME="${PACKAGE_NAME:-com.ft.perftest}"
@@ -61,8 +65,15 @@ if [[ -n "${DEVICE_SERIAL}" ]]; then
   ADB+=("-s" "${DEVICE_SERIAL}")
 fi
 
+list_remote_runs() {
+  "${ADB[@]}" shell "ls ${REMOTE_ROOT} 2>/dev/null" \
+    | tr -d '\r' \
+    | sed '/^[[:space:]]*$/d' \
+    | sed '/\.zip$/d'
+}
+
 if [[ -z "${RUN_ID}" ]]; then
-  RUN_ID="$("${ADB[@]}" shell "ls -1t ${REMOTE_ROOT} 2>/dev/null | head -n 1" | tr -d '\r')"
+  RUN_ID="$(list_remote_runs | sort -r | head -n 1)"
 fi
 
 if [[ -z "${RUN_ID}" ]]; then

@@ -9,22 +9,24 @@ import org.json.JSONObject;
 
 class PerfConfig {
     static final String DEFAULT_RUM_APP_ID = "perf_offline_rum_app";
+    static final String DEFAULT_HTTP_REQUEST_URL = "https://example.com/";
 
     String datawayUrl = "";
     String clientToken = "";
     String datakitUrl = "";
+    String httpRequestUrl = DEFAULT_HTTP_REQUEST_URL;
     String rumAppId = DEFAULT_RUM_APP_ID;
     boolean enableLog = true;
     boolean enableRum = true;
     boolean enableTrace = true;
-    boolean enableSessionReplay = false;
-    boolean useFileDataStore = false;
-    boolean autoSync = false;
+    boolean enableSessionReplay = true;
+    boolean useFileDataStore = true;
+    boolean autoSync = true;
     boolean compress = true;
     boolean allowDestructive = false;
     int pageSize = 10;
-    int syncSleepTimeMs = 100;
-    int durationSeconds = 10;
+    int syncSleepTimeMs = 0;
+    int durationSeconds = 60;
     int lightRatePerSecond = 20;
     int mediumRatePerSecond = 80;
     int threadCount = 2;
@@ -36,6 +38,7 @@ class PerfConfig {
         config.datawayUrl = sp.getString("datawayUrl", config.datawayUrl);
         config.clientToken = sp.getString("clientToken", config.clientToken);
         config.datakitUrl = sp.getString("datakitUrl", config.datakitUrl);
+        config.httpRequestUrl = sp.getString("httpRequestUrl", config.httpRequestUrl);
         config.rumAppId = sp.getString("rumAppId", config.rumAppId);
         config.enableLog = sp.getBoolean("enableLog", config.enableLog);
         config.enableRum = sp.getBoolean("enableRum", config.enableRum);
@@ -63,6 +66,7 @@ class PerfConfig {
                 .putString("datawayUrl", datawayUrl)
                 .putString("clientToken", clientToken)
                 .putString("datakitUrl", datakitUrl)
+                .putString("httpRequestUrl", httpRequestUrl)
                 .putString("rumAppId", rumAppId)
                 .putBoolean("enableLog", enableLog)
                 .putBoolean("enableRum", enableRum)
@@ -93,6 +97,11 @@ class PerfConfig {
         datawayUrl = intent.getStringExtra("dataway_url") != null ? intent.getStringExtra("dataway_url") : datawayUrl;
         clientToken = intent.getStringExtra("client_token") != null ? intent.getStringExtra("client_token") : clientToken;
         datakitUrl = intent.getStringExtra("datakit_url") != null ? intent.getStringExtra("datakit_url") : datakitUrl;
+        String intentHttpUrl = intent.getStringExtra("http_request_url");
+        if (intentHttpUrl == null) {
+            intentHttpUrl = intent.getStringExtra("http_url");
+        }
+        httpRequestUrl = intentHttpUrl != null ? intentHttpUrl : httpRequestUrl;
         rumAppId = intent.getStringExtra("rum_app_id") != null ? intent.getStringExtra("rum_app_id") : rumAppId;
         scenario = intent.getStringExtra("scenario") != null ? intent.getStringExtra("scenario") : scenario;
         enableLog = intent.getBooleanExtra("enable_log", enableLog);
@@ -120,6 +129,11 @@ class PerfConfig {
         if (rumAppId == null || rumAppId.trim().isEmpty()) {
             rumAppId = DEFAULT_RUM_APP_ID;
         }
+        if (httpRequestUrl == null || httpRequestUrl.trim().isEmpty()) {
+            httpRequestUrl = DEFAULT_HTTP_REQUEST_URL;
+        } else {
+            httpRequestUrl = httpRequestUrl.trim();
+        }
         pageSize = Math.max(1, pageSize);
         syncSleepTimeMs = Math.max(0, Math.min(5000, syncSleepTimeMs));
         durationSeconds = Math.max(1, durationSeconds);
@@ -133,6 +147,7 @@ class PerfConfig {
         json.put("dataway_url_present", !isBlank(datawayUrl));
         json.put("client_token_present", !isBlank(clientToken));
         json.put("datakit_url_present", !isBlank(datakitUrl));
+        json.put("http_request_url_present", !isBlank(httpRequestUrl));
         json.put("rum_app_id", rumAppId);
         json.put("enable_log", enableLog);
         json.put("enable_rum", enableRum);
@@ -158,6 +173,7 @@ class PerfConfig {
                 + ", Trace=" + enableTrace
                 + ", FileDataStore=" + useFileDataStore
                 + ", autoSync=" + autoSync
+                + ", HTTP=" + (isBlank(httpRequestUrl) ? "empty" : "configured")
                 + ", duration=" + durationSeconds + "s"
                 + ", rates=" + lightRatePerSecond + "/" + mediumRatePerSecond + "/s"
                 + ", threads=" + threadCount;

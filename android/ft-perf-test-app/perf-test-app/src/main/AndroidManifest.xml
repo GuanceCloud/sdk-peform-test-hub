@@ -9,6 +9,7 @@
         android:allowBackup="false"
         android:label="FT Perf Test"
         android:resizeableActivity="true"
+        android:usesCleartextTraffic="true"
         android:theme="@style/AppTheme">
         <activity
             android:name=".MainActivity"

@@ -90,6 +90,7 @@ public class MainActivity extends Activity {
         root.addView(button("Configuration", v -> showConfig()));
         root.addView(button("History", v -> showHistory()));
         root.addView(button("Export Latest Zip", v -> exportLatest()));
+        root.addView(button("Exit App", v -> exitApp()));
 
         statusView = text(runner != null && runner.isRunning() ? "Run active" : "Idle");
         logView = text("");
@@ -115,6 +116,7 @@ public class MainActivity extends Activity {
             }
         }));
         root.addView(button("Home", v -> showHome()));
+        root.addView(button("Exit App", v -> exitApp()));
         root.addView(section("Progress"));
         root.addView(logView);
         setContent(root);
@@ -127,6 +129,7 @@ public class MainActivity extends Activity {
         EditText dataway = input("Dataway URL", config.datawayUrl, false);
         EditText token = input("Client Token", config.clientToken, true);
         EditText datakit = input("Datakit URL", config.datakitUrl, false);
+        EditText httpRequest = input("HTTP Request URL", config.httpRequestUrl, false);
         EditText rum = input("RUM App ID", config.rumAppId, false);
         EditText duration = input("Duration seconds", String.valueOf(config.durationSeconds), false);
         duration.setInputType(InputType.TYPE_CLASS_NUMBER);
@@ -154,6 +157,7 @@ public class MainActivity extends Activity {
         addInput(root, "Dataway URL", "SDK intake endpoint. Leave empty for offline result generation.", dataway);
         addInput(root, "Client Token", "Token used with Dataway URL. Keep private.", token);
         addInput(root, "Datakit URL", "Local Datakit endpoint. Used when Dataway URL is empty.", datakit);
+        addInput(root, "HTTP Request URL", "Real GET endpoint used by OkHttp resource scenarios.", httpRequest);
         addInput(root, "RUM App ID", "RUM application identifier written into generated test data.", rum);
 
         root.addView(section("Stress"));
@@ -180,6 +184,7 @@ public class MainActivity extends Activity {
             config.datawayUrl = dataway.getText().toString();
             config.clientToken = token.getText().toString();
             config.datakitUrl = datakit.getText().toString();
+            config.httpRequestUrl = httpRequest.getText().toString();
             config.rumAppId = rum.getText().toString();
             config.durationSeconds = parseInt(duration, config.durationSeconds);
             config.lightRatePerSecond = parseInt(lightRate, config.lightRatePerSecond);
@@ -282,6 +287,14 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             Toast.makeText(this, "Export failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void exitApp() {
+        if (runner != null) {
+            runner.shutdown();
+            runner = null;
+        }
+        finishAndRemoveTask();
     }
 
     private void appendLog(String message) {

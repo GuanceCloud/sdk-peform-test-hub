@@ -1,0 +1,35 @@
+# macOS and IDE files
+.DS_Store
+.idea/
+*.iml
+
+# Gradle and Android build output
+.gradle/
+**/.gradle/
+build/
+**/build/
+.external-build/
+**/.external-build/
+local.properties
+
+# Android packaged/generated artifacts
+*.apk
+*.ap_
+*.aab
+*.aar
+*.dex
+*.class
+*.hprof
+
+# Performance test generated output
+/docs/
+perf-results/
+**/perf-results/
+perf-metrics/
+**/perf-metrics/
+sdk-inner.log
+ft-sdk-inner.log
+logcat.txt
+top.txt
+meminfo-*.txt
+gfxinfo-*.txt
