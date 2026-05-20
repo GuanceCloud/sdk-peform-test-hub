@@ -3,3 +3,13 @@
 build/
 local.properties
 *.iml
+.DS_Store
+.idea/
+perf-results/
+perf-metrics/
+tools/perf/perf-results/
+tools/perf/perf-metrics/
+*.apk
+*.ap_
+*.aab
+*.hprof
