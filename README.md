@@ -68,9 +68,10 @@ cd android/ft-perf-test-app
 ./gradlew :perf-test-app:assembleDebug
 ```
 
-The Android app depends on a local `ft-sdk-android` checkout for the TBS WebView
-JAR. Configure it through `android/ft-perf-test-app/local.properties`,
-`-PsdkSourceRoot=/path/to/ft-sdk-android`, or `FT_SDK_ANDROID_ROOT`.
+The Android app consumes Guance SDK artifacts from Maven. Its TBS WebView
+compatibility JAR is checked into the app module under
+`android/ft-perf-test-app/perf-test-app/libs/`, so a local `ft-sdk-android`
+source checkout is not required.
 
 ## License
 

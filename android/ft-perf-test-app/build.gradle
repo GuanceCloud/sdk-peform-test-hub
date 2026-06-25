@@ -1,18 +1,5 @@
 buildscript {
     ext {
-        def localProperties = new Properties()
-        def localPropertiesFile = file('local.properties')
-        if (localPropertiesFile.exists()) {
-            localPropertiesFile.withInputStream { localProperties.load(it) }
-        }
-        def siblingSdkSourceRoot = file("${rootDir}/../../../ft-sdk-android")
-        def defaultSdkSourceRoot = siblingSdkSourceRoot.exists()
-                ? siblingSdkSourceRoot
-                : file("${rootDir}/third_party/ft-sdk-android")
-        sdkSourceRoot = file(localProperties.getProperty('sdkSourceRoot')
-                ?: findProperty('sdkSourceRoot')
-                ?: System.getenv('FT_SDK_ANDROID_ROOT')
-                ?: defaultSdkSourceRoot)
         mavenPublishUrl = 'https://mvnrepo.jiagouyun.com/repository'
         sdkVersions = [
                 ftSdk                 : "1.7.2-alpha02",

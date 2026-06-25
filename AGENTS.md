@@ -32,9 +32,9 @@ Android/data/com.ft.perftest/files/ft-perf/<run_id>/
 - Java source/target compatibility for the app module is Java 8.
 - SDK artifact versions are configured in root `ext.sdkVersions` inside
   `android/ft-perf-test-app/build.gradle`.
-- `sdkSourceRoot` points at a local checkout of `ft-sdk-android` and is used for
-  the TBS WebView JAR dependency. Configure it in `local.properties`, with
-  `-PsdkSourceRoot=...`, or through `FT_SDK_ANDROID_ROOT`.
+- The app consumes Guance SDK artifacts from Maven. The TBS WebView JAR is
+  checked into `android/ft-perf-test-app/perf-test-app/libs/`; a local
+  `ft-sdk-android` source checkout is not required for this app.
 - `local.properties` may contain local SDK paths or private credentials. Do not
   commit it or print secrets.
 
@@ -107,9 +107,9 @@ new result fields.
   `python3 tools/perf/generate_perf_report.py <sample_run_dir>`.
 - For device-facing behavior, verify with `adb` on a real device or emulator
   when practical.
-- If validation cannot run because Gradle, Android SDK, local SDK checkout,
-  private Maven access, or device access is unavailable, report the exact command
-  attempted and the blocker.
+- If validation cannot run because Gradle, Android SDK, private Maven access, or
+  device access is unavailable, report the exact command attempted and the
+  blocker.
 
 ## Repository Hygiene
 

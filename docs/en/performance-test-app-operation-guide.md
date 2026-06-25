@@ -40,22 +40,16 @@ cd /path/to/ft-sdk-perform-test-hub/android/ft-perf-test-app
 
 All commands below assume this directory unless stated otherwise.
 
-### 1.3 Local Dependency Notes
+### 1.3 Dependency Notes
 
-The project uses a local Android SDK and a local SDK source checkout:
-
-```groovy
-sdkSourceRoot = file('/path/to/ft-sdk-android')
-```
-
-That path is used to locate the TBS WebView JAR:
+The app consumes Guance SDK artifacts from Maven. The TBS WebView compatibility
+JAR is checked into the app module:
 
 ```text
-tbs_sdk_thirdapp_v4.3.0.185_44085_sharewithdownloadwithfile_withoutGame_obfs_20210809_201442.jar
+perf-test-app/libs/tbs_sdk_thirdapp_v4.3.0.185_44085_sharewithdownloadwithfile_withoutGame_obfs_20210809_201442.jar
 ```
 
-If the build cannot find the JAR, confirm that the local `ft-sdk-android`
-checkout exists or adjust `sdkSourceRoot` in `android/ft-perf-test-app/build.gradle`.
+A local `ft-sdk-android` source checkout is not required for this app.
 
 ## 2. Build The APK
 
@@ -466,8 +460,8 @@ private Maven repository. Confirm network and proxy settings, then retry:
 
 ### 14.2 TBS JAR Not Found
 
-Confirm that `sdkSourceRoot` points to a local `ft-sdk-android` checkout that
-contains the TBS JAR.
+Confirm that the checked-in TBS JAR exists under `perf-test-app/libs/`. If it is
+missing, restore it from version control before building.
 
 ### 14.3 `adb pull` Returns No Results
 

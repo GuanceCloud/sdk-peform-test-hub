@@ -55,25 +55,10 @@ Prepare the following locally:
 - Network access to Google Maven, Maven Central, and the SDK Maven repository
   configured by the project
 
-The project keeps a compile-time dependency on the TBS WebView JAR from a local
-`ft-sdk-android` checkout. Configure the SDK source root with one of these
-options:
-
-```properties
-# android/ft-perf-test-app/local.properties
-sdkSourceRoot=/absolute/path/to/ft-sdk-android
-```
-
-```bash
-./gradlew -PsdkSourceRoot=/absolute/path/to/ft-sdk-android :perf-test-app:assembleDebug
-```
-
-```bash
-FT_SDK_ANDROID_ROOT=/absolute/path/to/ft-sdk-android ./gradlew :perf-test-app:assembleDebug
-```
-
-If no value is configured, Gradle first tries a sibling checkout named
-`ft-sdk-android`, then falls back to `android/ft-perf-test-app/third_party/ft-sdk-android`.
+The project consumes Guance SDK artifacts from Maven. The TBS WebView
+compatibility dependency is checked into the app module under
+`android/ft-perf-test-app/perf-test-app/libs/`, so a local `ft-sdk-android`
+source checkout is not required for this app.
 
 Do not commit `local.properties`, real client tokens, private Dataway/Datakit
 addresses, APKs, build directories, or generated test results.
