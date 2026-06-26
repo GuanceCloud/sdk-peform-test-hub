@@ -65,61 +65,61 @@ addresses, APKs, build directories, or generated test results.
 
 ## Quick Start
 
-Enter the Android project directory:
+Build, install, and open the app UI:
 
 ```bash
 cd android/ft-perf-test-app
-```
-
-Build the debug APK:
-
-```bash
 ./gradlew :perf-test-app:assembleDebug
-```
-
-The debug APK is written to:
-
-```text
-.external-build/_perf-test-app/outputs/apk/debug/perf-test-app-debug.apk
-```
-
-Install and launch it:
-
-```bash
 adb install -r .external-build/_perf-test-app/outputs/apk/debug/perf-test-app-debug.apk
 adb shell am start -n com.ft.perftest/.MainActivity
 ```
 
-If multiple devices or emulators are connected, choose one from `adb devices`
-and add `-s <device_serial>` to the `adb install`, `adb shell`, and pull
-commands.
+The debug APK is written to
+`.external-build/_perf-test-app/outputs/apk/debug/perf-test-app-debug.apk`.
+If multiple devices or emulators are connected, use the serial-aware flow below.
+
+## Fastest Report Path
+
+Use this path for a single connected device when you want the fastest route from
+APK install to a generated HTML report.
+
+```bash
+cd android/ft-perf-test-app
+
+./gradlew :perf-test-app:assembleDebug
+adb install -r .external-build/_perf-test-app/outputs/apk/debug/perf-test-app-debug.apk
+
+adb shell am start -n com.ft.perftest/.MainActivity \
+  --es dataway_url "https://rum-openway-url" \
+  --es client_token "xxxx" \
+  --es rum_app_id "appid_xxxxx" \
+  --es scenario "all" \
+  --ez auto_run true
+
+bash tools/perf/pull_perf_run.sh
+python3 tools/perf/generate_perf_report.py
+```
+
+Wait until the app shows that the run has finished before pulling the result.
+The report is generated as `report.html` under the latest local run directory.
 
 ## Recommended End-To-End Flow
 
-Use this sequence when you want to build the app, run a test, pull the result,
-and generate reports from a clean terminal session. All commands run from the
-Android project directory:
+Use this variant when multiple devices or emulators are connected, or when you
+want to pass an explicit run directory into each report command.
 
 ```bash
 cd android/ft-perf-test-app
 adb devices
 DEVICE_SERIAL=<device_serial>
+
 ./gradlew :perf-test-app:assembleDebug
-```
-
-Install the APK:
-
-```bash
 adb -s "${DEVICE_SERIAL}" install -r .external-build/_perf-test-app/outputs/apk/debug/perf-test-app-debug.apk
-```
 
-For a single connected device, `-s "${DEVICE_SERIAL}"` can be omitted, but using
-the serial makes the flow work the same way when multiple devices are attached.
-
-Start the full automated test:
-
-```bash
 adb -s "${DEVICE_SERIAL}" shell am start -n com.ft.perftest/.MainActivity \
+  --es dataway_url "https://rum-openway-url" \
+  --es client_token "xxxx" \
+  --es rum_app_id "appid_xxxxx" \
   --ez auto_run true \
   --es scenario all \
   --ei duration_seconds 30 \
@@ -128,23 +128,10 @@ adb -s "${DEVICE_SERIAL}" shell am start -n com.ft.perftest/.MainActivity \
   --ei thread_count 2
 ```
 
-Wait until the app shows that the run has finished. Then pull the latest run and
-store its local path in `RUN_DIR`:
+After the run finishes, pull the latest run and generate reports:
 
 ```bash
-RUN_DIR="$(tools/perf/pull_perf_run.sh -s "${DEVICE_SERIAL}")"
-echo "${RUN_DIR}"
-```
-
-Confirm that the pulled run completed:
-
-```bash
-grep -n '"status"' "${RUN_DIR}/summary.json"
-```
-
-Generate the HTML data report and optional Word bottleneck report:
-
-```bash
+RUN_DIR="$(bash tools/perf/pull_perf_run.sh -s "${DEVICE_SERIAL}")"
 python3 tools/perf/generate_perf_report.py --lang en "${RUN_DIR}"
 python3 tools/perf/generate_perf_word_report.py --lang en "${RUN_DIR}"
 ```
