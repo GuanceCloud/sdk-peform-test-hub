@@ -153,8 +153,8 @@ The home screen provides these actions:
 - `Run All Tests`: runs compatibility and stress tests in sequence.
 - `Run Compatibility`: runs only compatibility cases.
 - `Run Stress`: runs only stress scenarios.
-- `Configuration`: configures upload endpoints, RUM app ID, duration, rates,
-  thread count, and SDK module switches.
+- `Configuration`: configures upload endpoints, RUM app ID, duration, workload
+  rates, Log/Trace sampling rates, thread count, and SDK module switches.
 - `History`: shows run directories stored on the device.
 - `Export Latest Zip`: exports the latest run result as a ZIP file.
 
@@ -214,6 +214,8 @@ Common intent arguments:
 | `thread_count` | int | Producer thread count, normalized to 1-8 |
 | `page_size` | int | SDK sync page size |
 | `sync_sleep_time_ms` | int | SDK sync interval, capped at 5000 ms |
+| `log_sampling_rate` | float | Log sampling rate, normalized to 0.0-1.0; pass with `--ef` |
+| `trace_sampling_rate` | float | Trace sampling rate, normalized to 0.0-1.0; pass with `--ef` |
 | `enable_log` | boolean | Enable Log |
 | `enable_rum` | boolean | Enable RUM |
 | `enable_trace` | boolean | Enable Trace |

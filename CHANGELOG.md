@@ -11,6 +11,9 @@ history.
 
 ### Android
 
+- Added configurable Log and Trace sampling rates for UI and ADB runs, and
+  surfaced sampling and device capacity details in HTML and Word reports.
+
 ### iOS
 
 ## 0.1.0 - 2026-05-20

@@ -57,7 +57,7 @@ HTML_TEXT = {
         "card_resource_samples": "Resource Samples",
         "card_compatibility": "Compatibility",
         "status_duration": "status={status}, duration={duration}",
-        "sdk_config_detail": "pageSize={page_size}, sleep={sleep_ms}ms",
+        "sdk_config_detail": "pageSize={page_size}, sleep={sleep_ms}ms, logSample={log_sample}, traceSample={trace_sample}",
         "stress_samples_value": "{count} samples",
         "completed_scenarios_detail": "{count} completed scenarios, records/sample≈{records_per_sample:.2f}",
         "baseline_detail": "actual={actual:.2f}/s, target={target:.0f}/s",
@@ -193,7 +193,7 @@ HTML_TEXT = {
         "card_resource_samples": "资源采样",
         "card_compatibility": "兼容性",
         "status_duration": "状态={status}, 耗时={duration}",
-        "sdk_config_detail": "pageSize={page_size}, sleep={sleep_ms}ms",
+        "sdk_config_detail": "pageSize={page_size}, sleep={sleep_ms}ms，Log采样={log_sample}，Trace采样={trace_sample}",
         "stress_samples_value": "{count} samples",
         "completed_scenarios_detail": "{count} 个完成场景，records/sample≈{records_per_sample:.2f}",
         "baseline_detail": "实际={actual:.2f}/s，目标={target:.0f}/s",
@@ -465,6 +465,13 @@ def fmt_elapsed_ms(value):
 def fmt_mb_value(value):
     try:
         return f"{float(value):.1f} MB"
+    except (TypeError, ValueError):
+        return ""
+
+
+def fmt_memory_mb(value):
+    try:
+        return f"{float(value):.0f} MB"
     except (TypeError, ValueError):
         return ""
 
@@ -1051,6 +1058,24 @@ def metric_card(label, value, detail=""):
     )
 
 
+def device_overview_text(device, lang):
+    lang = normalize_lang(lang)
+    memory_parts = []
+    total_mem = fmt_memory_mb(device.get("total_mem_mb"))
+    avail_mem = fmt_memory_mb(device.get("avail_mem_mb"))
+    memory_class = fmt_memory_mb(device.get("memory_class_mb"))
+    cpu_cores = fmt_count(device.get("cpu_core_count"))
+    if total_mem:
+        memory_parts.append(local_text(lang, f"RAM {total_mem}", f"RAM {total_mem}"))
+    if avail_mem:
+        memory_parts.append(local_text(lang, f"available {avail_mem}", f"可用 {avail_mem}"))
+    if memory_class:
+        memory_parts.append(local_text(lang, f"memoryClass {memory_class}", f"memoryClass {memory_class}"))
+    if cpu_cores:
+        memory_parts.append(local_text(lang, f"CPU {cpu_cores} cores", f"CPU {cpu_cores} 核"))
+    return ("; " if lang != "zh" else "；").join(memory_parts)
+
+
 def build_data_overview_html(run, summary, compat_rows, stress_rows, resource_summary, run_dir, lang):
     config = run.get("config", {}) if isinstance(run.get("config"), dict) else {}
     device = run.get("device", {}) if isinstance(run.get("device"), dict) else {}
@@ -1061,6 +1086,9 @@ def build_data_overview_html(run, summary, compat_rows, stress_rows, resource_su
     baseline_ratio = stress_ratio(baseline)
     ceiling_name, ceiling_row = max_actual_stress_row(sdk_rows)
     tier, tier_reason = device_tier(device, lang)
+    device_detail = device_overview_text(device, lang)
+    if tier_reason:
+        device_detail = f"{device_detail} ({tier}: {tier_reason})" if device_detail else f"{tier}: {tier_reason}"
     feature_labels = []
     for label, key in (("Log", "enable_log"), ("RUM", "enable_rum"), ("Trace", "enable_trace"), ("Session Replay", "enable_session_replay")):
         if config.get(key):
@@ -1080,6 +1108,8 @@ def build_data_overview_html(run, summary, compat_rows, stress_rows, resource_su
     sdk_config_detail = tr(lang, "sdk_config_detail").format(
         page_size=config.get("page_size", ""),
         sleep_ms=config.get("sync_sleep_time_ms", ""),
+        log_sample=config.get("log_sampling_rate", "1.0"),
+        trace_sample=config.get("trace_sampling_rate", "1.0"),
     )
     stress_data_value = tr(lang, "stress_samples_value").format(
         count=summary.get("stress_generated_count", "")
@@ -1114,7 +1144,7 @@ def build_data_overview_html(run, summary, compat_rows, stress_rows, resource_su
         metric_card(
             tr(lang, "card_device"),
             f"{device.get('model', '')} / API {device.get('api_level', '')}",
-            f"{tier}: {tier_reason}",
+            device_detail,
         ),
         metric_card(tr(lang, "card_sdk_modules"), feature_text, sdk_config_detail),
         metric_card(
@@ -1262,6 +1292,7 @@ def count_log_signals(run_dir, run_id):
 
 
 def device_tier(device, lang="en"):
+    lang = normalize_lang(lang)
     memory_class = as_float(device.get("memory_class_mb"), 0.0) or 0.0
     total_mem = as_float(device.get("total_mem_mb"), 0.0) or 0.0
     cpu_cores = as_float(device.get("cpu_core_count"), 0.0) or 0.0
@@ -1275,7 +1306,7 @@ def device_tier(device, lang="en"):
     if total_mem and total_mem <= 1536:
         low_signals.append(f"RAM {total_mem:.0f} MB")
     if cpu_cores and cpu_cores <= 4:
-        low_signals.append(f"{cpu_cores:.0f} cores")
+        low_signals.append(local_text(lang, f"{cpu_cores:.0f} cores", f"{cpu_cores:.0f} 核"))
     if api_level and api_level < 26:
         low_signals.append(f"API {api_level:.0f}")
     if "armeabi-v7a" in abi:

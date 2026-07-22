@@ -488,6 +488,7 @@ Required options:
 - Enable automatic sync
 - `pageSize`
 - `syncSleepTime`
+- Log and Trace sampling rates
 - Compression
 - Stress scenario, duration, rate, and thread count
 - Allow destructive tests such as Crash and ANR

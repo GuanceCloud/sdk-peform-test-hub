@@ -143,6 +143,10 @@ public class MainActivity extends Activity {
         pageSize.setInputType(InputType.TYPE_CLASS_NUMBER);
         EditText sleep = input("Sync sleep ms", String.valueOf(config.syncSleepTimeMs), false);
         sleep.setInputType(InputType.TYPE_CLASS_NUMBER);
+        EditText logSamplingRate = input("Log sampling rate", String.valueOf(config.logSamplingRate), false);
+        logSamplingRate.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        EditText traceSamplingRate = input("Trace sampling rate", String.valueOf(config.traceSamplingRate), false);
+        traceSamplingRate.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
 
         CheckBox enableLog = checkbox("Enable Log", config.enableLog);
         CheckBox enableRum = checkbox("Enable RUM", config.enableRum);
@@ -170,6 +174,10 @@ public class MainActivity extends Activity {
         addInput(root, "Page size", "SDK sync page size for each upload batch.", pageSize);
         addInput(root, "Sync sleep ms", "Delay between SDK sync batches.", sleep);
 
+        root.addView(section("Sampling"));
+        addInput(root, "Log sampling rate", "SDK Log sampling rate. Values are normalized to 0.0-1.0.", logSamplingRate);
+        addInput(root, "Trace sampling rate", "SDK Trace sampling rate. Values are normalized to 0.0-1.0.", traceSamplingRate);
+
         root.addView(section("SDK Switches"));
         root.addView(enableLog);
         root.addView(enableRum);
@@ -192,6 +200,8 @@ public class MainActivity extends Activity {
             config.threadCount = parseInt(threads, config.threadCount);
             config.pageSize = parseInt(pageSize, config.pageSize);
             config.syncSleepTimeMs = parseInt(sleep, config.syncSleepTimeMs);
+            config.logSamplingRate = parseFloat(logSamplingRate, config.logSamplingRate);
+            config.traceSamplingRate = parseFloat(traceSamplingRate, config.traceSamplingRate);
             config.enableLog = enableLog.isChecked();
             config.enableRum = enableRum.isChecked();
             config.enableTrace = enableTrace.isChecked();
@@ -407,6 +417,14 @@ public class MainActivity extends Activity {
     private int parseInt(EditText editText, int fallback) {
         try {
             return Integer.parseInt(editText.getText().toString().trim());
+        } catch (Exception ignored) {
+            return fallback;
+        }
+    }
+
+    private float parseFloat(EditText editText, float fallback) {
+        try {
+            return Float.parseFloat(editText.getText().toString().trim());
         } catch (Exception ignored) {
             return fallback;
         }

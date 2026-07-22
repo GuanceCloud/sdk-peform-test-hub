@@ -488,7 +488,7 @@ class PerfTestRunner {
 
         if (config.enableLog) {
             FTSdk.initLogWithConfig(new FTLoggerConfig()
-                    .setSamplingRate(1f)
+                    .setSamplingRate(config.logSamplingRate)
                     .setEnableCustomLog(true)
                     .setEnableConsoleLog(true)
                     .setEnableLinkRumData(config.enableRum)
@@ -514,7 +514,7 @@ class PerfTestRunner {
         }
         if (config.enableTrace) {
             FTSdk.initTraceWithConfig(new FTTraceConfig()
-                    .setSamplingRate(1f)
+                    .setSamplingRate(config.traceSamplingRate)
                     .setEnableAutoTrace(true)
                     .setEnableLinkRUMData(config.enableRum)
                     .setTraceType(TraceType.DDTRACE));

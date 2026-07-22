@@ -118,18 +118,20 @@ Open `Configuration` to edit:
 | `Client Token` | Dataway token | empty |
 | `Datakit URL` | Datakit URL | empty |
 | `RUM App ID` | RUM app ID | `perf_offline_rum_app` |
-| `Duration seconds` | Duration for each stress scenario | `10` |
+| `Duration seconds` | Duration for each stress scenario | `60` |
 | `Light rate / sec` | Light stress target rate | `20` |
 | `Medium rate / sec` | Medium stress target rate | `80` |
 | `Threads` | Producer thread count, normalized to at most 8 | `2` |
 | `Page size` | SDK sync page size | `10` |
-| `Sync sleep ms` | SDK sync interval | `100` |
+| `Sync sleep ms` | SDK sync interval | `0` |
+| `Log sampling rate` | Log sampling rate, normalized to 0.0-1.0 | `1.0` |
+| `Trace sampling rate` | Trace sampling rate, normalized to 0.0-1.0 | `1.0` |
 | `Enable Log` | Enable Log | on |
 | `Enable RUM` | Enable RUM | on |
 | `Enable Trace` | Enable Trace | on |
-| `Enable Session Replay init` | Try to initialize Session Replay | off |
-| `Use FileDataStore` | Use file-backed storage | off |
-| `Auto sync` | Enable automatic sync | off |
+| `Enable Session Replay init` | Try to initialize Session Replay | on |
+| `Use FileDataStore` | Use file-backed storage | on |
+| `Auto sync` | Enable automatic sync | on |
 | `Compress intake requests` | Compress upload requests | on |
 | `Allow destructive Crash/ANR triggers` | Allow destructive Crash/ANR triggers | off |
 
@@ -214,6 +216,17 @@ adb shell am start -n com.ft.perftest/.MainActivity \
   --ei light_rate_per_second 50 \
   --ei medium_rate_per_second 100 \
   --ei thread_count 4
+```
+
+Run with explicit Log and Trace sampling rates. Float extras use `--ef`; values
+outside 0.0-1.0 are normalized by the app:
+
+```bash
+adb shell am start -n com.ft.perftest/.MainActivity \
+  --ez auto_run true \
+  --es scenario stress \
+  --ef log_sampling_rate 0.5 \
+  --ef trace_sampling_rate 0.25
 ```
 
 Run with a real Dataway endpoint:

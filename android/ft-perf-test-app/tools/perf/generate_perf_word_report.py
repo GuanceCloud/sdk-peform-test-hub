@@ -182,6 +182,13 @@ def fmt_kb_as_mb(value):
     return f"{number / 1024:.1f} MB"
 
 
+def fmt_memory_mb(value):
+    number = as_float(value)
+    if number is None:
+        return ""
+    return f"{number:.0f} MB"
+
+
 def fmt_bytes_as_mb(value):
     number = as_float(value)
     if number is None:
@@ -343,6 +350,7 @@ def bool_text(value):
 
 
 def device_tier(device, lang):
+    lang = normalize_lang(lang)
     memory_class = as_float(device.get("memory_class_mb"), 0.0) or 0.0
     total_mem = as_float(device.get("total_mem_mb"), 0.0) or 0.0
     cpu_cores = as_float(device.get("cpu_core_count"), 0.0) or 0.0
@@ -356,7 +364,7 @@ def device_tier(device, lang):
     if total_mem and total_mem <= 1536:
         low_signals.append(f"RAM {total_mem:.0f} MB")
     if cpu_cores and cpu_cores <= 4:
-        low_signals.append(f"{cpu_cores:.0f} cores")
+        low_signals.append(localized(lang, f"{cpu_cores:.0f} cores", f"{cpu_cores:.0f} 核"))
     if api_level and api_level < 26:
         low_signals.append(f"API {api_level:.0f}")
     if "armeabi-v7a" in abi:
@@ -743,11 +751,33 @@ def build_analysis(run, summary, completed, resource_summary, log_signals, run_d
         if config.get(key):
             enabled.append(label)
     feature_switches = " / ".join(enabled) if enabled else localized(lang, "not recorded", "未记录")
-    sync_policy = f"autoSync={config.get('auto_sync')}, pageSize={config.get('page_size')}, sleep={config.get('sync_sleep_time_ms')}ms, compress={config.get('compress')}"
-    device_snapshot = (
-        f"{device.get('model', '')} / API {device.get('api_level', '')} / {device.get('abi', '')} / "
-        f"low_ram={device.get('low_ram', '')} / memoryClass={device.get('memory_class_mb', '')} MB"
+    sync_policy = (
+        f"autoSync={config.get('auto_sync')}, pageSize={config.get('page_size')}, "
+        f"sleep={config.get('sync_sleep_time_ms')}ms, compress={config.get('compress')}, "
+        f"logSample={config.get('log_sampling_rate', '1.0')}, traceSample={config.get('trace_sampling_rate', '1.0')}"
     )
+    device_snapshot_parts = []
+    model = device.get("model")
+    api_level = device.get("api_level")
+    abi = device.get("abi")
+    total_memory = fmt_memory_mb(device.get("total_mem_mb"))
+    cpu_cores = fmt_count(device.get("cpu_core_count"))
+    memory_class = fmt_memory_mb(device.get("memory_class_mb"))
+    if model:
+        device_snapshot_parts.append(str(model))
+    if api_level not in (None, ""):
+        device_snapshot_parts.append(f"API {api_level}")
+    if abi:
+        device_snapshot_parts.append(str(abi))
+    if total_memory:
+        device_snapshot_parts.append(f"RAM={total_memory}")
+    if cpu_cores:
+        device_snapshot_parts.append(f"CPU={cpu_cores} {localized(lang, 'cores', '核')}")
+    if "low_ram" in device:
+        device_snapshot_parts.append(f"low_ram={device.get('low_ram')}")
+    if memory_class:
+        device_snapshot_parts.append(f"memoryClass={memory_class}")
+    device_snapshot = " / ".join(device_snapshot_parts)
     sdk_versions = (
         f"agent {run.get('sdk_version', '')}, native {run.get('native_version', '')}, "
         f"session replay {run.get('session_replay_version', '')}"
@@ -1018,6 +1048,12 @@ def build_placeholder_values(run_dir, lang):
         "device_model": str(device.get("model", "")),
         "android_release": str(device.get("release", "")),
         "api_level": str(device.get("api_level", "")),
+        "device_total_memory": fmt_memory_mb(device.get("total_mem_mb")),
+        "device_available_memory": fmt_memory_mb(device.get("avail_mem_mb")),
+        "device_memory_class": fmt_memory_mb(device.get("memory_class_mb")),
+        "device_cpu_cores": fmt_count(device.get("cpu_core_count")),
+        "log_sampling_rate": str(config.get("log_sampling_rate", "1.0")),
+        "trace_sampling_rate": str(config.get("trace_sampling_rate", "1.0")),
         "sdk_version": str(run.get("sdk_version", "")),
         "native_version": str(run.get("native_version", "")),
         "session_replay_version": str(run.get("session_replay_version", "")),

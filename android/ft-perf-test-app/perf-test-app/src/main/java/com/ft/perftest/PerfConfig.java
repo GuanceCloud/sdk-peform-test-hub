@@ -24,6 +24,8 @@ class PerfConfig {
     boolean autoSync = true;
     boolean compress = true;
     boolean allowDestructive = false;
+    float logSamplingRate = 1f;
+    float traceSamplingRate = 1f;
     int pageSize = 10;
     int syncSleepTimeMs = 0;
     int durationSeconds = 60;
@@ -48,6 +50,8 @@ class PerfConfig {
         config.autoSync = sp.getBoolean("autoSync", config.autoSync);
         config.compress = sp.getBoolean("compress", config.compress);
         config.allowDestructive = sp.getBoolean("allowDestructive", config.allowDestructive);
+        config.logSamplingRate = sp.getFloat("logSamplingRate", config.logSamplingRate);
+        config.traceSamplingRate = sp.getFloat("traceSamplingRate", config.traceSamplingRate);
         config.pageSize = sp.getInt("pageSize", config.pageSize);
         config.syncSleepTimeMs = sp.getInt("syncSleepTimeMs", config.syncSleepTimeMs);
         config.durationSeconds = sp.getInt("durationSeconds", config.durationSeconds);
@@ -76,6 +80,8 @@ class PerfConfig {
                 .putBoolean("autoSync", autoSync)
                 .putBoolean("compress", compress)
                 .putBoolean("allowDestructive", allowDestructive)
+                .putFloat("logSamplingRate", logSamplingRate)
+                .putFloat("traceSamplingRate", traceSamplingRate)
                 .putInt("pageSize", pageSize)
                 .putInt("syncSleepTimeMs", syncSleepTimeMs)
                 .putInt("durationSeconds", durationSeconds)
@@ -112,6 +118,8 @@ class PerfConfig {
         autoSync = intent.getBooleanExtra("auto_sync", autoSync);
         compress = intent.getBooleanExtra("compress", compress);
         allowDestructive = intent.getBooleanExtra("allow_destructive", allowDestructive);
+        logSamplingRate = getFloatExtra(intent, "log_sampling_rate", logSamplingRate);
+        traceSamplingRate = getFloatExtra(intent, "trace_sampling_rate", traceSamplingRate);
         pageSize = intent.getIntExtra("page_size", pageSize);
         syncSleepTimeMs = intent.getIntExtra("sync_sleep_time_ms", syncSleepTimeMs);
         durationSeconds = intent.getIntExtra("duration_seconds", durationSeconds);
@@ -140,6 +148,8 @@ class PerfConfig {
         lightRatePerSecond = Math.max(1, lightRatePerSecond);
         mediumRatePerSecond = Math.max(1, mediumRatePerSecond);
         threadCount = Math.max(1, Math.min(8, threadCount));
+        logSamplingRate = clampSamplingRate(logSamplingRate);
+        traceSamplingRate = clampSamplingRate(traceSamplingRate);
     }
 
     JSONObject toJson() throws JSONException {
@@ -150,8 +160,10 @@ class PerfConfig {
         json.put("http_request_url_present", !isBlank(httpRequestUrl));
         json.put("rum_app_id", rumAppId);
         json.put("enable_log", enableLog);
+        json.put("log_sampling_rate", logSamplingRate);
         json.put("enable_rum", enableRum);
         json.put("enable_trace", enableTrace);
+        json.put("trace_sampling_rate", traceSamplingRate);
         json.put("enable_session_replay", enableSessionReplay);
         json.put("use_file_datastore", useFileDataStore);
         json.put("auto_sync", autoSync);
@@ -171,6 +183,8 @@ class PerfConfig {
         return "Log=" + enableLog
                 + ", RUM=" + enableRum
                 + ", Trace=" + enableTrace
+                + ", logSamplingRate=" + logSamplingRate
+                + ", traceSamplingRate=" + traceSamplingRate
                 + ", FileDataStore=" + useFileDataStore
                 + ", autoSync=" + autoSync
                 + ", HTTP=" + (isBlank(httpRequestUrl) ? "empty" : "configured")
@@ -181,5 +195,38 @@ class PerfConfig {
 
     static boolean isBlank(String value) {
         return value == null || value.trim().isEmpty();
+    }
+
+    private static float getFloatExtra(Intent intent, String key, float fallback) {
+        if (!intent.hasExtra(key)) {
+            return fallback;
+        }
+        Object raw = intent.getExtras() == null ? null : intent.getExtras().get(key);
+        if (raw instanceof Number) {
+            return ((Number) raw).floatValue();
+        }
+        if (raw instanceof String) {
+            String value = ((String) raw).trim();
+            if (isBlank(value)) {
+                return fallback;
+            }
+            try {
+                return Float.parseFloat(value);
+            } catch (NumberFormatException ignored) {
+                return fallback;
+            }
+        }
+        try {
+            return intent.getFloatExtra(key, fallback);
+        } catch (ClassCastException ignored) {
+            return fallback;
+        }
+    }
+
+    private static float clampSamplingRate(float value) {
+        if (Float.isNaN(value)) {
+            return 1f;
+        }
+        return Math.max(0f, Math.min(1f, value));
     }
 }
