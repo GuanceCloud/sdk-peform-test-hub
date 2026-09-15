@@ -1,0 +1,247 @@
+#import "PerfRunner.h"
+#import "SDKAdapter.h"
+#import "PerfMetrics.h"
+#import <sys/utsname.h>
+#import <TargetConditionals.h>
+
+@interface PerfRunner ()
+@property(atomic) BOOL running, stopRequested;
+@property(nonatomic) BOOL hasStartedSDK;
+@property(atomic) NSString *phase;
+@property(atomic) double measurementStarted;
+@property RunStore *store;
+@property SDKAdapter *adapter;
+@property PerfConfig *config;
+@property PerfMetrics *metrics;
+@property NSURLSession *session;
+@property NSString *scenario;
+@property NSMutableDictionary *metadata, *histogram;
+@property NSMutableArray *compatibility;
+@property double runStarted, measureStarted, apiSum, apiMax;
+@property NSUInteger generated, errors, logs, actions, resources, rumErrors, httpSuccess, httpFailures, httpBytes, apiCount, traceHeaderRequests;
+@end
+@implementation PerfRunner
+- (void)notify:(NSString *)message { dispatch_async(dispatch_get_main_queue(), ^{ if (self.progress) self.progress(message); }); }
+- (void)recordAPI:(void (^)(void))call {
+    double started = PerfNow(); call(); double ns = (PerfNow() - started)*1e9;
+    // Fixed logarithmic histogram: quantile upper edges have <=5% relative bin error.
+    NSInteger bucket = ns > 1 ? (NSInteger)ceil(log(ns)/log(1.05)) : 0;
+    @synchronized (self) { self.apiCount++; self.apiSum += ns; self.apiMax = MAX(self.apiMax, ns);
+        NSString *key = [@(bucket) stringValue]; self.histogram[key] = @([self.histogram[key] unsignedIntegerValue]+1); }
+}
+- (id)percentile:(double)p {
+    if (!self.apiCount) return NSNull.null;
+    NSArray *keys = [self.histogram.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) { return [@([a integerValue]) compare:@([b integerValue])]; }];
+    NSUInteger target = (NSUInteger)ceil(p*self.apiCount), cumulative = 0;
+    for (NSString *key in keys) { cumulative += [self.histogram[key] unsignedIntegerValue]; if (cumulative >= target) return @(MIN(self.apiMax, pow(1.05, key.integerValue))); }
+    return @(self.apiMax);
+}
+- (void)compat:(NSString *)caseID status:(NSString *)status reason:(NSString *)reason {
+    NSDictionary *row = @{@"run_id":self.store.runID, @"case_id":caseID, @"name":caseID, @"status":status, @"reason":reason,
+                          @"start_time_ms":PerfWallTime(), @"duration_ms":@0, @"details":@{}};
+    [self.compatibility addObject:row]; [self.store append:@"compatibility.jsonl" object:row];
+}
+- (void)start:(PerfConfig *)config scenario:(NSString *)scenario baselineRate:(NSInteger)baselineRate {
+    NSAssert(NSThread.isMainThread, @"Runner start must be on main thread");
+    if (self.running) return;
+    if (![@[@"baseline", @"sdk_light", @"sdk_medium"] containsObject:scenario]) { [self notify:@"Invalid scenario"]; return; }
+    if ([scenario isEqual:@"baseline"] && SDKAdapter.hasInitializedInProcess) { [self notify:@"Relaunch the app before a clean SDK-off baseline"]; return; }
+    NSError *connectionError;
+    if (![config validateConnection:&connectionError]) { [self notify:connectionError.localizedDescription]; return; }
+    self.running = YES; self.stopRequested = NO; self.config = config; self.scenario = scenario;
+    self.phase = @"warmup"; self.measurementStarted = 0;
+    self.generated = self.errors = self.logs = self.actions = self.resources = self.rumErrors = self.httpSuccess = self.httpFailures = self.httpBytes = self.apiCount = self.traceHeaderRequests = 0;
+    self.apiSum = self.apiMax = 0; self.histogram = [NSMutableDictionary new]; self.compatibility = [NSMutableArray new];
+    NSString *runID = [NSString stringWithFormat:@"%@-%@", PerfWallTime(), NSUUID.UUID.UUIDString.lowercaseString];
+    self.store = self.runParentDirectory ? [[RunStore alloc] initWithRunID:runID parentDirectory:self.runParentDirectory] : [[RunStore alloc] initWithRunID:runID]; self.runStarted = PerfNow();
+    struct utsname system; uname(&system);
+    NSInteger rate = [scenario isEqual:@"sdk_medium"] ? [config.workload[@"medium_rate_per_second"] integerValue] : [config.workload[@"light_rate_per_second"] integerValue];
+    if ([scenario isEqual:@"baseline"] && baselineRate > 0) rate = baselineRate;
+    UIDevice.currentDevice.batteryMonitoringEnabled = YES;
+#if DEBUG
+    NSString *buildType = @"debug";
+#else
+    NSString *buildType = @"release";
+#endif
+    NSString *workloadID = NSProcessInfo.processInfo.environment[@"FT_PERF_HTTP_WORKLOAD_ID"];
+    if (!workloadID.length && [config.requestURL isEqual:@"https://example.com/"]) workloadID = @"example_com_uncontrolled_public_response";
+    self.metadata = [@{@"schema_version":@2, @"run_id":runID, @"platform":@"ios", @"native_platform":@"ios", @"scenario":scenario,
+        @"start_time_ms":PerfWallTime(), @"package":NSBundle.mainBundle.bundleIdentifier, @"sdk_version":@"1.6.8-alpha.5",
+        @"session_replay_version":@"1.6.8-alpha.5", @"requested_config":config.redacted,
+        @"device":@{@"model":[NSString stringWithUTF8String:system.machine], @"os_version":UIDevice.currentDevice.systemVersion,
+                     @"cpu_core_count":@(NSProcessInfo.processInfo.activeProcessorCount), @"simulator":TARGET_OS_SIMULATOR ? @YES : @NO,
+                     @"display_maximum_fps":@(UIScreen.mainScreen.maximumFramesPerSecond)},
+        @"environment":@{@"thermal_state":@(NSProcessInfo.processInfo.thermalState), @"low_power_mode":@(NSProcessInfo.processInfo.lowPowerModeEnabled),
+                          @"battery_level":@(UIDevice.currentDevice.batteryLevel)},
+        @"build_type":buildType, @"http_workload_id":workloadID ?: NSNull.null,
+        @"matrix_case_id":NSProcessInfo.processInfo.environment[@"FT_PERF_MATRIX_CASE_ID"] ?: NSNull.null,
+        @"baseline_run_id":NSProcessInfo.processInfo.environment[@"FT_PERF_BASELINE_RUN_ID"] ?: NSNull.null,
+        @"cache_isolation":NSProcessInfo.processInfo.environment[@"FT_PERF_CACHE_ISOLATION"] ?: @"unverified",
+        @"performance_eligible":(!TARGET_OS_SIMULATOR && [buildType isEqual:@"release"]) ? @YES : @NO,
+        @"config":@{@"duration_seconds":config.workload[@"duration_seconds"], @"thread_count":config.workload[@"thread_count"],
+                     @"rate_per_second":@(rate), @"enable_log":config.modules[@"log"], @"enable_rum":config.modules[@"rum"],
+                     @"enable_trace":config.modules[@"trace"], @"enable_session_replay":config.modules[@"replay"],
+                     @"log_sampling_rate":@([config.sdk[@"FTLoggerConfig"][@"sampleRate"] doubleValue]/100),
+                     @"trace_sampling_rate":@([config.sdk[@"FTTraceConfig"][@"sampleRate"] doubleValue]/100),
+                     @"page_size":config.sdk[@"FTSDKConfig"][@"syncPageSize"], @"sync_sleep_time_ms":config.sdk[@"FTSDKConfig"][@"syncSleepTime"],
+                     @"compress":config.sdk[@"FTSDKConfig"][@"compressIntakeRequests"]},
+        @"capabilities":@{@"sdk_inner_log":@{@"status":@"unavailable", @"reason":@"No public log-to-file callback integrated"}}
+    } mutableCopy];
+    if (self.comparisonID) {
+        self.metadata[@"comparison_id"] = self.comparisonID;
+        self.metadata[@"matrix_case_id"] = self.comparisonCaseID;
+        self.metadata[@"baseline_run_id"] = self.comparisonBaselineID ?: NSNull.null;
+        self.metadata[@"cache_isolation"] = @"same_process_preserved";
+        self.metadata[@"performance_eligible"] = @NO;
+    }
+    [self.store write:@"run.json" object:self.metadata];
+    [self.store write:@"summary.json" object:@{@"run_id":runID, @"status":@"running"}];
+    BOOL sdkOn = ![scenario isEqual:@"baseline"];
+    self.adapter = [SDKAdapter new];
+    @try {
+        if (sdkOn) {
+            self.hasStartedSDK = YES; [self.adapter start:config];
+            self.metadata[@"effective_config"] = self.adapter.effective;
+            [self compat:@"sdk.init" status:@"passed" reason:@"Public initialization returned; ingestion not inferred"];
+            if ([config.modules[@"rum"] boolValue]) [self.adapter startView:scenario runID:runID];
+        } else { self.metadata[@"effective_config"] = @{@"sdk_initialized":@NO}; [self compat:@"sdk.init" status:@"skipped" reason:@"Clean SDK-off baseline"]; }
+    } @catch (NSException *exception) {
+        [self compat:@"sdk.init" status:@"failed" reason:exception.name];
+        self.stopRequested = YES; [self finish:@"failed"]; return;
+    }
+    [self.store write:@"run.json" object:self.metadata];
+    [self compat:@"destructive.crash_anr" status:@"skipped" reason:@"Configuration only; no crash, ANR or freeze triggered"];
+    [self compat:@"storage.file_datastore" status:@"unsupported" reason:@"No iOS Android FileDataStore equivalent"];
+    [self compat:@"network.upload" status:@"skipped" reason:config.datakitURL.length || config.datawayURL.length ? @"Upload requires independent server evidence; API returns are not proof" : @"Offline connection"];
+    self.metrics = [[PerfMetrics alloc] initWithStore:self.store scenario:scenario interval:[config.profile[@"measurement"][@"sample_interval_ms"] doubleValue]/1000];
+    [self.metrics start];
+    NSURLSessionConfiguration *sessionConfig = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    sessionConfig.timeoutIntervalForRequest = 5; sessionConfig.timeoutIntervalForResource = 5;
+    sessionConfig.URLCache = nil; sessionConfig.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    self.session = [NSURLSession sessionWithConfiguration:sessionConfig];
+    [self notify:[NSString stringWithFormat:@"Warmup · %@ · %@", scenario, runID]];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [self producePhase:@"warmup" seconds:[config.workload[@"warmup_seconds"] doubleValue] rate:rate sdk:sdkOn];
+        [self resetCounters];
+        if (!self.stopRequested) {
+            dispatch_sync(dispatch_get_main_queue(), ^{
+                self.metrics.phase = @"measured";
+                if (sdkOn && [config.modules[@"replay"] boolValue]) {
+                    BOOL expected = [config.sdk[@"FTRumConfig"][@"sampleRate"] intValue] == 100 && [config.sdk[@"FTSessionReplayConfig"][@"sampleRate"] intValue] == 100;
+                    [self compat:@"replay.rum_context" status:[self.adapter hasReplayContext] ? @"passed" : expected ? @"failed" : @"skipped" reason:@"Public recorder context probe; unsampled sessions have no context. This does not prove image upload."];
+                }
+            });
+            [self resetCounters]; self.measureStarted = PerfNow(); self.measurementStarted = self.measureStarted; self.phase = @"measured";
+            [self producePhase:@"measured" seconds:[config.workload[@"duration_seconds"] doubleValue] rate:rate sdk:sdkOn];
+        }
+        dispatch_sync(dispatch_get_main_queue(), ^{ self.metrics.phase = @"drain"; self.phase = @"drain"; });
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self.adapter flush];
+            [self notify:@"Drain · 3s observation window (upload completion requires separate evidence)"];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                [self finish:self.stopRequested ? @"stopped" : @"completed"];
+            });
+        });
+    });
+}
+- (void)resetCounters {
+    @synchronized (self) { self.generated = self.errors = self.logs = self.actions = self.resources = self.rumErrors = self.httpSuccess = self.httpFailures = self.httpBytes = self.apiCount = self.traceHeaderRequests = 0;
+        self.apiSum = self.apiMax = 0; [self.histogram removeAllObjects]; }
+}
+- (NSDictionary *)event:(NSString *)phase rate:(NSInteger)rate elapsed:(double)elapsed {
+    @synchronized (self) {
+        return @{@"run_id":self.store.runID, @"scenario":self.scenario, @"phase":phase, @"time_ms":PerfWallTime(),
+                 @"metric":@"sample.generated", @"value":@(self.generated), @"duration_ms":@(elapsed*1000),
+                 @"actual_rate_per_second":elapsed > 0 ? @(self.generated/elapsed) : @0,
+                 @"error_count":@(self.errors), @"log_count":@(self.logs), @"rum_action_count":@(self.actions),
+                 @"rum_resource_count":@(self.resources), @"rum_error_count":@(self.rumErrors),
+                 @"http_success_count":@(self.httpSuccess), @"http_failure_count":@(self.httpFailures), @"http_response_body_bytes":@(self.httpBytes),
+                 @"trace_header_request_count":@(self.traceHeaderRequests),
+                 @"api_call_count":@(self.apiCount), @"api_call_avg_ns":self.apiCount ? @(self.apiSum/self.apiCount) : NSNull.null,
+                 @"api_call_p95_ns":[self percentile:0.95], @"api_call_p99_ns":[self percentile:0.99],
+                 @"api_quantile_method":@"log histogram upper edge, <=5% bin width; excludes HTTP wait",
+                 @"uploaded_count":NSNull.null, @"accepted_count":NSNull.null,
+                 @"tags":@{@"rate_per_sec":[@(rate) stringValue], @"thread_count":[self.config.workload[@"thread_count"] stringValue]}};
+    }
+}
+- (void)producePhase:(NSString *)phase seconds:(double)seconds rate:(NSInteger)rate sdk:(BOOL)sdk {
+    if (seconds <= 0 || self.stopRequested) return;
+    [self notify:[NSString stringWithFormat:@"%@ · %@ · %ld sample/s", self.scenario, phase, (long)rate]];
+    double start = PerfNow(), deadline = start+seconds; NSInteger threads = [self.config.workload[@"thread_count"] integerValue];
+    BOOL measured = [phase isEqual:@"measured"];
+    if (measured) [self.store append:@"stress.jsonl" object:[self event:@"start" rate:rate elapsed:0]];
+    dispatch_group_t group = dispatch_group_create();
+    for (NSInteger producer = 0; producer < threads; producer++) {
+        dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            double step = (double)threads/rate, next = start+(double)producer/rate;
+            while (!self.stopRequested && PerfNow() < deadline) {
+                @autoreleasepool {
+                    double now = PerfNow();
+                    if (now < next) { [NSThread sleepForTimeInterval:MIN(0.02, MIN(deadline,next)-now)]; continue; }
+                    NSUInteger index; @synchronized (self) { index = ++self.generated; }
+                    @try { [self produceSample:index producer:producer sdk:sdk]; }
+                    @catch (NSException *exception) { @synchronized (self) { self.errors++; } }
+                    next += step;
+                    if (next < PerfNow()) next = PerfNow()+step; // Skip missed slots; do not create catch-up bursts.
+                }
+            }
+        });
+    }
+    while (dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) != 0) {
+        if (measured) [self.store append:@"stress.jsonl" object:[self event:@"sample" rate:rate elapsed:PerfNow()-start]];
+    }
+    if (measured) [self.store append:@"stress.jsonl" object:[self event:@"complete" rate:rate elapsed:PerfNow()-start]];
+}
+- (void)produceSample:(NSUInteger)index producer:(NSInteger)producer sdk:(BOOL)sdk {
+    NSDictionary *tags = @{@"run_id":self.store.runID, @"producer":@(producer), @"index":@(index)};
+    if ([self.config.modules[@"log"] boolValue]) {
+        if (sdk) { [self recordAPI:^{ [self.adapter log:tags]; }]; @synchronized (self) { self.logs++; } }
+        else { __unused NSString *payload = [NSString stringWithFormat:@"Synthetic performance event %@", tags]; }
+    }
+    if (![self.config.modules[@"rum"] boolValue]) return;
+    NSString *key = NSUUID.UUID.UUIDString;
+    NSURL *url = [NSURL URLWithString:self.config.requestURL];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:5];
+    if (sdk) {
+        [self recordAPI:^{ [self.adapter action:tags]; [self.adapter startResource:key]; }];
+        @synchronized (self) { self.actions++; }
+        if ([self.config.modules[@"trace"] boolValue]) {
+            NSDictionary *headers = [self.adapter traceHeaders:url key:key];
+            for (NSString *name in headers) [request setValue:headers[name] forHTTPHeaderField:name];
+            if (headers.count) @synchronized (self) { self.traceHeaderRequests++; }
+        }
+    }
+    double started = NSDate.date.timeIntervalSince1970;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    __block NSData *responseData; __block NSURLResponse *response; __block NSError *requestError;
+    NSURLSessionDataTask *task = [self.session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *result, NSError *error) {
+        responseData = data; response = result; requestError = error; dispatch_semaphore_signal(done);
+    }];
+    [task resume];
+    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER); // NSURLSession resource timeout is 5s; stop cancels the session.
+    NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? [(NSHTTPURLResponse *)response statusCode] : 0;
+    @synchronized (self) { if (!requestError && status >= 200 && status < 400) self.httpSuccess++; else self.httpFailures++; self.httpBytes += responseData.length; }
+    if (sdk) {
+        [self recordAPI:^{ [self.adapter finishResource:key request:request response:response data:responseData error:requestError start:started end:NSDate.date.timeIntervalSince1970]; }];
+        @synchronized (self) { self.resources++; }
+        if (index%50 == 0) { [self recordAPI:^{ [self.adapter error:tags]; }]; @synchronized (self) { self.rumErrors++; } }
+    }
+}
+- (void)stop { if (self.running) { self.stopRequested = YES; [self.session invalidateAndCancel]; [self notify:@"Stopping; waiting for producers to finish…"]; } }
+- (void)finish:(NSString *)status {
+    NSDictionary *resources = self.metrics ? [self.metrics stop] : @{};
+    [self.session finishTasksAndInvalidate]; self.session = nil;
+    if (self.adapter.started) { if ([self.config.modules[@"rum"] boolValue]) [self.adapter stopView]; [self.adapter flush]; [self.adapter shutdown]; }
+    NSMutableDictionary *summary = [@{@"run_id":self.store.runID, @"status":self.store.writeError ? @"failed" : status,
+        @"start_time_ms":self.metadata[@"start_time_ms"], @"end_time_ms":PerfWallTime(), @"duration_ms":@((PerfNow()-self.runStarted)*1000),
+        @"stress_generated_count":@(self.generated), @"resource_summary":resources,
+        @"performance_eligible":self.metadata[@"performance_eligible"], @"write_error":self.store.writeError ?: NSNull.null,
+        @"upload_evidence":@"unavailable", @"compatibility_total":@(self.compatibility.count)} mutableCopy];
+    for (NSString *state in @[@"passed", @"failed", @"unsupported", @"skipped"]) {
+        NSUInteger count = 0; for (NSDictionary *row in self.compatibility) if ([row[@"status"] isEqual:state]) count++;
+        summary[[@"compatibility_" stringByAppendingString:state]] = @(count);
+    }
+    [self.store write:@"summary.json" object:summary]; self.phase = self.store.writeError ? @"failed" : summary[@"status"]; self.running = NO;
+    [self notify:[NSString stringWithFormat:@"%@ · %@ · %lu samples", summary[@"status"], self.store.runID, (unsigned long)self.generated]];
+}
+@end

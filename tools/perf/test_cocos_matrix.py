@@ -1,0 +1,109 @@
+"""Offline Cocos matrix checks. No device, SDK initialization or gate creation."""
+import copy
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location('cocos_plan_matrix', ROOT / 'cocos/tools/plan_matrix.py')
+planner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(planner)
+
+
+class CocosMatrixTests(unittest.TestCase):
+    def setUp(self):
+        self.profile = planner.bounded_json(planner.DEFAULT)
+
+    def test_core_pairs_preserve_workload_and_independent_repetitions(self):
+        matrix, files = planner.build_plan(self.profile, tiers=('light', 'medium'))
+        self.assertEqual(len(matrix['cases']), 36)
+        self.assertEqual(len(files), 36)
+        by_id = {case['matrix_case_id']: case for case in matrix['cases']}
+        self.assertEqual(len(by_id), 36)
+        for case in matrix['cases']:
+            self.assertEqual(case['status'], 'pending')
+            self.assertNotIn('run_dir', case)
+            if case['scenario'] == 'baseline':
+                self.assertFalse(case['replay_enabled'])
+                self.assertNotIn('baseline_case_id', case)
+                continue
+            baseline = by_id[case['baseline_case_id']]
+            for key in ('rate', 'native_platform', 'repetition', 'variant'):
+                self.assertEqual(case[key], baseline[key])
+            if case['replay_enabled']:
+                control = by_id[case['replay_control_case_id']]
+                self.assertFalse(control['replay_enabled'])
+                self.assertEqual(control['scenario'], case['scenario'])
+        self.assertEqual(matrix['estimated_serial_seconds'], 36 * 73 + 35 * 15)
+
+    def test_replay_scan_changes_both_image_limits_without_changing_game(self):
+        matrix, files = planner.build_plan(self.profile, suite='replay', platforms=('ios',), repetitions=1)
+        self.assertEqual(len(matrix['cases']), 36)
+        presets = planner.bounded_json(planner.PRESETS)
+        variants = set()
+        for contents in files.values():
+            value = json.loads(contents)
+            self.assertEqual(value['engine'], self.profile['engine'])
+            replay = value['sdk_config']['replay']
+            quality = replay['imagePolicy']['quality']
+            self.assertEqual(replay['imagePolicy'], presets[quality]['imagePolicy'])
+            self.assertEqual(replay['maxImageDimension'], presets[quality]['maxImageDimension'])
+            variants.add((replay['captureFps'], quality))
+        self.assertEqual(len(variants), 12)
+
+    def test_engine_scan_keeps_replay_and_core_excludes_high_fps(self):
+        matrix, files = planner.build_plan(self.profile, suite='engine', repetitions=1)
+        self.assertEqual(len(matrix['cases']), 36)
+        values = [json.loads(contents) for contents in files.values()]
+        self.assertEqual({p['engine']['target_fps'] for p in values}, {30, 60})
+        self.assertTrue(all(p['sdk_config']['replay'] == self.profile['sdk_config']['replay'] for p in values))
+        self.assertEqual(self.profile, planner.bounded_json(planner.DEFAULT))
+
+    def test_stage_preserves_identity_and_rejects_modified_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            matrix, files = planner.build_plan(self.profile, repetitions=1, platforms=('android',))
+            manifest = planner.write_plan(root / 'plan', matrix, files)
+            case = matrix['cases'][1]
+            target = root / 'next-case.json'
+            planner.stage_case(manifest, case['matrix_case_id'], target)
+            expected = files[case['profile']]
+            self.assertEqual(target.read_bytes(), expected)
+            source = manifest.parent / case['profile']
+            value = json.loads(source.read_bytes()); value['engine']['target_fps'] = 30
+            source.write_bytes(planner.encode(value))
+            with self.assertRaisesRegex(ValueError, 'hash'):
+                planner.stage_case(manifest, case['matrix_case_id'], target)
+            self.assertEqual(target.read_bytes(), expected)
+
+    def test_unsupported_or_invalid_inputs_fail_before_output(self):
+        for patch in ({'creator_version': '2.4'}, {'execution': False}):
+            value = copy.deepcopy(self.profile); value.update(patch)
+            with self.assertRaises(ValueError):
+                planner.build_plan(value)
+        value = copy.deepcopy(self.profile); value['engine']['scene'] = 'battle_3d'
+        with self.assertRaisesRegex(ValueError, '3D scene adapter'):
+            planner.build_plan(value)
+        with self.assertRaises(ValueError):
+            planner.build_plan(self.profile, platforms=('ios', 'ios'))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'oversized.json'; path.write_bytes(b' ' * 65537)
+            with self.assertRaises(ValueError):
+                planner.bounded_json(path)
+
+    def test_pending_plan_cannot_become_a_performance_report(self):
+        from generate_matrix_report import collect_inputs, summarize
+        with tempfile.TemporaryDirectory() as tmp:
+            matrix, files = planner.build_plan(self.profile)
+            manifest = planner.write_plan(Path(tmp) / 'plan', matrix, files)
+            paths, links, pending = collect_inputs([], [manifest])
+            self.assertEqual(paths, [])
+            self.assertEqual(links, {})
+            self.assertEqual(len(pending), 18)
+            self.assertEqual(summarize(paths, links)['groups'], [])
+
+
+if __name__ == '__main__':
+    unittest.main()

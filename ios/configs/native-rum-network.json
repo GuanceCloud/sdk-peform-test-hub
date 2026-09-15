@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "platform": "ios",
+  "configuration_only": true,
+  "sdk_reference_version": "1.6.8-alpha.5",
+  "connection": {
+    "mode": "offline",
+    "credential_source": "runtime_only"
+  },
+  "modules": {
+    "log": false,
+    "rum": true,
+    "trace": true,
+    "replay": false
+  },
+  "workload": {
+    "scenarios": [
+      "baseline",
+      "sdk_light",
+      "sdk_medium"
+    ],
+    "duration_seconds": 60,
+    "light_rate_per_second": 20,
+    "medium_rate_per_second": 80,
+    "thread_count": 2,
+    "warmup_seconds": 10,
+    "cooldown_seconds": 15,
+    "repetitions": 3,
+    "allow_destructive": false
+  },
+  "measurement": {
+    "sample_interval_ms": 1000,
+    "build_type": "release",
+    "physical_device_required": true
+  },
+  "sdk_config": {
+    "FTSDKConfig": {
+      "autoSync": false,
+      "syncPageSize": 10,
+      "syncSleepTime": 0,
+      "compressIntakeRequests": true,
+      "enableSDKDebugLog": false,
+      "remoteConfiguration": false,
+      "enableLimitWithDbSize": false,
+      "dbCacheLimit": 104857600,
+      "dbDiscardType": "FTDBDiscard"
+    },
+    "FTLoggerConfig": {
+      "sampleRate": 100,
+      "enableCustomLog": true,
+      "enableLinkRumData": false,
+      "printCustomLogToConsole": false,
+      "logCacheLimitCount": 5000,
+      "discardType": "FTDiscard"
+    },
+    "FTRumConfig": {
+      "sampleRate": 100,
+      "sessionOnErrorSampleRate": 0,
+      "enableTraceUserView": false,
+      "enableTraceUserAction": false,
+      "enableTraceUserResource": false,
+      "enableTrackAppCrash": true,
+      "enableTrackAppANR": true,
+      "enableTrackAppFreeze": false,
+      "rumCacheLimitCount": 100000,
+      "rumDiscardType": "FTRUMDiscard"
+    },
+    "FTTraceConfig": {
+      "sampleRate": 100,
+      "networkTraceType": "FTNetworkTraceTypeDDtrace",
+      "enableAutoTrace": false,
+      "enableLinkRumData": true
+    },
+    "FTSessionReplayConfig": {
+      "sampleRate": 100,
+      "sessionReplayOnErrorSampleRate": 0,
+      "touchPrivacy": "FTTouchPrivacyLevelHide",
+      "textAndInputPrivacy": "FTTextAndInputPrivacyLevelMaskAll",
+      "imagePrivacy": "FTImagePrivacyLevelMaskAll",
+      "enableSwiftUI": false,
+      "externalRecorderMode": false
+    }
+  }
+}

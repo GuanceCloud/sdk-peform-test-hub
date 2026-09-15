@@ -33,3 +33,26 @@ logcat.txt
 top.txt
 meminfo-*.txt
 gfxinfo-*.txt
+
+# iOS generated projects, dependencies, and runtime exports
+Pods/
+DerivedData/
+*.xcworkspace/
+*.xcodeproj/
+xcuserdata/
+*.ipa
+*.dSYM/
+__pycache__/
+
+# Creator generated content
+node_modules/
+cocos/creator3/library/
+cocos/creator3/temp/
+cocos/creator3/local/
+cocos/creator3/profiles/
+cocos/creator3/extensions/guance-cocos-sdk/
+cocos/creator3/assets/guance-cocos-sdk/
+cocos/creator3/assets/guance-cocos-sdk.meta
+cocos/creator3/native/
+cocos/creator3/cocos-sdk-native/
+cocos/creator3/settings/v2/packages/information.json

@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "platform": "cocos",
+  "configuration_only": true,
+  "mode": "standalone",
+  "required_gate": "G1_ios_native_verified",
+  "dependencies": {
+    "@cloudcare/cocos-sdk": "0.1.0-alpha.7",
+    "@cloudcare/cocos-session-replay": "0.1.0-alpha.7"
+  },
+  "creator_version": "3.8.8",
+  "native_targets": [
+    "ios",
+    "android"
+  ],
+  "connection": {
+    "mode": "offline",
+    "credential_source": "runtime_only"
+  },
+  "workload": {
+    "scenarios": [
+      "baseline",
+      "sdk_light",
+      "sdk_medium"
+    ],
+    "duration_seconds": 60,
+    "light_rate_per_second": 20,
+    "medium_rate_per_second": 80,
+    "thread_count": 1,
+    "warmup_seconds": 10,
+    "cooldown_seconds": 15,
+    "repetitions": 3,
+    "allow_destructive": false
+  },
+  "measurement": {
+    "sample_interval_ms": 1000,
+    "build_type": "release",
+    "physical_device_required": true
+  },
+  "engine": {
+    "target_fps": 60,
+    "quality": "medium",
+    "scene": "moving_2d",
+    "seed": 20260915,
+    "dynamic_resolution": false
+  },
+  "sdk_config": {
+    "sdk": {
+      "env": "local",
+      "serviceName": "ft-cocos-perf",
+      "debug": false
+    },
+    "rum": {
+      "sampleRate": 1,
+      "sessionOnErrorSampleRate": 0,
+      "enableNativeUserAction": false,
+      "enableNativeUserView": false,
+      "enableNativeUserResource": false,
+      "enableNativeCrash": true,
+      "enableNativeAnr": true,
+      "enableNativeUiBlock": false
+    },
+    "logger": {
+      "sampleRate": 1,
+      "enableCustomLog": true,
+      "enableLinkRumData": true,
+      "printCustomLogToConsole": false
+    },
+    "trace": {
+      "sampleRate": 1,
+      "traceType": "ddTrace",
+      "enableNativeAutoTrace": false,
+      "enableLinkRumData": true
+    },
+    "autoTrack": {
+      "scenes": true,
+      "actions": false,
+      "errors": false,
+      "console": false,
+      "network": false
+    },
+    "replay": {
+      "sampleRate": 1,
+      "sessionOnErrorSampleRate": 0,
+      "captureFps": 1,
+      "maxImageDimension": 720,
+      "imagePolicy": {
+        "quality": "medium",
+        "maxFrameBytes": 40960
+      },
+      "touchPrivacy": "hide"
+    }
+  }
+}

@@ -1,0 +1,49 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const fs = require('node:fs');
+const { validateProfile, setReplayQuality } = require('./build/tests/PerfProfile.js');
+const original = JSON.parse(fs.readFileSync('../configs/standalone-default.json', 'utf8'));
+const profile = () => JSON.parse(JSON.stringify(original));
+
+test('default profile and bundled profile stay in sync', () => {
+  validateProfile(original);
+  assert.deepEqual(JSON.parse(fs.readFileSync('assets/resources/perf-profile.json', 'utf8')), original);
+});
+test('render FPS cannot be used as Replay capture FPS', () => {
+  const p = profile(); p.sdk_config.replay.captureFps = 60;
+  assert.throws(() => validateProfile(p), /captureFps/);
+});
+test('quality switches replace stale explicit limits', () => {
+  const p = profile(); setReplayQuality(p, 'high');
+  assert.equal(p.sdk_config.replay.maxImageDimension, 960);
+  assert.equal(p.sdk_config.replay.imagePolicy.maxFrameBytes, 81920);
+  setReplayQuality(p, 'low');
+  assert.equal(p.sdk_config.replay.maxImageDimension, 480);
+  assert.equal(p.sdk_config.replay.imagePolicy.maxFrameBytes, 20480);
+});
+test('native-only tuning cannot silently pass through standalone config', () => {
+  const p = profile(); p.sdk_config.sdk.autoSync = false;
+  assert.throws(() => validateProfile(p), /unsupported native setting/);
+});
+test('retired rolling quota and wrong sampling units are rejected', () => {
+  const p = profile(); p.sdk_config.replay.maxBytesPerMinute = 1024;
+  assert.throws(() => validateProfile(p), /Unsupported Replay field/);
+  delete p.sdk_config.replay.maxBytesPerMinute; p.sdk_config.logger.sampleRate = 100;
+  assert.throws(() => validateProfile(p), /0–1/);
+});
+test('requires the pinned pair and the iOS prerequisite', () => {
+  const p = profile(); p.dependencies['@cloudcare/cocos-session-replay'] = '^0.1.0-alpha.7';
+  assert.throws(() => validateProfile(p), /pinned/);
+  const q = profile(); q.required_gate = 'none';
+  assert.throws(() => validateProfile(q), /prerequisite/);
+});
+test('execution metadata rejects invalid baselines and case identities', () => {
+  const p = profile();
+  p.execution = { scenario: 'baseline', replay_enabled: false, baseline_rate_per_second: 80, matrix_case_id: 'medium-base-1' };
+  validateProfile(p);
+  for (const patch of [{ replay_enabled: true }, { baseline_case_id: 'another' }, { matrix_case_id: 123 }, { baseline_rate_per_second: 0 }]) {
+    const invalid = structuredClone(p); Object.assign(invalid.execution, patch);
+    assert.throws(() => validateProfile(invalid));
+  }
+  for (const value of [null, false, [], 'baseline']) { const invalid = profile(); invalid.execution = value; assert.throws(() => validateProfile(invalid)); }
+});

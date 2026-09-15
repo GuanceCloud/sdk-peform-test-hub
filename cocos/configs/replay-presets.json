@@ -1,0 +1,5 @@
+{
+  "low": {"maxImageDimension": 480, "imagePolicy": {"quality": "low", "maxFrameBytes": 20480}},
+  "medium": {"maxImageDimension": 720, "imagePolicy": {"quality": "medium", "maxFrameBytes": 40960}},
+  "high": {"maxImageDimension": 960, "imagePolicy": {"quality": "high", "maxFrameBytes": 81920}}
+}

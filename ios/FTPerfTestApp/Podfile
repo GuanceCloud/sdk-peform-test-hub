@@ -1,0 +1,11 @@
+platform :ios, '15.0'
+use_frameworks!
+project 'FTPerfTestApp.xcodeproj'
+
+target 'FTPerfTestApp' do
+  pod 'GuanceSDK/Agent', :git => 'https://github.com/GuanceCloud/datakit-ios.git', :tag => '1.6.8-alpha.5'
+  pod 'GuanceSDK/FTSessionReplay', :git => 'https://github.com/GuanceCloud/datakit-ios.git', :tag => '1.6.8-alpha.5'
+  target 'FTPerfTestAppTests' do
+    inherit! :search_paths
+  end
+end

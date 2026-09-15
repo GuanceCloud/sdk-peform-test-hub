@@ -1,0 +1,647 @@
+# iOS performance configuration
+
+Status: native UIKit host, in-app metrics, JSON export and host-side HTML/Word reports
+implemented. Release simulator baseline and SDK-on smoke runs have completed.
+UIKit/WKWebView functional navigation and bridge probes are available separately.
+Physical-device acceptance and the full compatibility/network matrix remain
+pending. Simulator results do not satisfy the iOS performance gate.
+
+Start here: [iOS → Cocos configuration and report design](../docs/zh/ios-cocos-performance-design.md).
+
+## App configuration and run status
+
+The home screen separates run controls from configuration. It shows the selected
+SDK-off/light/medium workload, duration/warmup/thread summary and a primary start
+button. **Single run** runs the selected scenario; SDK-off has separate light/medium baseline rates. Running cases display
+warmup, measured progress and finalization, disable configuration changes and
+offer a red stop button. The terminal card reads persisted `summary.json` and
+distinguishes completed, stopped and failed results, with start/end times and a
+direct result/export action. Completion means the run ended, not that G1 or
+backend ingestion passed.
+
+**Full comparison** runs SDK off, light and medium with one Start click and
+creates one on-device HTML report. Each repetition has four measurements: off at
+the light rate, off at the medium rate, SDK light and SDK medium. All off cases
+are collected first, before any SDK initialization; SDK cases are then paired
+with their same-rate, same-repetition baseline. Duration, warmup, repetitions and
+cooldown use the Test settings form. Defaults produce 12 cases (3 repetitions).
+
+The app must be freshly opened before a full comparison if any SDK test has
+already run in the current process. iOS cannot safely undo all SDK hooks or
+restart its own process. This in-app workflow preserves SDK caches and records
+`same_process_preserved` and `performance_eligible=false`; use the external
+physical-device matrix for isolated acceptance runs. Stopping or backgrounding
+the app stops the sequence, preserves completed/partial data and writes a partial
+report. A killed process is marked interrupted on reopening; History rebuilds its
+report on demand and does not silently resume tests.
+
+**View results** opens the comparison report (CPU, footprint, callback FPS,
+throughput and matched baseline deltas). Completed repeats use medians; failed
+and incomplete cases remain visible but are excluded from aggregate values.
+**Export** includes `report.html`, `comparison_summary.json`, `comparison.json`
+and all raw per-case data under `runs/` in one ZIP.
+
+**History** lists every saved result and its disk size. Select an item for
+**View report**, **Export** or **Delete result**. **Clear all** deletes saved test
+records, nested comparison cases/reports and temporary ZIP copies after a
+confirmation. **Clear export cache** removes only temporary ZIPs. Both preserve
+test settings and the SDK upload database; copies exported outside the app and
+Mac `perf-results/` directories are independent. Cleanup is unavailable during a
+run, and storage APIs reject active records and paths outside the history root.
+
+**Test settings** opens native grouped forms: connection, workload, SDK modules,
+sync/upload, sampling percentages and Replay privacy. Like the Android host,
+common values can be changed without editing JSON. Saving validates the same
+`PerfConfig` contract used by automation. Replay/RUM switches maintain their
+dependency. Non-connection profile fields persist locally; private connection
+values remain in memory and the home screen does not display them.
+
+All app UI labels, states and actions use English. Typography uses a 24 pt status
+heading, 17 pt body/actions, 15 pt field labels and 14 pt helper text at the
+default text size, with Dynamic Type support. Compact workload choices scale
+up to 18 pt; long privacy values appear below their labels. Section descriptions
+size to their content, including when the system text size increases.
+
+Advanced settings retain JSON file import and full JSON editing. Import replaces
+the profile and refreshes the form while preserving private fields. Unexposed
+supported options survive normal form edits. Invalid values are rejected without
+silently restoring defaults; cancel discards the draft. Imports are limited to
+64 KiB. The JSON editor does not contain runtime credentials.
+
+**UI and network checks** selects UIKit/WKWebView, Log transport or RUM/Trace
+transport and applies its bundled compatible profile while retaining connection
+values. A separate Start click begins the selected test. Return to performance
+testing through the same menu or by changing the workload selection. CLI
+`--config`, `--config-document`, `--scenario`, `--baseline-rate`, `--compatibility`,
+`--network-probe` and `--autostart` remain supported; CLI profiles take priority
+over the saved UI profile.
+
+- [Native iOS configuration](configs/native-default.json): shared Android workload
+  parameters plus explicit iOS SDK configuration.
+- Validate from the repository root:
+
+```sh
+python3 tools/perf/validate_configs.py
+```
+
+`workload` and `measurement` belong to the test host. `sdk_config` is applied through
+explicit Objective-C property mappings, not an SDK JSON import API. Runtime parsing
+rejects unsupported fields and invalid units. Credentials and upload endpoints are
+supplied in memory through the UI or `FT_PERF_*` environment variables.
+
+Native cache settings are configurable with explicit units and SDK limits:
+
+| SDK field | Default | Host validation |
+| --- | --- | --- |
+| `enableLimitWithDbSize` | false | Boolean; byte cap applies only when enabled |
+| `dbCacheLimit` | 100 MiB | 30 MiB–1 GiB, in bytes |
+| `logCacheLimitCount` | 5,000 | 1,000–2,147,483,647 records |
+| `rumCacheLimitCount` | 100,000 | 10,000–2,147,483,647 records |
+| DB / Log / RUM discard policy | discard new | Each module's native discard-new / discard-oldest enum |
+
+Older v1 profiles missing these newly introduced cache fields receive the pinned
+SDK defaults; unknown fields and missing original required fields remain errors.
+Replay accepts both touch visibility levels, all three text/input privacy levels,
+and all three image privacy levels from the public iOS SDK. Connection input
+fields are hidden for every running scenario, including baseline, and restored
+after shutdown. Looser privacy settings are intended for synthetic fixture content;
+successful configuration mapping does not prove the recorded privacy outcome.
+
+`effective_config` reads public configuration properties before initialization and
+records which modules were enabled. Disabled module groups are omitted rather than
+presented as applied. These values do not claim to be an SDK server acknowledgement
+or a live query of every internal recorder setting.
+
+## Build and run
+
+Requires Xcode, XcodeGen and CocoaPods. SDK dependencies are pinned to the public
+GuanceSDK `1.6.8-alpha.5` Git tag and recorded in `Podfile.lock`.
+
+```sh
+cd ios/FTPerfTestApp
+xcodegen generate
+pod install
+xcodebuild -workspace FTPerfTestApp.xcworkspace -scheme FTPerfTestApp \
+  -configuration Release -sdk iphonesimulator \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+  -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO build
+```
+
+For a device, open the workspace, select your signing team and iPhone, and run the
+Release configuration. The host deployment target is iOS 15; testing SDK support
+on iOS 12–14 requires a future host compatibility adjustment.
+
+Select `baseline`, `sdk_light`, or `sdk_medium`; edit the JSON parameters and tap
+Start. The scene animation and HTTP workload run in all three cases. Stop waits
+for cancellation and writes `stopped`; backgrounding also stops the current run.
+After initializing SDK, relaunch before another clean baseline. No crash/ANR
+trigger exists. A fixed 3-second drain observation precedes shutdown; it does not
+prove that all SDK data was uploaded.
+
+Use a controlled HTTP fixture server for measurements. The default example.com
+request is suitable for a functional check only and includes external network wait.
+The overall rate is shared among producer threads; missed slots are skipped.
+API latency excludes HTTP waiting and uses a bounded logarithmic histogram whose
+quantile upper-edge bin error is at most 5%.
+
+```sh
+# From repository root, with a booted simulator (functional smoke only):
+python3 ios/tools/run_simulator.py --scenario baseline --seconds 3
+python3 ios/tools/run_simulator.py --scenario sdk_light --seconds 3
+# Separate medium baseline, using the same profile and controlled HTTP fixture:
+python3 ios/tools/run_simulator.py --scenario baseline --baseline-rate 80
+# Process interruption/recovery check:
+python3 ios/tools/run_simulator.py --scenario sdk_light --seconds 20 --stop-after 4
+```
+
+### Physical-device launch and recovery
+
+`run_device.py` adds a host-side workflow using Xcode's `devicectl` JSON interface.
+The native configuration/status protocol has simulator integration coverage;
+physical install, copy and launch remain pending a connected, trusted iPhone and
+a correctly signed Release app. Read-only preflight currently rejects the local
+unavailable device. The unsigned build output is not installable.
+
+```sh
+# From repository root; obtain the identifier from xcrun devicectl list devices.
+python3 ios/tools/run_device.py --device '<coredevice-id>' --preflight
+python3 ios/tools/run_device.py --device '<coredevice-id>' \
+  --app '/path/to/signed/FTPerfTestApp.app' --preflight
+python3 ios/tools/run_device.py --device '<coredevice-id>' \
+  --app '/path/to/signed/FTPerfTestApp.app' \
+  --profile ios/configs/native-default.json --scenario baseline --baseline-rate 20
+```
+
+The tool verifies the expected bundle, iphoneos platform, embedded provisioning
+profile and code signature before installing. Actual device compatibility and
+provisioning are also enforced by iOS during installation. Build configuration is
+checked against the returned native `run.json`; only physical Release artifacts
+complete this workflow. A collected run still requires the independent G1 audit.
+Use a controlled workload reachable from the iPhone and provide the same runtime
+`FT_PERF_*` variables described below; a Mac loopback URL does not address the Mac
+from a physical iPhone.
+
+`--fresh-install` first backs up this test app's run history, then reinstalls to
+clear SDK caches. A failed backup or active/incomplete run prevents uninstall.
+If the app is installed but its history directory is not yet readable, launch it
+normally first. The default preserves caches. Every launch starts a new process,
+so a baseline does not inherit installed SDK hooks from the preceding process.
+`--compatibility` and `--network-probe` select the existing functional probes.
+
+Each attempt writes `perf-results/ios-device/<launch_id>/launch.json` before
+launching. A UUID identifies exactly one native run. The profile is copied to
+Documents and opened via `--config-document`; app-container absolute paths are
+not assumed. Native status is published atomically to a small Documents file,
+and the run keeps its launch mapping for interrupted recovery. Later manual runs
+in the same process cannot overwrite the initial launch's status.
+
+Runtime connection values travel in `DEVICECTL_CHILD_FT_PERF_*` process environment
+variables, not command arguments. Raw devicectl JSON can include environment data,
+so it is consumed from an owner-only temporary directory and removed; stdout and
+stderr are discarded. Persistent launch manifests contain no runtime values.
+
+```sh
+# After a timeout/disconnection, collect the SAME launch without reinstalling,
+# changing configuration, terminating the app, or starting a second run:
+python3 ios/tools/run_device.py --resume '<attempt-dir>/launch.json' --wait-seconds 180
+```
+
+A timeout leaves the app alone and records `awaiting_resume`. Resume only polls
+and copies results. If the process died before finalizing, reopen the host normally
+to recover its interrupted status, then resume collection. Identity mismatches and
+conflicting local artifacts fail instead of selecting or overwriting another run.
+Downloaded JSON/JSONL and HTML reports remain beside the launch manifest. Repeated
+collection compares native files, excluding only the two root-level generated
+reports. Changed native files or symbolic links are rejected.
+
+### Physical-device matrix scheduler
+
+`run_device_matrix.py` executes the same core/modules/sampling/storage/privacy
+variants as the simulator scheduler. The default core plan has 12 launches:
+three repetitions of baseline 20/s → SDK light 20/s and baseline 80/s → SDK
+medium 80/s. Each case gets its own fresh installation, with the existing history
+backup and active-run checks. Measurement duration must be at least 60 seconds.
+Repetitions, warmup and cooldown come from the input profile.
+
+```sh
+# Planning is local and does not access a device or initialize an SDK.
+python3 ios/tools/run_device_matrix.py --plan-only
+python3 ios/tools/run_device_matrix.py --suite sampling --plan-only
+
+# Execute a new matrix; provide the runtime FT_PERF_* connection variables above.
+python3 ios/tools/run_device_matrix.py --device '<coredevice-id>' \
+  --app '/path/to/signed/FTPerfTestApp.app' --suite core
+
+# Execute an existing unstarted plan, or continue after disconnection.
+python3 ios/tools/run_device_matrix.py --resume '<matrix-dir>/matrix.json' \
+  --device '<coredevice-id>' --app '/path/to/signed/FTPerfTestApp.app'
+
+# With no --app, collect an already attempted launch, then stop before pending cases.
+python3 ios/tools/run_device_matrix.py --resume '<matrix-dir>/matrix.json' \
+  --wait-seconds 180
+```
+
+The plan pins configuration hashes, case IDs, baseline case IDs and launch UUIDs.
+Execution binds the device and signed app content. Resume verifies collected raw
+hashes and native scenario/configuration/rate/baseline identity before advancing.
+Each SDK case records the actual preceding baseline run ID. Case checkpoints live
+at `attempts/<launch_id>/launch.json`; runtime credentials are never saved in the
+matrix or passed through command arguments. Keep the same controlled HTTP workload
+and runtime connection configuration throughout a matrix.
+
+An uncertain launch response is collected under its original UUID. A finished
+case is verified locally and is not reinstalled or relaunched. A stopped, failed
+or interrupted native run stops the matrix. An uncertain **prelaunch** operation
+also stops: an `installed` or `prepared` checkpoint never authorizes automatic
+reinstallation. Inspect retained history and device state before starting a new
+matrix; do not delete checkpoints to force a retry. A failed read-only preflight
+before any checkpoint can be retried. Matrix and device locks prevent concurrent
+invocations of this scheduler; use only one controller for a physical device.
+
+Per-run HTML reports include matching baselines; the completed matrix writes
+`aggregate/matrix_report.html` and `matrix_summary.json`. Reports can be rebuilt
+after failure without repeating collected cases. Collection does not establish
+measurement quality or server ingestion: `acceptance_status` stays `pending` and
+matrix `performance_eligible` stays false until the separate G1 evidence review.
+Scheduler recovery is covered by isolated fake-device tests; physical execution
+remains unverified while the iPhone is unavailable and the local app is unsigned.
+
+### UIKit / WKWebView compatibility
+
+Import [native-compatibility.json](configs/native-compatibility.json) and tap
+**UIKit / WKWebView compatibility**. This profile enables automatic UIKit view/action
+tracking. The entry uses the current profile unchanged; a profile with automatic
+view tracking disabled starts one explicit manual RUM view for the whole sequence.
+
+```sh
+python3 ios/tools/run_simulator.py --compatibility \
+  --profile ios/configs/native-compatibility.json --fresh-install
+# Verify process interruption recovery during the sequence:
+python3 ios/tools/run_simulator.py --compatibility \
+  --profile ios/configs/native-compatibility.json --stop-after 2
+```
+
+The deterministic sequence presents synthetic UIKit input/image fixtures, pushes
+and pops a second controller, switches tabs, then loads two local HTML documents.
+It enables the public `FTWKWebViewHandler` before the first load and checks the
+injected bridge and `sendEvent` invocation on both documents. The event format
+follows the pinned SDK's `sample.html`; this is a bridge fixture, not integration
+of a complete browser RUM SDK. `sendEvent` provides no native acknowledgement.
+
+Runs use `scenario=compatibility_ui`, `run_kind=compatibility` and
+`performance_eligible=false`, with timestamped `compatibility.jsonl`, requested/
+effective configuration, `summary.json`, and a compatibility-only HTML report.
+`completed` means the callback sequence finished; RUM association, recorded Replay
+privacy and backend ingestion remain pending independent review. A public Replay
+context presence observation is not proof of recording. When Replay is disabled,
+context and privacy checks are skipped. No resource-performance samples are produced.
+
+Stop or backgrounding finalizes `stopped`; unexpected process termination is
+recovered as `interrupted` on relaunch. Missing navigation callbacks fail after
+45 seconds, including the transport observation window. Connection fields stay hidden during the run. Relaunch before a clean
+baseline even if SDK initialization happened through this compatibility entry.
+This flow does not trigger crashes/ANRs or satisfy the physical-device gate.
+
+To reconcile the SDK's actual uploaded views independently of UI callbacks:
+
+```sh
+python3 ios/tools/run_ui_transport_suite.py
+```
+
+This suite uses two fresh installations with RUM enabled, Replay disabled and
+`autoSync=false`: automatic UIKit view tracking on, then off with one manual view.
+The scene is dismissed while tracking remains active; the host flushes after
+0.5 seconds and observes transport for 20 seconds in both controls. Public run-scoped context
+identifies native events, and the two web fixtures carry explicit run/view IDs.
+Connection fields remain hidden until shutdown completes.
+
+The loopback collector checks the automatic Home → Detail → Home → Web sequence
+as four distinct view IDs, aligns start times with lifecycle callbacks, and requires
+inactive final views. The manual control must contain one native view. Both cases
+require two distinct web IDs matching the injected fixture, a shared native/web
+session, the expected native page referrer, and the bridge's web/inactive flags.
+Repeated native view updates are retained; duplicate web fixture events fail.
+Only synthetic page names and bounded identifiers are persisted.
+
+Outputs are `ui-transport-summary.json`, `receipts.jsonl`, native lifecycle reports
+and a combined `report.html`. Raw app association checks remain pending until
+independent reconciliation; the suite records its own result without rewriting
+native evidence. Replay container IDs, recorded privacy, full browser SDK behavior,
+backend ingestion and physical-device G1 are outside this suite's scope.
+
+### Native Replay privacy and transport
+
+```sh
+python3 ios/tools/run_replay_transport_suite.py
+```
+
+Four fresh-install controls use the same UIKit navigation and 20-second transport
+observation: Replay off, MaskAll text/images, MaskAllInputs with non-bundled images
+masked, and MaskSensitiveInputs with images allowed. The host records window-point
+geometry for a synthetic static label, plain input, secure input and generated
+non-bundled image on root/push/pop appearances.
+
+The collector decodes bounded multipart/zlib segments, checks their metadata,
+reconstructs native full/incremental wireframes, and matches each fixture by
+geometry and time to its RUM view/session. Missing controls never count as masked.
+Expected text classifications and image placeholders must be observed; forbidden
+synthetic plaintext anywhere in a segment fails. Allowed images must have matching
+resource-check and nonempty asset-upload receipts. Both Web RUM fixture IDs must
+also reference the actual native Replay container view ID.
+
+Replay resources use their own scheduler. In the pinned SDK, their default minimum
+file age is 10.5 seconds and initial upload delay is seven seconds, whereas Replay
+segments have shorter overrides. A five-second observation missed the image upload;
+the final controls all observe 20 seconds after RUM flush. `flushSyncData` and
+`autoSync=false` are not treated as proof of synchronous Replay flushing or of
+Replay following the RUM/Log upload switch. SDK source is unchanged.
+
+Outputs include `replay-transport-summary.json`, `receipts.jsonl`, native runs and
+`report.html`. Receipts retain only synthetic text classifications, bounded IDs,
+geometry, counts and hashes; raw text, recordings, image bytes, headers and private
+connection data are discarded. These checks cover synthetic native fixtures, not
+full playback, touch privacy, bundled-image distinction, complete browser Replay,
+backend ingestion or physical-device G1. Those remain separate acceptance items.
+
+### Log transport probes
+
+Use [native-network.json](configs/native-network.json), provide a test collector
+address, and tap **Network probe (Log / RUM+Trace)**. For the Log profile, only
+custom Log at 100% sampling is allowed; RUM/Trace/Replay must be disabled.
+The app emits 12 synthetic `(run_id, probe_index)`
+markers and observes either 20 seconds of automatic sync or 3 seconds without
+auto sync followed by an explicit flush and 5 seconds of observation. It does not
+flush again at shutdown. App completion alone remains pending collector review.
+
+The complete local simulator workflow starts and stops its own loopback collector:
+
+```sh
+python3 ios/tools/run_transport_suite.py
+# Or run a probe against your explicitly configured test collector:
+python3 ios/tools/run_simulator.py --network-probe \
+  --profile ios/configs/native-network.json
+```
+
+The suite overrides inherited `FT_PERF_*` connection variables with its local
+collector and runs five cases: manual identity encoding, manual deflate with a
+smaller page size, automatic sync, connection reset, and recovery after relaunch.
+The first four use fresh installations; recovery preserves the prior SDK storage.
+It reconciles all 12 marker IDs, missing/duplicate success receipts, flush timing,
+marker batch counts and compression. Recovery separately checks all 12 markers
+from the failed run without emitting those IDs again. Prior run history is backed
+up before each reinstall by the simulator launcher.
+
+`receipts.jsonl` stores only synthetic IDs, indices, byte counts, encoding and local
+response outcomes. It never persists bodies, credentials, headers or request URLs.
+Deflate decoding is bounded. `transport-summary.json` and `report.html` retain
+native report links, receipt timing and configuration differences.
+
+A local 200 response is not Guance ingestion confirmation. The reset case closes
+the collector connection without sending an HTTP response; it does not toggle the
+device radio or prove airplane-mode behavior. Recovery covers normal SDK shutdown
+and process replacement, not crash persistence. RUM and Replay transport and
+physical-device acceptance remain separate.
+
+Observed request spacing is recorded independently from the `syncSleepTime`
+getter. In the pinned `1.6.8-alpha.5` Log uploader, each pass handles one batch and
+returns before the per-pass sleep branch. The validated 200 ms configuration thus
+produced gaps of only a few milliseconds. Reports flag this for review and do not
+claim that Log pacing follows the configured interval. SDK source is unchanged.
+
+### RUM / Trace association probes
+
+Use [native-rum-network.json](configs/native-rum-network.json) with the same
+**Network probe (Log / RUM+Trace)** entry. This profile enables only RUM and Trace,
+at 100% sampling, with manual views/actions/resources, manual trace headers and
+`autoSync=false`. Supply a workload base URL without credentials, query or fragment;
+the fixture route is `/rum-probe/<run_id>/<1..3>` and must return 512 bytes with HTTP 200.
+
+```sh
+python3 ios/tools/run_rum_transport_suite.py
+```
+
+The suite starts a loopback collector and runs fresh-install cases with
+`FTTraceConfig.enableLinkRumData` enabled and disabled. Each case generates three
+manual views, three actions/resources and one synthetic nonfatal error in the
+third view. No crash or ANR is triggered. After views close, the app explicitly
+flushes and observes uploads for five seconds; a 30-second overall timeout fails
+stalled requests. Stop cancels the HTTP session and closes the current view.
+
+The collector compares the actual HTTP Trace/Span headers with both native probe
+records and uploaded RUM Resource fields. Headers must exist in both control cases;
+Resource Trace/Span fields must match only when linking is enabled and be absent
+when it is disabled. It also reconciles Resource IDs, 200/512-byte responses,
+three distinct view IDs in one session, and the View/Action/Resource/Error linkage
+and final view counters. Multiple updates of one View are retained as updates.
+
+Only events in the generated `FTPerfNetwork_<run_id>_<index>` namespace and bounded
+association identifiers/counters are retained. Other fields, bodies, user data,
+request URLs and complete header dictionaries are discarded. Parsing handles the
+pinned SDK's quoted multiline string fields; malformed/ambiguous payloads fail
+instead of being treated as successful uploads.
+
+Outputs include `receipts.jsonl`, `rum-transport-summary.json`, native run reports
+and a combined `report.html`. Local receipt/association does not prove platform
+ingestion, automatic instrumentation, Replay correctness or physical-device G1.
+
+Optional runtime environment variables: `FT_PERF_DATAKIT_URL`,
+`FT_PERF_DATAWAY_URL`, `FT_PERF_CLIENT_TOKEN`, `FT_PERF_RUM_APP_ID`,
+`FT_PERF_HTTP_URL`, `FT_PERF_HTTP_WORKLOAD_ID`. The simulator launcher forwards them
+without printing values. Use an explicit workload ID identifying the fixture's
+response size and behavior for paired comparisons; endpoint presence alone cannot
+establish equivalence. Do not put private values in shell history or checked-in JSON.
+
+The default CLI invocation runs **one** scenario. `--full-comparison` instead
+runs the in-app comparison and exports its native report:
+
+```sh
+python3 ios/tools/run_simulator.py --full-comparison
+```
+
+It accepts the same `FT_PERF_*` environment variables. The simulator matrix scheduler applies
+`repetitions` and `cooldown_seconds`, uses fresh installations, and pairs each SDK
+case with a baseline at the same rate. It stops on the first failed run.
+After all cases complete, it writes `aggregate/matrix_summary.json` and
+`aggregate/matrix_report.html` beside the matrix manifest.
+Physical-device scheduling uses `run_device_matrix.py`; cooldown alone does not
+prove thermal recovery.
+
+```sh
+python3 ios/tools/run_simulator_matrix.py --plan-only
+python3 ios/tools/run_simulator_matrix.py --seconds 3 --repetitions 1 --cooldown 0
+python3 ios/tools/run_simulator_matrix.py --suite modules --plan-only
+python3 ios/tools/run_simulator_matrix.py --suite sampling --plan-only
+python3 ios/tools/run_simulator_matrix.py --suite storage --plan-only
+python3 ios/tools/run_simulator_matrix.py --suite privacy --plan-only
+```
+
+Generated plans include individual JSON profiles that can also be imported into
+the physical-device host. Suites cover Log only / RUM+Trace / Log+RUM+Trace / full
+SDK, 0/10/50/100% sampling with error upsampling disabled, manual flush, compression,
+page/sleep settings, cache limits/discard policies, and three Replay privacy
+presets. Each variant is independently paired at light and medium rates. Sampling
+runs use independent installations/sessions; a few sessions cannot establish a
+population sampling rate. Storage setting application is distinct from proving
+cache exhaustion, loss policy, offline recovery or backend ingestion.
+
+## Export and reports
+
+### Export the latest existing test automatically
+
+From the repository root, run:
+
+```sh
+python3 ios/tools/export_latest.py
+```
+
+The default reads the latest top-level result in the sole booted simulator's
+performance app, exports an immutable copy and generates a report. It does not
+install, launch, stop or rerun the app. A Full comparison produces a matrix
+report from all nested cases and their recorded baseline links; a single run
+produces a standalone report. A standalone SDK run without a supplied baseline
+has no paired delta. The command prints the result status and absolute report
+path. No runtime connection credentials are needed for this read-only export.
+
+The generated HTML follows the Android report layout and reuses its SVG chart
+renderers: overview cards, Stress Evidence (target/actual throughput, completion
+ratio and API tail latency), Resource Evidence (configuration comparisons,
+eligible baseline overhead and per-run time series), Compatibility, Raw Tables
+and Raw JSON. Matrix chart IDs map to the configuration overview; medians and
+ranges retain their per-run statistical scope. Timelines show only measured
+samples and never join separate runs. Unavailable or ineligible overhead remains
+N/A with reasons. iOS footprint/RSS, Android PSS and CPU denominators are labeled
+separately; missing native SDK log counters are not substituted with Android data.
+All chart assets are embedded for offline use and report content is in English.
+Byte-valued table cells and memory overview values retain the original byte
+amount and append a binary-unit reading, for example `1,048,576 bytes (1 MiB)`.
+The same formatting applies to absolute byte deltas and Replay byte limits;
+percentages and sample counts retain their own units. Raw JSON remains numeric.
+This applies to HTML generated by the host scripts in `reports/`; `raw/report.html`
+remains the original lightweight report produced by the app at test completion.
+
+Default output:
+
+```text
+perf-results/ios-latest/<device-id>/<run-id>/
+  raw/                    # unchanged exported files
+  reports/                # generated HTML/JSON (and single-run working copy)
+  export.json             # source identity, report path and SHA256 fingerprints
+```
+
+```sh
+# Choose a simulator if more than one is booted.
+python3 ios/tools/export_latest.py --device '<simulator-UDID>'
+# Choose a previous run or a different output directory.
+python3 ios/tools/export_latest.py --run-id '<run-id>' --output '/path/to/results'
+# Read history from an already installed app on a connected, trusted iPhone.
+python3 ios/tools/export_latest.py --source device --device '<CoreDevice-ID>'
+```
+
+Latest is determined by the run ID's start timestamp, including comparison
+records. If the latest record is active, corrupt or unrecovered, export stops
+with a message instead of substituting an older completed record. Reopen the app
+to recover a killed test, then rerun the export. Stopped/failed/interrupted data
+can be exported; report aggregates exclude invalid cases and may be empty.
+
+Repeating the command reuses identical raw files. Changed source data or local
+raw files are not overwritten; use another output directory to preserve both
+versions. Symlinks, escaping comparison paths and identity mismatches are rejected.
+The physical-device path copies only this app's performance history through the
+existing devicectl interface; it does not require a new signed build. Simulator
+export has real integration coverage; physical-device transfer remains pending
+an available trusted iPhone.
+
+
+Runs live in `Library/Application Support/ft-perf/<run_id>/`. History / Export
+coordinates a ZIP export through the iOS share sheet. The simulator launcher copies
+only the selected run to ignored `perf-results/ios-simulator/` and generates HTML.
+Private runtime fields are excluded from run JSON; SDK inner logs are explicitly
+unavailable because no public log callback has been integrated.
+
+```sh
+python3 tools/perf/generate_report.py <run_dir>
+python3 tools/perf/generate_report.py <sdk_run_dir> --baseline <matching_baseline_run_dir>
+python3 tools/perf/generate_matrix_report.py --matrix <matrix.json> --output <report_dir>
+```
+
+The shared entry point routes old Android runs to the original Android renderer.
+iOS uses footprint/RSS rather than PSS, weighted CPU/resource means, merged frame
+percentiles, unavailable metric labels, and strict paired-workload checks. A paired
+simulator comparison is still only functional evidence. SDK upload/ingestion counts
+remain unavailable without independently collected transport/server evidence.
+
+Repeated-run reports group identical device, build, sampling interval and workload
+conditions, compute metrics per run, then show their median and range. They count
+independent matched baselines and exclude failed or duplicate runs. Review lines
+are configurable investigation thresholds; they do not establish acceptance or
+recommend a configuration. Simulator results remain functional evidence only.
+Known legacy `simulator` and `performance_eligible` fields encoded as integer
+0/1 are read compatibly; new native outputs use JSON booleans.
+
+Word analysis uses the same raw-data calculations and supports English (default)
+or Chinese. Use a Python runtime with the optional host dependency in
+`tools/perf/requirements-word.txt` (python-docx 1.2.0); HTML/JSON commands do not
+require it. In Codex desktop, use the bundled workspace Python runtime. The Chinese
+style uses Heiti SC; the document renderer needs an available CJK font.
+
+```sh
+python3 tools/perf/generate_word_report.py --matrix <matrix.json> \
+  --output <report_dir>/ios-analysis.docx --lang zh
+python3 tools/perf/generate_word_report.py <baseline_run_dir> <sdk_run_dir> \
+  --output <report_dir>/ios-analysis.docx
+```
+
+The exporter writes a companion `.analysis.json` containing full requested and
+effective configuration, per-run metrics, baseline links and source SHA256 hashes.
+Keep it with the DOCX for reproducibility. Individual inputs need an existing
+`baseline_run_id` link (or a previous paired report link); the exporter does not
+guess pairs. It lists excluded runs and returns a nonzero exit code if none are
+valid. The document does not issue G1 acceptance or infer optimal settings.
+Android retains its original Word exporter and templates.
+
+## Verification
+
+```sh
+cd ios/FTPerfTestApp
+xcodebuild -workspace FTPerfTestApp.xcworkspace -scheme FTPerfTestApp \
+  -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+  -derivedDataPath build/DerivedData CODE_SIGNING_ALLOWED=NO test
+```
+
+From the repository root:
+
+```sh
+python3 -m unittest discover -s tools/perf -p 'test_*.py'
+```
+
+Complete the design's G1 checklist on a physical device before executing Cocos
+performance tests. Cocos configuration and implementation work may proceed, but
+must not be presented as a measured Cocos performance result before that gate.
+
+## iOS acceptance gate
+
+Copy `configs/acceptance-manifest.example.json` into an exported evidence package.
+List relative run directories, and fill named review checks only after inspecting
+their referenced build, compatibility, transport and lifecycle evidence. Paths
+must remain inside the evidence package.
+
+```sh
+python3 tools/perf/verify_ios_gate.py <evidence-package>/manifest.json \
+  --output <evidence-package>/ios-gate.json
+```
+
+The audit requires three physical-device Release runs per core case: baseline
+20/s, baseline 80/s, full SDK light 20/s, and full SDK medium 80/s. Core runs must
+measure >=60 seconds, have sufficient CPU/footprint coverage, record fresh
+installations and effective configuration, have no failed compatibility/HTTP
+cases, and match a baseline. It recalculates report statistics and rejects
+duplicate runs or simulator results.
+
+Module/sampling, UIKit/WKWebView, Replay privacy, network and lifecycle checks
+require review notes and nonempty referenced evidence. Hashes identify the reviewed
+files; the tool cannot certify what a screenshot or server log proves. API counts
+or local fixture POSTs alone do not prove backend ingestion.
+
+Only a satisfied audit writes `verified`. Incomplete packages write `pending`,
+list missing checks and exit nonzero. Current simulator results do not pass;
+no verified gate has been installed in Cocos.

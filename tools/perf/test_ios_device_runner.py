@@ -1,0 +1,127 @@
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+
+ROOT=Path(__file__).resolve().parents[2]
+sys.path.insert(0,str(ROOT/'ios/tools'))
+import run_device as runner
+LAUNCH=str(uuid.uuid4());DEVICE=str(uuid.uuid4())
+RUN='1789422446757-9c248245-a9f3-4575-aabf-5af8207562c3'
+
+
+class FakeDevice:
+    def __init__(self,status=None,fail_backup=False):
+        self.calls=[];self.status=status or {'launch_id':LAUNCH,'run_id':RUN,'status':'running'};self.fail_backup=fail_backup
+    def call(self,*arguments,env=None):
+        self.calls.append((arguments,env))
+        if arguments==('list','devices'):
+            return {'devices':[{'identifier':DEVICE,'hardwareProperties':{'platform':'iOS'},'connectionProperties':{'tunnelState':'connected'}}]}
+        if arguments[:3]==('device','info','apps'):return {'apps':[{'bundleIdentifier':runner.BUNDLE}]}
+        return {}
+    def transfer(self,direction,device,source,destination):
+        self.calls.append(((direction,device,str(source),str(destination)),None))
+        if direction=='from' and str(source).endswith(LAUNCH+'.json'):Path(destination).write_text(json.dumps(self.status));return {}
+        if str(source)=='Library/Application Support/ft-perf':
+            if self.fail_backup:raise runner.DeviceError('Synthetic backup failure')
+            Path(destination).mkdir();return {}
+        if str(source).endswith(RUN):
+            destination=Path(destination);destination.mkdir()
+            (destination/'run.json').write_text(json.dumps({'run_id':RUN,'platform':'ios','device':{'simulator':False},'build_type':'release'}))
+            (destination/'summary.json').write_text(json.dumps({'run_id':RUN,'status':'completed'}))
+            (destination/'launch.json').write_text(json.dumps({'launch_id':LAUNCH,'run_id':RUN}))
+        return {}
+
+
+class DeviceRunnerTests(unittest.TestCase):
+    def manifest(self):return {'launch_id':LAUNCH,'device_id':DEVICE,'bundle_id':runner.BUNDLE,'phase':'launched'}
+
+    def test_secrets_only_enter_child_environment_without_inherited_injection(self):
+        source={'PATH':'/usr/bin','FT_PERF_CLIENT_TOKEN':'SECRET','DEVICECTL_CHILD_BAD':'NO','SIMCTL_CHILD_FT_PERF_HTTP_URL':'NO','FT_PERF_LAUNCH_ID':'stale','FT_PERF_UNKNOWN':'NO'}
+        env=runner.launch_environment(source,LAUNCH,True)
+        self.assertEqual(env['DEVICECTL_CHILD_FT_PERF_CLIENT_TOKEN'],'SECRET')
+        self.assertEqual(env['DEVICECTL_CHILD_FT_PERF_LAUNCH_ID'],LAUNCH)
+        self.assertNotIn('DEVICECTL_CHILD_BAD',env);self.assertNotIn('FT_PERF_CLIENT_TOKEN',env);self.assertNotIn('FT_PERF_UNKNOWN',env)
+
+    def test_inventory_rejects_unavailable_wrong_platform_and_unknown_device(self):
+        result=FakeDevice().call('list','devices')
+        self.assertEqual(runner.select_device(result,DEVICE)['identifier'],DEVICE)
+        for field,value in [('state','unavailable'),('state','connecting'),('platform','tvOS'),('id','other')]:
+            data=json.loads(json.dumps(result));device=data['devices'][0]
+            if field=='state':device['connectionProperties']['tunnelState']=value
+            if field=='platform':device['hardwareProperties']['platform']=value
+            if field=='id':device['identifier']=value
+            with self.assertRaises(runner.DeviceError):runner.select_device(data,DEVICE)
+
+    def test_backup_failure_never_uninstalls_or_launches(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(runner,'check_app'):
+            path=Path(temporary)/'launch.json';manifest=self.manifest();core=FakeDevice(fail_backup=True)
+            args=argparse.Namespace(device=DEVICE,app=Path('/test.app'),fresh_install=True,compatibility=False,network_probe=False,scenario='baseline',baseline_rate=20)
+            with self.assertRaises(runner.DeviceError):runner.start(core,args,manifest,path,{})
+            self.assertFalse(any('uninstall' in c[0] or 'launch' in c[0] for c in core.calls))
+
+    def test_active_history_is_not_removed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory=Path(temporary)/RUN;directory.mkdir();(directory/'summary.json').write_text('{"status":"running"}')
+            with self.assertRaises(runner.DeviceError):runner.verify_history_backup(Path(temporary))
+
+    def test_launch_is_checkpointed_before_uncertain_response(self):
+        with tempfile.TemporaryDirectory() as temporary,patch.object(runner,'check_app'):
+            path=Path(temporary)/'launch.json';manifest=self.manifest();core=FakeDevice()
+            original=core.call
+            def call(*args,env=None):
+                if args[:3]==('device','process','launch'):
+                    self.assertEqual(json.loads(path.read_text())['phase'],'launch_requested')
+                    self.assertNotIn('SECRET',str(args));raise runner.DeviceError('Unknown launch outcome')
+                return original(*args,env=env)
+            core.call=call
+            args=argparse.Namespace(device=DEVICE,app=Path('/test.app'),fresh_install=False,compatibility=False,network_probe=False,scenario='baseline',baseline_rate=20)
+            with patch.dict(runner.os.environ,{'FT_PERF_CLIENT_TOKEN':'SECRET'}),self.assertRaises(runner.DeviceError):runner.start(core,args,manifest,path,{})
+            self.assertEqual(manifest['phase'],'launch_requested');runner.validate_resume(manifest)
+
+    def test_timeout_then_resume_only_transfers_the_same_launch(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path=Path(temporary)/'launch.json';manifest=self.manifest();core=FakeDevice()
+            with self.assertRaises(runner.DeviceError):runner.collect(core,manifest,path,0)
+            self.assertEqual(manifest['phase'],'awaiting_resume');self.assertEqual(core.calls,[])
+            core.status['status']='completed'
+            with patch.object(runner.subprocess,'run',return_value=argparse.Namespace(returncode=0)):
+                result=runner.collect(core,manifest,path,1,poll_seconds=0)
+            self.assertEqual(result['phase'],'finished');self.assertTrue(all(c[0][0]=='from' for c in core.calls))
+            self.assertEqual(result['native_status'],'completed')
+
+    def test_foreign_status_and_local_evidence_collision_fail_closed(self):
+        with self.assertRaises(runner.DeviceError):runner.check_status({'launch_id':'other','run_id':RUN,'status':'completed'},LAUNCH)
+        with self.assertRaises(runner.DeviceError):runner.check_status({'launch_id':LAUNCH,'run_id':'../escape','status':'completed'},LAUNCH)
+        with tempfile.TemporaryDirectory() as temporary:
+            source=Path(temporary)/'source';core=FakeDevice();core.transfer('from',DEVICE,'Library/Application Support/ft-perf/'+RUN,source)
+            destination=Path(temporary)/'runs'/RUN;runner.import_run(source,destination,RUN,LAUNCH)
+            (destination/'summary.json').write_text('{"modified":true}')
+            with self.assertRaises(runner.DeviceError):runner.import_run(source,destination,RUN,LAUNCH)
+            with self.assertRaises(runner.DeviceError):runner.import_run(source,Path(temporary)/'foreign',RUN,str(uuid.uuid4()))
+
+    def test_rejects_resume_before_launch_and_unknown_profile_fields(self):
+        value=self.manifest();value['phase']='installed'
+        with self.assertRaises(runner.DeviceError):runner.validate_resume(value)
+        with self.assertRaises(runner.DeviceError):runner.reject_unknown_fields({'connection':{'token':'SECRET'}},{'connection':{'mode':'offline'}})
+
+    def test_recollect_ignores_only_host_reports_and_rejects_symlink_evidence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source=Path(temporary)/'source';FakeDevice().transfer('from',DEVICE,'Library/Application Support/ft-perf/'+RUN,source)
+            destination=Path(temporary)/'runs'/RUN;runner.import_run(source,destination,RUN,LAUNCH)
+            (destination/'report.html').write_text('generated report')
+            (destination/'report_summary.json').write_text('{"generated":true}')
+            runner.import_run(source,destination,RUN,LAUNCH)
+            nested=destination/'native';nested.mkdir();(nested/'report.html').write_text('native artifact')
+            with self.assertRaises(runner.DeviceError):runner.import_run(source,destination,RUN,LAUNCH)
+            (source/'foreign.json').symlink_to(destination/'summary.json')
+            with self.assertRaisesRegex(runner.DeviceError,'symbolic'):
+                runner.import_run(source,Path(temporary)/'new',RUN,LAUNCH)
+
+
+if __name__=='__main__':unittest.main()

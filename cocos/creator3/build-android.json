@@ -1,0 +1,22 @@
+{
+  "platform": "android",
+  "debug": false,
+  "buildPath": "project://build/android",
+  "outputName": "android",
+  "name": "FTPerfCocos",
+  "startScene": "0bfbc166-3ca0-4326-abfe-45f35aaa741d",
+  "scenes": [
+    {
+      "url": "db://assets/Performance.scene",
+      "uuid": "0bfbc166-3ca0-4326-abfe-45f35aaa741d"
+    }
+  ],
+  "packages": {
+    "android": {
+      "packageName": "com.ft.perftest.cocos",
+      "appABIs": [
+        "arm64-v8a"
+      ]
+    }
+  }
+}

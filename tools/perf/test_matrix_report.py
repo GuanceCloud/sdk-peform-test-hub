@@ -1,0 +1,159 @@
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from generate_matrix_report import render, replay_statistics, summarize
+
+
+class MatrixReportTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+
+    def tearDown(self):
+        self.temporary.cleanup()
+
+    def run_fixture(self, identifier, cpu=10, baseline=None, fps=60, changes=None, resource_duration=1000):
+        # Synthetic files live only in a temporary directory; no SDK execution.
+        run = {'run_id': identifier, 'platform': 'cocos', 'native_platform': 'ios',
+               'scenario': 'sdk_light' if baseline else 'baseline', 'baseline_run_id': baseline,
+               'device': {'model': 'unit-test-only', 'simulator': True}, 'build_type': 'release',
+               'sdk_version': 'fixture', 'session_replay_version': 'fixture', 'creator_version': '3.8.8',
+               'http_workload_id': 'synthetic-fixed', 'cache_isolation': 'fresh_install',
+               'environment': {'thermal_state': 0, 'low_power_mode': False},
+               'engine': {'target_fps': 60, 'quality': 'medium'},
+               'config': {'rate_per_second': 20, 'duration_seconds': 1, 'thread_count': 1,
+                          'enable_log': True, 'enable_rum': True, 'enable_trace': True},
+               'requested_config': {'measurement': {'sample_interval_ms': 1000}, 'replay_enabled': True,
+                                    'engine': {'target_fps': 60, 'quality': 'medium'},
+                                    'sdk_config': {'replay': {'captureFps': 1, 'imagePolicy': {'quality': 'medium'}}}}}
+        if changes:
+            changes(run)
+        directory = self.root / identifier; directory.mkdir()
+        (directory / 'run.json').write_text(json.dumps(run))
+        (directory / 'summary.json').write_text(json.dumps({'run_id': identifier, 'status': 'completed'}))
+        artifacts = {
+            'stress': [{'run_id': identifier, 'scenario': run['scenario'], 'phase': 'complete', 'value': 20, 'duration_ms': 1000}],
+            'resource_samples': [{'run_id': identifier, 'phase': 'measured', 'sample_interval_ms': resource_duration,
+                                  'cpu_process_pct_total': cpu, 'memory_phys_footprint_bytes': 1048576}],
+            'frame_samples': [{'run_id': identifier, 'phase': 'measured', 'source': 'synthetic-update',
+                               'frame_count': fps, 'foreground_duration_ms': 1000, 'frame_times_ms': [1000/fps]*fps}],
+        }
+        for name, rows in artifacts.items():
+            (directory / (name+'.jsonl')).write_text(''.join(json.dumps(row)+'\n' for row in rows))
+        return directory
+
+    def test_repetitions_are_medians_of_per_run_values(self):
+        paths = [self.run_fixture(str(index), cpu=value) for index, value in enumerate((1, 9, 3))]
+        result = summarize(paths); group = result['groups'][0]
+        self.assertEqual(group['valid_repetitions'], 3)
+        self.assertEqual(group['metrics']['cpu_process_pct_total'], {'median': 3, 'min': 1, 'max': 9, 'count': 3})
+        self.assertEqual(group['status'], 'functional_only')
+        self.assertIsNone(result['recommendation'])
+
+    def test_render_quality_capture_fps_and_sampling_interval_split_groups(self):
+        def edit_game(run):
+            run['requested_config']['engine']['quality'] = 'high'
+        def edit_replay(run):
+            run['requested_config']['sdk_config']['replay']['captureFps'] = 3
+        def edit_interval(run):
+            run['requested_config']['measurement']['sample_interval_ms'] = 5000
+        paths = [self.run_fixture('original')] + [self.run_fixture(str(index), changes=edit) for index, edit in enumerate((edit_game, edit_replay, edit_interval))]
+        self.assertEqual(len(summarize(paths)['groups']), 4)
+
+    def test_duplicate_failed_and_short_coverage_runs_cannot_inflate_confidence(self):
+        good = self.run_fixture('good')
+        short = self.run_fixture('short', resource_duration=100)
+        failed = self.run_fixture('failed')
+        (failed / 'summary.json').write_text(json.dumps({'run_id': 'failed', 'status': 'interrupted'}))
+        result = summarize([good, good, short, failed])
+        self.assertEqual(len(result['runs']), 1)
+        group = result['groups'][0]
+        self.assertEqual(group['metrics']['cpu_process_pct_total']['count'], 0)
+        self.assertEqual(len(result['excluded']), 2)
+
+    def test_pair_deltas_use_independent_baselines_and_flag_review_only(self):
+        paths = []
+        for index, cpu in enumerate((17, 19, 18)):
+            paths += [self.run_fixture(f'base{index}', cpu=10), self.run_fixture(f'sdk{index}', cpu=cpu, baseline=f'base{index}', fps=54)]
+        result = summarize(paths)
+        sdk = next(group for group in result['groups'] if group['conditions']['scenario'] == 'sdk_light')
+        self.assertEqual(sdk['paired_repetitions'], 3)
+        self.assertEqual(sdk['independent_baselines'], 3)
+        self.assertEqual(sdk['paired_deltas']['cpu_process_pct_total_delta']['median'], 8)
+        self.assertEqual(sdk['paired_deltas']['render_fps_relative_pct']['median'], -10)
+        self.assertEqual({row['status'] for row in sdk['review_flags']}, {'review'})
+        self.assertEqual(result['acceptance_gate'], 'not_evaluated')
+
+    def test_replay_rate_does_not_substitute_observation_window_for_recording_duration(self):
+        rows = [{'phase': 'measured', 'image_saved_count': 2, 'image_payload_bytes': 1000,
+                 'recorded_duration_ms': None, 'observation_window_ms': 1000}]
+        stats = replay_statistics(rows)
+        self.assertEqual(stats['replay_observed_saved_fps'], 2)
+        self.assertIsNone(stats['replay_saved_fps']); self.assertIsNone(stats['replay_image_mib_per_min'])
+        rows[0]['recorded_duration_ms'] = 500
+        self.assertEqual(replay_statistics(rows)['replay_saved_fps'], 4)
+
+    def test_incomplete_pair_coverage_and_conflicting_links_do_not_produce_deltas(self):
+        baseline = self.run_fixture('base', resource_duration=100)
+        sdk = self.run_fixture('sdk', baseline='base')
+        result = summarize([baseline, sdk])
+        group = next(group for group in result['groups'] if group['conditions']['scenario'] == 'sdk_light')
+        self.assertEqual(group['paired_deltas']['cpu_process_pct_total_delta']['count'], 0)
+        other = self.run_fixture('other')
+        result = summarize([baseline, sdk, other], links={'sdk': 'other'})
+        record = next(row for row in result['runs'] if row['run_id'] == 'sdk')
+        self.assertFalse(record['pair']['eligible'])
+        self.assertIn('Conflicting', record['pair']['reasons'][0])
+
+    def test_report_escapes_untrusted_configuration(self):
+        path = self.run_fixture('escaped', changes=lambda run: run['device'].update(model='<script>alert(1)</script>'))
+        document = render(summarize([path]))
+        self.assertNotIn('<script>', document)
+        self.assertIn('&lt;script&gt;', document)
+        self.assertIn('Game target FPS', document)
+
+    def test_legacy_native_simulator_integer_stays_functional_only(self):
+        path = self.run_fixture('legacy', changes=lambda run: run['device'].update(simulator=1))
+        self.assertEqual(summarize([path])['groups'][0]['status'], 'functional_only')
+
+    def test_charts_use_group_medians_and_preserve_missing_and_negative_deltas(self):
+        paths = [self.run_fixture('base', cpu=10), self.run_fixture('sdk', cpu=4, baseline='base'),
+                 self.run_fixture('short', cpu=999, resource_duration=100,
+                                  changes=lambda run: run['config'].update(rate_per_second=80))]
+        result = summarize(paths)
+        original = copy.deepcopy(result)
+        with patch('report_presentation._android.build_grouped_bar_chart', return_value='') as chart:
+            text = render(result, paths)
+        self.assertEqual(result, original)
+        calls = {call.args[0]: call for call in chart.call_args_list}
+        cpu = calls['Process CPU / all active cores']
+        self.assertEqual(cpu.args[2][0]['values'], [10, 4, None])
+        delta = calls['Process CPU / all active cores delta vs baseline']
+        self.assertEqual(delta.args[2][0]['values'], [None, -6, None])
+        self.assertIn('metric-grid', text)
+        sections = ['id="stress"', 'id="resources"', 'id="compatibility"', 'id="raw"', 'id="json"']
+        self.assertEqual([text.index(section) for section in sections], sorted(text.index(section) for section in sections))
+
+    def test_timelines_keep_run_clocks_separate_and_exclude_failed_runs(self):
+        paths = [self.run_fixture('first'), self.run_fixture('second'), self.run_fixture('failed')]
+        for path in paths:
+            file = path / 'resource_samples.jsonl'
+            measured = json.loads(file.read_text()); measured['elapsed_ms'] = 2000
+            warmup = {**measured, 'phase': 'warmup', 'elapsed_ms': 1000, 'cpu_process_pct_total': 999}
+            file.write_text(json.dumps(warmup) + '\n' + json.dumps(measured) + '\n')
+        (paths[-1] / 'summary.json').write_text(json.dumps({'run_id': 'failed', 'status': 'interrupted'}))
+        with patch('report_presentation._android.build_time_series_chart', return_value='') as chart:
+            render(summarize(paths), paths)
+        cpu_calls = [call for call in chart.call_args_list if call.args[0] == 'Process CPU / all active cores']
+        self.assertEqual(len(cpu_calls), 2)
+        self.assertEqual([{row['run_id'] for row in call.args[1]} for call in cpu_calls], [{'first'}, {'second'}])
+        self.assertTrue(all(row['phase'] == 'measured' and row['cpu_process_pct_total'] == 10
+                            for call in cpu_calls for row in call.args[1]))
+
+
+if __name__ == '__main__':
+    unittest.main()

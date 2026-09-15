@@ -1,0 +1,2 @@
+# Optional host-side Word exporter; not an iOS/Cocos runtime dependency.
+python-docx==1.2.0

@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""Summarize independent iOS/Cocos repetitions without pooling unlike conditions.
+
+Recomputes each run from raw samples, then reports the median and range across
+runs. It never emits an iOS acceptance certificate or an optimal quality preset.
+"""
+import argparse
+from collections import defaultdict
+import hashlib
+import json
+from pathlib import Path
+import statistics
+import sys
+
+from generate_report import (METRICS, comparison, display, load_run, numeric,
+                             read_json, redact, summarize_frames, summarize_resources, table)
+
+from report_presentation import cards, document, format_bytes, resource_charts, stress_charts, timelines
+
+THRESHOLDS = {'throughput_ratio_min': .95, 'fps_drop_pct': 5., 'cpu_delta_pp': 5., 'memory_delta_mib': 20.}
+
+
+def repeated(values):
+    valid = [value for value in values if numeric(value)]
+    return {'median': statistics.median(valid) if valid else None,
+            'min': min(valid) if valid else None, 'max': max(valid) if valid else None,
+            'count': len(valid)}
+
+
+def replay_statistics(rows):
+    rows = [row for row in rows if row.get('phase') == 'measured']
+
+    def total(key):
+        if not rows or not all(numeric(row.get(key)) and row[key] >= 0 for row in rows):
+            return None
+        return sum(row[key] for row in rows)
+
+    saved, byte_count, duration = total('image_saved_count'), total('image_payload_bytes'), total('recorded_duration_ms')
+    window = total('observation_window_ms')
+    return {'replay_saved_fps': saved * 1000 / duration if saved is not None and duration else None,
+            'replay_observed_saved_fps': saved * 1000 / window if saved is not None and window else None,
+            'replay_image_mib_per_min': byte_count * 60000 / duration / 1048576 if byte_count is not None and duration else None,
+            'replay_image_payload_bytes': byte_count}
+
+
+def execution_class(run):
+    if run.get('evidence_kind') == 'synthetic_report_fixture':
+        return 'synthetic_only'
+    simulator = run.get('device', {}).get('simulator')
+    if simulator is True or run.get('build_type') == 'debug':
+        return 'functional_only'
+    if simulator is False and run.get('build_type') == 'release':
+        return 'physical_release'
+    return 'device_or_build_unverified'
+
+
+def conditions(data):
+    run = data['run']; requested = run.get('requested_config', {})
+    work = {key: value for key, value in requested.get('workload', {}).items() if key not in ('repetitions', 'scenarios')}
+    result = {key: run.get(key) for key in (
+        'platform', 'native_platform', 'device', 'build_type', 'sdk_version', 'session_replay_version',
+        'sdk_versions', 'creator_version', 'scene_hash', 'scenario', 'engine', 'http_workload_id', 'config', 'cache_isolation', 'ios_gate_evidence_digest', 'evidence_kind')}
+    result.update(execution_class=execution_class(run), workload=work,
+                  measurement=requested.get('measurement'), modules=requested.get('modules'),
+                  sdk_config=requested.get('sdk_config'), effective_config=run.get('effective_config'),
+                  requested_engine=requested.get('engine'), replay_enabled=requested.get('replay_enabled'),
+                  initial_thermal_state=run.get('environment', {}).get('thermal_state'),
+                  low_power_mode=run.get('environment', {}).get('low_power_mode'),
+                  frame_sources=sorted({row.get('source', 'unknown') for row in data['frame_samples'] if row.get('phase') == 'measured'}),
+                  api_quantile_methods=sorted({row.get('api_quantile_method', 'unrecorded') for row in data['stress'] if row.get('phase') == 'complete'}))
+    return redact(result)
+
+
+def run_statistics(data):
+    run, summary = data['run'], data['summary']
+    reasons = []
+    complete = [row for row in data['stress'] if row.get('phase') == 'complete' and row.get('scenario') == run.get('scenario')]
+    if summary.get('status') != 'completed':
+        reasons.append('Run is not completed')
+    if len(complete) != 1:
+        reasons.append('Expected one complete workload event for this scenario')
+    event = complete[0] if len(complete) == 1 else {}
+    duration, target = event.get('duration_ms'), run.get('config', {}).get('duration_seconds')
+    if not numeric(target) or target <= 0 or not numeric(duration) or duration < target * 1000:
+        reasons.append('Measured duration is missing or shorter than requested')
+    if not numeric(event.get('value')) or event['value'] < 0:
+        reasons.append('Generated sample count unavailable')
+    if event.get('error_count', 0) or event.get('http_failure_count', 0):
+        reasons.append('SDK or workload HTTP errors recorded')
+    if any(row.get('status') == 'failed' for row in data['compatibility']):
+        reasons.append('Failed compatibility case')
+    resources = summarize_resources(data['resource_samples'])
+    frames = summarize_frames(data['frame_samples'])
+    coverage = target * 900 if numeric(target) and target > 0 else float('inf')
+    metrics = {key: value['avg'] if value['coverage_ms'] >= coverage else None for key, value in resources.items()}
+    metrics.update({key: frames[key] if frames['foreground_duration_ms'] >= coverage else None
+                    for key in ('render_fps', 'frame_time_p95_ms', 'frame_time_p99_ms', 'slow_frame_ratio')})
+    rate = event.get('value', 0) * 1000 / duration if numeric(event.get('value')) and numeric(duration) and duration > 0 else None
+    target_rate = run.get('config', {}).get('rate_per_second')
+    metrics.update(actual_rate_per_second=rate,
+                   throughput_ratio=rate / target_rate if numeric(rate) and numeric(target_rate) and target_rate > 0 else None)
+    for quantile in ('p95', 'p99'):
+        ns = event.get(f'api_call_{quantile}_ns')
+        metrics[f'api_call_{quantile}_ms'] = ns / 1e6 if numeric(ns) else None
+    metrics.update(replay_statistics(data['replay_samples']))
+    return {'valid': not reasons, 'reasons': reasons, 'metrics': metrics,
+            'frame_sources': frames['sources'],
+            'resource_coverage_ms': {key: value['coverage_ms'] for key, value in resources.items()}}
+
+
+def linked_pair(data, baseline, current_stats, baseline_stats, kind='sdk_total'):
+    result = comparison(data, baseline, kind)
+    if not result['eligible']:
+        return {'eligible': False, 'reasons': result['reasons'], 'metrics': {}}
+    a, b = current_stats['metrics'], baseline_stats['metrics']
+    metrics = {}
+    for key, delta in result['deltas'].items():
+        covered = numeric(a.get(key)) and numeric(b.get(key))
+        metrics[key + '_delta'] = delta['absolute'] if covered else None
+        metrics[key + '_relative_pct'] = delta['relative_pct'] if covered else None
+    same_source = current_stats['frame_sources'] == baseline_stats['frame_sources'] and bool(current_stats['frame_sources'])
+    metrics['render_fps_relative_pct'] = ((a['render_fps'] - b['render_fps']) / b['render_fps'] * 100
+                                          if same_source and numeric(a['render_fps']) and b['render_fps'] else None)
+    reference_key = 'baseline_run_id' if kind == 'sdk_total' else 'replay_control_run_id'
+    return {'eligible': True, reference_key: baseline['run']['run_id'], 'comparison_kind': kind, 'reasons': [], 'metrics': metrics}
+
+
+def link_value(links, identifier, key='baseline_run_id'):
+    """Legacy links are baseline strings; new links name both reference kinds."""
+    value = links.get(identifier)
+    if isinstance(value, str):
+        return value if key == 'baseline_run_id' else None
+    if isinstance(value, dict):
+        return value.get(key)
+    return None
+
+
+def summarize(paths, links=None, thresholds=None):
+    links = links or {}; thresholds = {**THRESHOLDS, **(thresholds or {})}
+    records, excluded, groups = {}, [], defaultdict(list)
+    duplicate_ids = set()
+    for path in paths:
+        try:
+            data = load_run(path)
+            if data['run'].get('platform') not in ('ios', 'cocos'):
+                raise ValueError('Use the existing Android report workflow for Android artifacts')
+            identifier = data['run']['run_id']
+            if identifier in records:
+                duplicate_ids.add(identifier)
+                raise ValueError('Duplicate run_id is not an independent repetition')
+            stats = run_statistics(data)
+            records[identifier] = {'data': data, 'path': path, 'statistics': stats}
+        except (ValueError, OSError, TypeError, KeyError) as error:
+            excluded.append({'path': str(path), 'reason': str(error)})
+    for identifier in duplicate_ids:
+        records.pop(identifier, None)  # Do not arbitrarily choose one conflicting copy.
+    run_rows = []
+    for identifier, record in records.items():
+        data, stats = record['data'], record['statistics']
+        if not stats['valid']:
+            excluded.append({'run_id': identifier, 'path': str(record['path']), 'reason': '; '.join(stats['reasons'])})
+            continue
+        manifest_reference = link_value(links, identifier)
+        reference = manifest_reference or data['run'].get('baseline_run_id')
+        if not reference:
+            previous = read_json(record['path'] / 'report_summary.json', {})
+            # Only reuse the link. All eligibility and numbers are recomputed.
+            reference = previous.get('comparison', {}).get('baseline_run_id')
+        baseline = records.get(reference)
+        pair = (linked_pair(data, baseline['data'], stats, baseline['statistics']) if baseline and baseline['statistics']['valid'] else
+                {'eligible': False, 'reasons': ['Linked valid baseline not supplied'], 'metrics': {}})
+        if manifest_reference and data['run'].get('baseline_run_id') and manifest_reference != data['run']['baseline_run_id']:
+            pair = {'eligible': False, 'reasons': ['Conflicting baseline links in manifest and run metadata'], 'metrics': {}}
+        replay_reference = link_value(links, identifier, 'replay_control_run_id')
+        raw_reference = data['run'].get('replay_control_run_id')
+        control = records.get(replay_reference or raw_reference)
+        replay_pair = (linked_pair(data, control['data'], stats, control['statistics'], 'replay_increment')
+                       if control and control['statistics']['valid'] else
+                       {'eligible': False, 'reasons': ['Linked valid no-Replay control not supplied'], 'metrics': {}})
+        if replay_reference and raw_reference and replay_reference != raw_reference:
+            replay_pair = {'eligible': False, 'reasons': ['Conflicting Replay control links in manifest and run metadata'], 'metrics': {}}
+        condition = conditions(data)
+        canonical = json.dumps(condition, sort_keys=True, ensure_ascii=False)
+        group_id = hashlib.sha256(canonical.encode()).hexdigest()[:16]
+        row = {'run_id': identifier, 'group_id': group_id, 'metrics': stats['metrics'],
+               'resource_coverage_ms': stats['resource_coverage_ms'], 'pair': pair, 'replay_pair': replay_pair}
+        run_rows.append(row)
+        groups[canonical].append(row)
+    summaries = []
+    for canonical, rows in groups.items():
+        condition = json.loads(canonical)
+        keys = sorted({key for row in rows for key in row['metrics']})
+        metrics = {key: repeated([row['metrics'].get(key) for row in rows]) for key in keys}
+        pairs = [row['pair'] for row in rows if row['pair']['eligible']]
+        pair_keys = sorted({key for pair in pairs for key in pair['metrics']})
+        deltas = {key: repeated([pair['metrics'].get(key) for pair in pairs]) for key in pair_keys}
+        baseline_count = len({pair['baseline_run_id'] for pair in pairs})
+        replay_pairs = [row['replay_pair'] for row in rows if row['replay_pair']['eligible']]
+        replay_keys = sorted({key for pair in replay_pairs for key in pair['metrics']})
+        replay_deltas = {key: repeated([pair['metrics'].get(key) for pair in replay_pairs]) for key in replay_keys}
+        control_count = len({pair['replay_control_run_id'] for pair in replay_pairs})
+        status = condition['execution_class']
+        concerns = []
+        if len(rows) < 3:
+            concerns.append('Fewer than three valid independent repetitions')
+        if condition['scenario'] != 'baseline' and (len(pairs) < 3 or baseline_count < 3):
+            concerns.append('Fewer than three valid pairs with independent baselines')
+        if condition['platform'] == 'cocos' and condition['scenario'] != 'baseline' and condition.get('replay_enabled') is True and (len(replay_pairs) < 3 or control_count < 3):
+            concerns.append('Fewer than three valid Replay pairs with independent no-Replay controls')
+        if condition['initial_thermal_state'] is None or condition['low_power_mode'] is None:
+            concerns.append('Initial thermal/power metadata unavailable')
+        elif condition['initial_thermal_state'] != 0 or condition['low_power_mode'] is not False:
+            concerns.append('Initial thermal/power conditions require review')
+        if condition.get('config', {}).get('duration_seconds', 0) < 60:
+            concerns.append('Measurement shorter than the 60-second core acceptance duration')
+        if condition['cache_isolation'] != 'fresh_install':
+            concerns.append('Fresh-install cache isolation unverified')
+        if metrics.get('cpu_process_pct_total', {}).get('count', 0) < 3:
+            concerns.append('CPU lacks three runs with at least 90% measured coverage')
+        if condition['platform'] == 'cocos' and metrics.get('render_fps', {}).get('count', 0) < 3:
+            concerns.append('Cocos FPS lacks three runs with at least 90% measured coverage')
+        if not numeric((condition.get('measurement') or {}).get('sample_interval_ms')):
+            concerns.append('Measurement sample interval unavailable')
+        if status == 'physical_release':
+            status = 'review_required' if concerns else 'repeated_device_evidence'
+        flags = []
+        def flag(metric, threshold, below, label):
+            aggregate = metrics.get(metric) or deltas.get(metric)
+            value = aggregate['median'] if aggregate else None
+            if numeric(value) and (value < threshold if below else value > threshold):
+                flags.append({'metric': metric, 'median': value, 'threshold': threshold, 'reason': label, 'status': 'review'})
+        flag('throughput_ratio', thresholds['throughput_ratio_min'], True, 'Actual throughput below target review line')
+        flag('render_fps_relative_pct', -thresholds['fps_drop_pct'], True, 'FPS drop relative to matched baseline')
+        flag('cpu_process_pct_total_delta', thresholds['cpu_delta_pp'], False, 'CPU increase in percentage points')
+        for key in ('memory_phys_footprint_bytes_delta', 'memory_resident_bytes_delta'):
+            flag(key, thresholds['memory_delta_mib'] * 1048576, False, 'Memory increase; inspect this native metric independently')
+        flag('memory_pss_kb_delta', thresholds['memory_delta_mib'] * 1024, False, 'Android PSS increase')
+        summaries.append({'group_id': rows[0]['group_id'], 'conditions': condition, 'status': status,
+                          'run_ids': [row['run_id'] for row in rows], 'valid_repetitions': len(rows),
+                          'paired_repetitions': len(pairs), 'independent_baselines': baseline_count,
+                          'replay_paired_repetitions': len(replay_pairs), 'independent_replay_controls': control_count,
+                          'replay_paired_deltas': replay_deltas,
+                          'metrics': metrics, 'paired_deltas': deltas, 'concerns': concerns, 'review_flags': flags})
+    return {'schema_version': 1, 'statistic_scope': 'Median/min/max of per-run values; per-run frame quantiles merge raw frames first',
+            'acceptance_gate': 'not_evaluated', 'recommendation': None, 'thresholds': thresholds,
+            'groups': summaries, 'runs': run_rows, 'excluded': excluded}
+
+
+def condition_label(condition):
+    config = condition.get('config') or {}
+    engine = condition.get('requested_engine') or {}
+    label = f"{condition.get('platform')} / {condition.get('scenario')} / {config.get('rate_per_second', '?')} samples/s"
+    if condition.get('platform') == 'cocos':
+        replay = (condition.get('sdk_config') or {}).get('replay') or {}
+        state = 'on' if condition.get('replay_enabled') is True and condition.get('scenario') != 'baseline' else 'off' if condition.get('replay_enabled') is False or condition.get('scenario') == 'baseline' else 'unrecorded'
+        label += f" / game {engine.get('target_fps', '?')} FPS {engine.get('quality', '?')} / Replay {state} · {replay.get('captureFps', '?')} FPS {replay.get('imagePolicy', {}).get('quality', '?')}"
+    return label
+
+
+def render(summary, paths=()):
+    # Only accepted run identities can supply presentation evidence. Raw samples
+    # remain outside the statistical JSON schema and each timeline has its own clock.
+    accepted = {row['run_id'] for row in summary['runs']}
+    evidence = {}
+    for path in paths:
+        try:
+            data = load_run(path)
+        except (ValueError, OSError):
+            continue
+        if data['run']['run_id'] in accepted:
+            evidence[data['run']['run_id']] = data
+    overview = []
+    for index, group in enumerate(summary['groups'], 1):
+        metric = group['metrics']
+        memory = 'N/A'
+        for key, divisor, label in [('memory_phys_footprint_bytes', 1048576, 'footprint'),
+                                    ('memory_pss_kb', 1024, 'PSS'), ('memory_resident_bytes', 1048576, 'RSS')]:
+            value = metric.get(key, {}).get('median')
+            if numeric(value):
+                memory = (f'{value:,} KiB ({value/divisor:.2f} MiB)' if key == 'memory_pss_kb'
+                          else format_bytes(value)) + f' {label}'
+                break
+        overview.append({'id': f'C{index}', 'condition': condition_label(group['conditions']), 'runs': group['valid_repetitions'],
+                         'cpu': metric.get('cpu_process_pct_total', {}).get('median'),
+                         'fps': metric.get('render_fps', {}).get('median'), 'memory': memory,
+                         'status': group['status'].replace('_', ' ')})
+    platforms = ' / '.join(sorted({str(g['conditions'].get('platform', 'unknown')).upper() for g in summary['groups']})) or 'No valid platform evidence'
+    sections = ['<h1>SDK Performance Report</h1>',
+                f'<p class="muted">{display(platforms)} · repeated-run comparison</p>',
+                '<div class="data-note">Values are medians of independent runs with identical recorded conditions, not pooled samples. Simulator/debug data is functional evidence only. Missing measurements are N/A; API returns and workload HTTP success do not prove SDK ingestion.</div>',
+                cards([('Valid runs', len(summary['runs']), f"{len(summary['excluded'])} excluded / unavailable"),
+                       ('Configurations', len(summary['groups']), 'Each chart label maps to an exact configuration below'),
+                       ('Matched baseline pairs', sum(g['paired_repetitions'] for g in summary['groups']), 'Only eligible pairs contribute overhead'),
+                       ('Acceptance gate', 'Not evaluated', 'Review flags do not establish SDK causality or acceptance')]),
+                '<nav><a href="#stress">Stress Evidence</a><a href="#resources">Resource Evidence</a><a href="#compatibility">Compatibility</a><a href="#raw">Raw Tables</a><a href="#json">Raw JSON</a></nav>',
+                '<h2>Configuration Overview</h2>', table(overview, [('id', 'Chart ID'), ('condition', 'Configuration'), ('runs', 'Runs'), ('cpu', 'CPU % / all cores'), ('fps', 'Measured FPS'), ('memory', 'Native memory'), ('status', 'Evidence scope')]),
+                '<p class="muted">Compare matched workloads on the same device. Footprint, RSS and PSS are distinct memory measures. Different chart IDs may have different devices or workloads; juxtaposition does not establish comparability.</p>',
+                '<h2 id="stress">Stress Evidence</h2>']
+    batches = [summary['groups'][start:start + 8] for start in range(0, len(summary['groups']), 8)]
+    for offset, batch in enumerate(batches):
+        labels = [f"C{offset * 8 + index}" for index in range(1, len(batch) + 1)]
+        metrics = [{key: value['median'] for key, value in group['metrics'].items()} for group in batch]
+        targets = [(group['conditions'].get('config') or {}).get('rate_per_second') for group in batch]
+        sections.append(stress_charts(labels, metrics, targets))
+    sections += ['<h2 id="resources">Resource Evidence</h2>', '<h3>Scenario Comparison</h3>',
+                 '<p class="muted">Charts show medians; per-configuration tables below include ranges and valid counts. Resource means use measured sample durations as weights.</p>']
+    for offset, batch in enumerate(batches):
+        labels = [f"C{offset * 8 + index}" for index in range(1, len(batch) + 1)]
+        sections.append(resource_charts(labels, [{key: value['median'] for key, value in group['metrics'].items()} for group in batch]))
+    sections += ['<h3>Estimated Overhead vs Baseline</h3>',
+                 '<p class="muted">Deltas require explicitly linked, comparable baseline runs. CPU absolute deltas use percentage points. Same-process cache isolation cannot supply accepted overhead.</p>']
+    for offset, batch in enumerate(batches):
+        labels = [f"C{offset * 8 + index}" for index in range(1, len(batch) + 1)]
+        sections.append(resource_charts(labels, [{key: value['median'] for key, value in group['paired_deltas'].items()} for group in batch], delta=True))
+    rejected = [{'run_id': row['run_id'], 'reason': '; '.join(row['pair']['reasons'])}
+                for row in summary['runs'] if not row['pair']['eligible']]
+    sections.append(table(rejected, [('run_id', 'Unavailable baseline comparison'), ('reason', 'Reason')]))
+    sections += ['<h3>Time Series</h3>', '<p class="muted">Measured phase only. Each run uses its own elapsed clock; curves are not joined across runs. Legend values are the last sample, not the run average.</p>']
+    for index, group in enumerate(summary['groups'], 1):
+        for identifier in group['run_ids']:
+            if identifier in evidence:
+                sections.append(f'<details><summary>C{index} · {display(identifier)}</summary>' + timelines(evidence[identifier]) + '</details>')
+    if not evidence:
+        sections.append('<p class="muted">N/A — raw run inputs were not supplied for time series.</p>')
+    sections += ['<h3>SDK Inner Log Signals</h3>', '<p class="muted">N/A — no Android-style structured SDK log signal summary is recorded by these native adapters. Raw logs, when present, remain in the exported run directory.</p>',
+                 '<h3>Summary and Scenario Breakdown</h3>',
+                 '<details><summary>Review lines</summary>' + table([{'parameter': key, 'value': value} for key, value in summary['thresholds'].items()], [('parameter', 'Parameter'), ('value', 'Value')]) + '</details>']
+    if any(group['conditions'].get('evidence_kind') == 'synthetic_report_fixture' for group in summary['groups']):
+        sections.insert(1, '<p class="notice">Synthetic report fixtures only. These values are not device measurements.</p>')
+    for index, group in enumerate(summary['groups'], 1):
+        c = group['conditions']
+        sections += [f'<h3>C{index} · {display(condition_label(c))}</h3>',
+                     f'<p>Status: {display(group["status"])} · runs: {group["valid_repetitions"]} · pairs: {group["paired_repetitions"]} · independent baselines: {group["independent_baselines"]}</p>',
+                     f'<p>{display("; ".join(group["concerns"]))}</p>',
+                     '<details><summary>Exact configuration and environment</summary><pre>' + display(c) + '</pre></details>',
+                     table([{'metric': key, **value} for key, value in group['metrics'].items()], [('metric', 'Per-run metric'), ('median', 'Median'), ('min', 'Minimum'), ('max', 'Maximum'), ('count', 'Valid runs')]),
+                     '<h3>Matched baseline deltas</h3>',
+                     table([{'metric': key, **value} for key, value in group['paired_deltas'].items()], [('metric', 'Metric (CPU absolute = pp)'), ('median', 'Median'), ('min', 'Minimum'), ('max', 'Maximum'), ('count', 'Pairs')]),
+                     table(group['review_flags'], [('metric', 'Review metric'), ('median', 'Median'), ('threshold', 'Review line'), ('reason', 'Reason')]),
+                     '<details><summary>Run identities</summary><pre>' + display(group['run_ids']) + '</pre></details>']
+        if c['platform'] == 'cocos':
+            engine = c.get('requested_engine') or {}; replay = (c.get('sdk_config') or {}).get('replay', {})
+            sections.insert(len(sections)-5, table([{
+                'game_fps': engine.get('target_fps'), 'game_quality': engine.get('quality'), 'scene': engine.get('scene'),
+                'replay_fps': replay.get('captureFps'), 'image_quality': replay.get('imagePolicy', {}).get('quality'),
+                'image_dimension': replay.get('maxImageDimension'), 'frame_byte_limit': replay.get('imagePolicy', {}).get('maxFrameBytes'),
+                'sdk_active': c.get('scenario') != 'baseline', 'replay_enabled': c.get('replay_enabled'),
+            }], [('game_fps', 'Game target FPS'), ('game_quality', 'Game quality'), ('scene', 'Scene'),
+                 ('replay_fps', 'Replay target FPS'), ('image_quality', 'Replay image quality'),
+                 ('image_dimension', 'Longest edge px'), ('frame_byte_limit', 'Frame byte cap'),
+                 ('sdk_active', 'SDK active'), ('replay_enabled', 'Replay switch')]))
+            if c.get('replay_enabled') is True and c['scenario'] != 'baseline':
+                sections += ['<h3>Replay increment relative to SDK without Replay</h3>',
+                             f'<p>{group["replay_paired_repetitions"]} valid pairs · {group["independent_replay_controls"]} independent controls</p>',
+                             table([{'metric': key, **value} for key, value in group['replay_paired_deltas'].items()],
+                                   [('metric', 'Replay increment (CPU absolute = pp)'), ('median', 'Median'), ('min', 'Minimum'), ('max', 'Maximum'), ('count', 'Pairs')])]
+                rejected = [{'run_id': row['run_id'], 'reason': '; '.join(row['replay_pair']['reasons'])}
+                            for row in summary['runs'] if row['group_id'] == group['group_id'] and not row['replay_pair']['eligible']]
+                if rejected:
+                    sections.append(table(rejected, [('run_id', 'Replay pair excluded'), ('reason', 'Reason')]))
+    compatibility = [{'source_run': identifier, **row} for identifier, data in evidence.items() for row in data['compatibility']]
+    stress = [{'source_run': identifier, **row} for identifier, data in evidence.items() for row in data['stress']]
+    sections += ['<h2 id="compatibility">Compatibility</h2>',
+                 table(compatibility, [('source_run', 'Run'), ('case_id', 'Case'), ('status', 'Status'), ('reason', 'Evidence / limitation'), ('details', 'Observed values')]),
+                 '<h2 id="raw">Raw Tables</h2>', '<details><summary>Stress raw rows</summary>',
+                 table(stress, [('source_run', 'Run'), ('scenario', 'Scenario'), ('phase', 'Phase'), ('value', 'Samples'), ('log_count', 'Logs'), ('rum_action_count', 'RUM actions'), ('rum_resource_count', 'RUM resources'), ('http_failure_count', 'HTTP failures'), ('error_count', 'Errors'), ('api_call_p95_ns', 'API P95 ns'), ('api_call_p99_ns', 'API P99 ns')]), '</details>',
+                 '<h3>Excluded / unavailable runs</h3>', table(summary['excluded'], [('run_id', 'Run'), ('path', 'Source'), ('reason', 'Reason')]),
+                 '<h2 id="json">Raw JSON</h2>', '<details><summary>Matrix summary</summary><pre>' + display(summary) + '</pre></details>',
+                 '<details><summary>Run configuration and environment</summary><pre>' + display([data['run'] for data in evidence.values()]) + '</pre></details>']
+    return document('SDK Performance Report', sections)
+
+
+
+def collect_inputs(run_dirs, manifests):
+    """Resolve raw run inputs and pairing links for both HTML and Word reports."""
+    paths, links, planned = list(run_dirs), {}, []
+    for manifest_path in manifests:
+        manifest = read_json(manifest_path, {})
+        if not isinstance(manifest, dict) or not isinstance(manifest.get('cases'), list):
+            raise ValueError(f'{manifest_path.name}: expected a matrix cases array')
+        for case in manifest['cases']:
+            if not isinstance(case, dict):
+                raise ValueError(f'{manifest_path.name}: expected a case object')
+            if not case.get('run_dir'):
+                planned.append({'path': str(manifest_path), 'reason': 'No run output: ' + str(case.get('matrix_case_id', 'unknown')) + ' (' + str(case.get('status', 'unknown')) + ')'})
+                continue
+            path = Path(case['run_dir'])
+            if not path.is_absolute():
+                path = manifest_path.parent / path
+            registration = case.get('registration')
+            if registration is not None:
+                try:
+                    if not isinstance(registration, dict) or registration.get('method') != 'ft-perf-cocos-registration-v1':
+                        raise ValueError('Unknown registration method')
+                    hashes = registration.get('artifact_sha256', {})
+                    required = {'run.json', 'summary.json', 'stress.jsonl', 'compatibility.jsonl', 'resource_samples.jsonl', 'frame_samples.jsonl'}
+                    if not isinstance(hashes, dict) or not required <= set(hashes) or set(hashes) - required - {'replay_samples.jsonl'}:
+                        raise ValueError('Invalid registered artifact set')
+                    for name, expected in hashes.items():
+                        with (path / name).open('rb') as stream:
+                            actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+                        if actual != expected:
+                            raise ValueError('Registered raw artifact changed: ' + name)
+                    raw = read_json(path / 'run.json', {})
+                    if raw.get('run_id') != case.get('run_id') or raw.get('matrix_case_id') != case.get('matrix_case_id'):
+                        raise ValueError('Registered run identity differs from the manifest')
+                except (ValueError, OSError, TypeError) as error:
+                    planned.append({'path': str(path), 'run_id': case.get('run_id'), 'reason': str(error)})
+                    continue
+            paths.append(path)
+            if case.get('baseline_run_id') or case.get('replay_control_run_id'):
+                run = read_json(path / 'run.json', {})
+                if run.get('run_id'):
+                    identifier = run['run_id']
+                    combined = {key: link_value(links, identifier, key) for key in ('baseline_run_id', 'replay_control_run_id')}
+                    for key in combined:
+                        if case.get(key):
+                            if not isinstance(case[key], str):
+                                raise ValueError(f'{identifier}: reference IDs must be strings')
+                            if combined[key] and combined[key] != case[key]:
+                                label = 'baseline' if key == 'baseline_run_id' else 'Replay control'
+                                raise ValueError(f'{identifier}: conflicting {label} links across manifests')
+                            combined[key] = case[key]
+                    links[identifier] = combined if combined['replay_control_run_id'] else combined['baseline_run_id']
+    return paths, links, planned
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('run_dirs', nargs='*', type=Path)
+    parser.add_argument('--matrix', action='append', type=Path, default=[])
+    parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--throughput-ratio-min', type=float, default=.95)
+    parser.add_argument('--fps-drop-pct', type=float, default=5)
+    parser.add_argument('--cpu-delta-pp', type=float, default=5)
+    parser.add_argument('--memory-delta-mib', type=float, default=20)
+    args = parser.parse_args()
+    thresholds = {key: getattr(args, key) for key in THRESHOLDS}
+    if any(not numeric(value) or value < 0 for value in thresholds.values()):
+        parser.error('Review lines require finite, nonnegative values')
+    paths, links, planned = collect_inputs(args.run_dirs, args.matrix)
+    if not paths and not planned:
+        parser.error('Supply run directories or a matrix manifest')
+    summary = summarize(paths, links, thresholds)
+    summary['excluded'].extend(planned)
+    args.output.mkdir(parents=True, exist_ok=True)
+    (args.output / 'matrix_summary.json').write_text(json.dumps(summary, indent=2, ensure_ascii=False) + '\n')
+    (args.output / 'matrix_report.html').write_text(render(summary, paths))
+    print(f"{len(summary['groups'])} groups, {len(summary['excluded'])} excluded; {args.output / 'matrix_report.html'}")
+    return 0 if summary['groups'] else 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        print(f'Matrix report failed: {error}', file=sys.stderr)
+        sys.exit(1)

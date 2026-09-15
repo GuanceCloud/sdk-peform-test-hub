@@ -4,16 +4,21 @@
 Guance mobile SDK. It is organized as a platform-indexed workspace for
 repeatable SDK compatibility and stress testing.
 
-The current implementation contains an Android host app and host-side report
-tools. Additional platforms, such as iOS, should be added as sibling platform
-directories with their own setup and operation guides.
+The runtime implementation contains Android and iOS host apps, a Creator 3 Cocos
+test project, and host-side report tools. iOS simulator smoke runs and initial
+Cocos native builds have passed. iOS physical-device acceptance is pending, so
+Cocos performance measurements remain gated.
+Shared report tools support individual HTML runs, repeated-run summaries and
+English/Chinese iOS/Cocos Word analyses with matched baselines; see each platform's
+report commands below.
 
 ## Platform Index
 
 | Platform | Status | Entry Point | Scope |
 | --- | --- | --- | --- |
 | Android | Available | [android/README.md](android/README.md) | Android host app, ADB workflow, run export, HTML and Word reports |
-| iOS | Planned | `ios/README.md` | iOS host app and platform-specific performance collection workflow |
+| iOS | Implemented; device acceptance pending | [ios/README.md](ios/README.md) | UIKit host, CPU/memory/frame metrics, UIKit/WKWebView functional probes, export, HTML and Word evidence reports |
+| Cocos | Creator 3 implementation; measurements gated | [cocos/README.md](cocos/README.md) | Native iOS/Android workload, render FPS/quality and Replay configuration |
 
 ## Documentation Model
 

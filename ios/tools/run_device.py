@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Install, launch and resume collection from a physical iOS test host.
+
+Uses only devicectl's versioned JSON interface. Runtime credentials travel through
+DEVICECTL_CHILD_ environment variables, never command arguments or saved logs.
+A timeout leaves the app alone; --resume collects the same launch without reruns.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+ROOT=Path(__file__).resolve().parents[2]
+BUNDLE='com.ft.perftest.ios'
+sys.path.insert(0,str(ROOT/'tools/perf'))
+from validate_configs import validate
+RUN_ID=re.compile(r'\d{13}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
+RUNTIME_KEYS=('FT_PERF_DATAKIT_URL','FT_PERF_DATAWAY_URL','FT_PERF_CLIENT_TOKEN','FT_PERF_RUM_APP_ID',
+              'FT_PERF_HTTP_URL','FT_PERF_HTTP_WORKLOAD_ID','FT_PERF_MATRIX_CASE_ID','FT_PERF_BASELINE_RUN_ID')
+TERMINAL=('completed','failed','stopped','interrupted')
+
+
+class DeviceError(RuntimeError):pass
+
+
+def launch_environment(source,launch_id,fresh):
+    env={k:v for k,v in source.items() if not k.startswith(('DEVICECTL_CHILD_','SIMCTL_CHILD_','FT_PERF_'))}
+    for key in RUNTIME_KEYS:
+        if key in source:env['DEVICECTL_CHILD_'+key]=source[key]
+    env['DEVICECTL_CHILD_FT_PERF_LAUNCH_ID']=launch_id
+    env['DEVICECTL_CHILD_FT_PERF_CACHE_ISOLATION']='fresh_install' if fresh else 'preserved'
+    return env
+
+
+class CoreDevice:
+    def call(self,*arguments,env=None):
+        # devicectl's JSON envelope can include the caller environment. Keep it
+        # inside an owner-only temporary directory, parse, then remove it.
+        with tempfile.TemporaryDirectory(prefix='ft-perf-devicectl-') as temporary:
+            path=Path(temporary)/'result.json'
+            base_env={k:v for k,v in os.environ.items() if not k.startswith(('DEVICECTL_CHILD_','SIMCTL_CHILD_','FT_PERF_'))}
+            command=['xcrun','devicectl','--timeout','30','--json-output',str(path),*arguments]
+            try:
+                process=subprocess.run(command,env=env if env is not None else base_env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=40)
+            except subprocess.TimeoutExpired as error:raise DeviceError('Device command timed out; completion is unknown') from error
+            if process.returncode or not path.exists():raise DeviceError('Device command failed; check device connection, trust, Developer Mode and signing')
+            document=json.loads(path.read_text())
+            if document.get('info',{}).get('outcome')!='success' or not isinstance(document.get('result'),dict):
+                raise DeviceError('Unsupported or unsuccessful devicectl JSON result')
+            return document['result']
+
+    def transfer(self,direction,device,source,destination):
+        return self.call('device','copy',direction,'--device',device,'--domain-type','appDataContainer',
+                         '--domain-identifier',BUNDLE,'--source',str(source),'--destination',str(destination))
+
+
+def select_device(result,identifier):
+    devices=result.get('devices')
+    if not isinstance(devices,list):raise DeviceError('Unsupported device inventory schema')
+    matches=[v for v in devices if v.get('identifier')==identifier]
+    if len(matches)!=1:raise DeviceError('The specified paired device was not found')
+    device=matches[0]
+    if device.get('hardwareProperties',{}).get('platform')!='iOS':raise DeviceError('The selected device is not iOS')
+    if device.get('connectionProperties',{}).get('tunnelState')!='connected':
+        raise DeviceError('The paired iOS device is unavailable; connect, unlock and trust it before running')
+    return device
+
+
+def check_app(app):
+    try:
+        info=plistlib.loads((app/'Info.plist').read_bytes())
+    except (OSError,ValueError) as error:raise DeviceError('A built physical-device .app is required') from error
+    if info.get('CFBundleIdentifier')!=BUNDLE or info.get('DTPlatformName')!='iphoneos':
+        raise DeviceError('Expected the physical iOS performance app, not another bundle or simulator build')
+    if not (app/'embedded.mobileprovision').is_file():raise DeviceError('The .app has no embedded provisioning profile; build/sign it for this device first')
+    result=subprocess.run(['codesign','--verify','--deep','--strict',str(app)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=30)
+    if result.returncode:raise DeviceError('The physical-device .app signature could not be verified')
+
+
+def save(path,document):
+    data=json.dumps(document,indent=2)+'\n';temporary=path.with_suffix('.tmp');temporary.write_text(data);temporary.replace(path)
+
+
+def reject_unknown_fields(value,template):
+    if isinstance(template,dict):
+        if not isinstance(value,dict) or set(value)-set(template):raise DeviceError('Profile contains unsupported fields; credentials belong in runtime environment only')
+        for key,item in value.items():reject_unknown_fields(item,template[key])
+
+
+def verify_history_backup(backup):
+    if not backup.is_dir():raise DeviceError('Run history backup was not created; refusing to uninstall')
+    for directory in backup.rglob('*'):
+        if directory.is_dir() and RUN_ID.fullmatch(directory.name):
+            summary=directory/'summary.json'
+            if not summary.is_file() or json.loads(summary.read_text()).get('status') not in TERMINAL:
+                raise DeviceError('Existing run is active or incomplete; finish/recover it before requesting a fresh install')
+
+
+def check_status(value,launch_id):
+    if not isinstance(value,dict) or value.get('launch_id')!=launch_id or not isinstance(value.get('run_id'),str) or not RUN_ID.fullmatch(value['run_id']):
+        raise DeviceError('Launch status identity is invalid; refusing to select an unrelated run')
+    if value.get('status') not in ('running',*TERMINAL):raise DeviceError('Unrecognized native run status')
+    return value
+
+
+def validate_resume(manifest):
+    try:
+        if str(uuid.UUID(manifest['launch_id']))!=manifest['launch_id']:raise ValueError()
+    except (ValueError,KeyError,TypeError) as error:raise DeviceError('Invalid launch manifest identity') from error
+    if manifest.get('bundle_id')!=BUNDLE or manifest.get('phase') not in ('launch_requested','launched','awaiting_resume','collecting','finished'):
+        raise DeviceError('This manifest does not identify an attempted app launch')
+    if not isinstance(manifest.get('device_id'),str):raise DeviceError('Missing original device identifier')
+
+
+def raw_hashes(directory):
+    """Fingerprint native evidence, excluding only root-level host reports."""
+    result={}
+    for path in sorted(directory.rglob('*')):
+        if path.is_symlink():raise DeviceError('Run evidence must not contain symbolic links')
+        if not path.is_file():continue
+        relative=path.relative_to(directory).as_posix()
+        if relative in ('report.html','report_summary.json'):continue
+        digest=hashlib.sha256()
+        with path.open('rb') as source:
+            for block in iter(lambda:source.read(1024*1024),b''):digest.update(block)
+        result[relative]=digest.hexdigest()
+    return result
+
+
+def import_run(source,destination,run_id,launch_id):
+    candidates=[p for p in (source,source/run_id) if (p/'run.json').is_file() and (p/'summary.json').is_file()]
+    if len(candidates)!=1:raise DeviceError('Downloaded run layout is incomplete or ambiguous')
+    candidate=candidates[0];run=json.loads((candidate/'run.json').read_text());summary=json.loads((candidate/'summary.json').read_text())
+    mapping=candidate/'launch.json'
+    if not mapping.is_file() or json.loads(mapping.read_text())!={'launch_id':launch_id,'run_id':run_id}:
+        raise DeviceError('Downloaded run has no matching original launch mapping')
+    if run.get('run_id')!=run_id or summary.get('run_id')!=run_id or summary.get('status') not in TERMINAL:
+        raise DeviceError('Downloaded artifacts do not belong to the completed launch')
+    new=raw_hashes(candidate)
+    destination.parent.mkdir(parents=True,exist_ok=True)
+    if destination.exists():
+        old=raw_hashes(destination)
+        if old!=new:raise DeviceError('Existing local run differs; refusing to overwrite evidence')
+    else:shutil.copytree(candidate,destination)
+    return run,summary
+
+
+def collect(core,manifest,path,wait_seconds,poll_seconds=3):
+    identifier=manifest['launch_id'];device=manifest['device_id'];deadline=time.monotonic()+wait_seconds
+    last_status=None
+    with tempfile.TemporaryDirectory(prefix='ft-perf-device-pull-') as temporary:
+        temporary=Path(temporary)
+        while time.monotonic()<deadline:
+            status_file=temporary/'status.json';status_file.unlink(missing_ok=True)
+            try:
+                core.transfer('from',device,f'Documents/ft-perf-launch-{identifier}.json',status_file)
+            except DeviceError:
+                manifest['last_observation']='device_transfer_unavailable';save(path,manifest)
+                time.sleep(min(poll_seconds,max(0,deadline-time.monotonic())));continue
+            if not status_file.is_file():raise DeviceError('Device copy did not produce the requested status file')
+            last_status=check_status(json.loads(status_file.read_text()),identifier)
+            manifest['run_id']=last_status['run_id'];manifest['native_status']=last_status['status'];manifest['last_observation']='native_status_received';save(path,manifest)
+            if last_status['status'] in TERMINAL:break
+            time.sleep(min(poll_seconds,max(0,deadline-time.monotonic())))
+        else:
+            manifest['phase']='awaiting_resume';save(path,manifest)
+            raise DeviceError('Observation timed out; the app was not restarted or terminated. Resume using this launch.json')
+        manifest['phase']='collecting';save(path,manifest)
+        directory=temporary/'download'
+        core.transfer('from',device,'Library/Application Support/ft-perf/'+last_status['run_id'],directory)
+        destination=path.parent/'runs'/last_status['run_id']
+        run,summary=import_run(directory,destination,last_status['run_id'],identifier)
+        if summary['status']!=last_status['status']:
+            raise DeviceError('Downloaded summary and launch status disagree; artifacts were retained')
+        result=subprocess.run([sys.executable,str(ROOT/'tools/perf/generate_report.py'),str(destination)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
+        if result.returncode:raise DeviceError('Artifacts saved, but report generation failed')
+        if run.get('platform')!='ios' or run.get('device',{}).get('simulator') is not False or run.get('build_type')!='release':
+            raise DeviceError('Artifacts saved, but they do not establish a physical Release run')
+        manifest.update(phase='finished',native_status=summary['status'],run_dir=str(destination),report=str(destination/'report.html'),acceptance_status='pending')
+        save(path,manifest);return manifest
+
+
+def start(core,args,manifest,path,profile,runtime_environment=None):
+    device=args.device
+    select_device(core.call('list','devices'),device);check_app(args.app)
+    if args.fresh_install:
+        result=core.call('device','info','apps','--device',device,'--bundle-id',BUNDLE)
+        apps=result.get('apps')
+        if not isinstance(apps,list) or any(a.get('bundleIdentifier')!=BUNDLE for a in apps):raise DeviceError('Unsupported filtered app inventory; refusing to uninstall')
+        if apps:
+            backup=path.parent/'history-before-reinstall'
+            core.transfer('from',device,'Library/Application Support/ft-perf',backup)
+            verify_history_backup(backup)
+            manifest['phase']='history_backed_up';save(path,manifest)
+            core.call('device','uninstall','app','--device',device,BUNDLE)
+    core.call('device','install','app','--device',device,str(args.app))
+    manifest['phase']='installed';save(path,manifest)
+    filename='perf-profile-'+manifest['launch_id']+'.json';profile_path=path.parent/filename
+    save(profile_path,profile);core.transfer('to',device,profile_path,'Documents/'+filename)
+    manifest['phase']='profile_copied';save(path,manifest)
+    mode=['--compatibility'] if args.compatibility else ['--network-probe'] if args.network_probe else []
+    # Persist this phase before launching: an uncertain launch response must never
+    # authorize another launch, install or cache reset on resume.
+    manifest['phase']='launch_requested';save(path,manifest)
+    core.call('device','process','launch','--device',device,'--terminate-existing',BUNDLE,
+              '--config-document',filename,'--scenario',args.scenario,'--baseline-rate',str(args.baseline_rate),'--autostart',*mode,
+              env=launch_environment(os.environ if runtime_environment is None else runtime_environment,manifest['launch_id'],args.fresh_install))
+    manifest['phase']='launched';save(path,manifest)
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--device',help='Explicit CoreDevice identifier (no implicit device selection)')
+    parser.add_argument('--app',type=Path,help='Signed iphoneos .app; not a simulator app or unsigned build')
+    parser.add_argument('--profile',type=Path,default=ROOT/'ios/configs/native-default.json')
+    parser.add_argument('--scenario',choices=['baseline','sdk_light','sdk_medium'],default='sdk_light')
+    parser.add_argument('--baseline-rate',type=int,default=20)
+    modes=parser.add_mutually_exclusive_group();modes.add_argument('--compatibility',action='store_true');modes.add_argument('--network-probe',action='store_true')
+    parser.add_argument('--fresh-install',action='store_true',help='Back up this test app run history before removing its SDK caches')
+    parser.add_argument('--preflight',action='store_true',help='Read-only device/signing check, no install or launch')
+    parser.add_argument('--resume',type=Path,help='Collect a saved launch without installing, copying configuration or launching again')
+    parser.add_argument('--wait-seconds',type=int)
+    parser.add_argument('--output',type=Path,default=ROOT/'perf-results/ios-device')
+    args=parser.parse_args();core=CoreDevice();path=None;manifest=None
+    if args.wait_seconds is not None and not 1<=args.wait_seconds<=7200:parser.error('--wait-seconds must be 1–7200')
+    if not 1<=args.baseline_rate<=500:parser.error('--baseline-rate must be 1–500')
+    try:
+        if args.resume:
+            if args.fresh_install or args.preflight or args.app:parser.error('--resume cannot install, preflight or override the app')
+            path=args.resume.resolve();manifest=json.loads(path.read_text());validate_resume(manifest)
+            if args.device and args.device!=manifest['device_id']:raise DeviceError('Resume must use the original device')
+            result=collect(core,manifest,path,args.wait_seconds or 120)
+        else:
+            if not args.device:parser.error('--device is required')
+            if args.preflight:
+                select_device(core.call('list','devices'),args.device)
+                if args.app:check_app(args.app.resolve())
+                print(json.dumps({'status':'ready','device_id':args.device,'app_checked':args.app is not None,'acceptance_status':'pending'}));return 0
+            if not args.app:parser.error('--app is required for a new physical-device run')
+            args.app=args.app.resolve();profile=json.loads(args.profile.read_text());validate(profile)
+            reject_unknown_fields(profile,json.loads((ROOT/'ios/configs/native-default.json').read_text()))
+            if profile.get('platform')!='ios':raise DeviceError('Expected an iOS profile')
+            identifier=str(uuid.uuid4());directory=args.output.resolve()/identifier;directory.mkdir(parents=True,exist_ok=False);path=directory/'launch.json'
+            manifest={'schema_version':1,'launch_id':identifier,'device_id':args.device,'bundle_id':BUNDLE,'phase':'prepared',
+                      'scenario':args.scenario,'mode':'compatibility' if args.compatibility else 'network_probe' if args.network_probe else 'performance',
+                      'fresh_install':args.fresh_install,'profile_sha256':hashlib.sha256(json.dumps(profile,sort_keys=True).encode()).hexdigest(),
+                      'acceptance_status':'pending'};save(path,manifest)
+            start(core,args,manifest,path,profile)
+            wait=args.wait_seconds or (75 if args.compatibility or args.network_probe else profile['workload']['duration_seconds']+profile['workload']['warmup_seconds']+60)
+            result=collect(core,manifest,path,wait)
+        print(json.dumps({'status':result['native_status'],'run_dir':result['run_dir'],'report':result['report'],'launch_manifest':str(path),'acceptance_status':'pending'},indent=2))
+        return 0 if result['native_status']=='completed' else 1
+    except (DeviceError,OSError,ValueError,KeyError,subprocess.SubprocessError,KeyboardInterrupt) as error:
+        message=str(error) if isinstance(error,DeviceError) else 'Device workflow interrupted or invalid input; inspect configuration and resume the saved launch if one was attempted'
+        if manifest is not None:
+            manifest['last_error']=message;save(path,manifest)
+        print(json.dumps({'status':'needs_attention','reason':message,'launch_manifest':str(path) if path else None}),file=sys.stderr)
+        return 1
+
+
+if __name__=='__main__':sys.exit(main())

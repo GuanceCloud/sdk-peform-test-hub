@@ -1,0 +1,61 @@
+name: FTPerfTestApp
+options:
+  deploymentTarget:
+    iOS: '15.0'
+settings:
+  base:
+    PRODUCT_BUNDLE_IDENTIFIER: com.ft.perftest.ios
+    CLANG_ENABLE_OBJC_ARC: YES
+    MARKETING_VERSION: 0.1.0
+    CURRENT_PROJECT_VERSION: 1
+    TARGETED_DEVICE_FAMILY: '1,2'
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  FTPerfTestApp:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+      - path: ../configs/native-default.json
+        buildPhase: resources
+      - path: ../configs/native-compatibility.json
+        buildPhase: resources
+      - path: ../configs/native-network.json
+        buildPhase: resources
+      - path: ../configs/native-rum-network.json
+        buildPhase: resources
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: FT Performance
+        UILaunchScreen: {}
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+  FTPerfTestAppTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+      # Exercise the Cocos file bridge in the UIKit test host. These sources are
+      # test-only and never initialize the Cocos engine or either Cocos SDK.
+      - ../../cocos/native/ios/FTPerfHost.m
+      - ../../cocos/native/ios/tests
+    dependencies:
+      - target: FTPerfTestApp
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        HEADER_SEARCH_PATHS: '$(inherited) $(SRCROOT)/Sources'
+schemes:
+  FTPerfTestApp:
+    build:
+      targets:
+        FTPerfTestApp: all
+    test:
+      targets: [FTPerfTestAppTests]
