@@ -17,6 +17,10 @@ from generate_report import (METRICS, comparison, display, load_run, numeric,
 
 from report_presentation import cards, document, format_bytes, resource_charts, stress_charts, timelines
 
+from measurement_contract import GENERATOR_VERSION, contract, duration_statistics, duration_metrics
+
+from report_details import extra_metrics, scenario_table, timing_table, events_table, disk_table, network_table
+
 THRESHOLDS = {'throughput_ratio_min': .95, 'fps_drop_pct': 5., 'cpu_delta_pp': 5., 'memory_delta_mib': 20.}
 
 
@@ -59,8 +63,14 @@ def conditions(data):
     work = {key: value for key, value in requested.get('workload', {}).items() if key not in ('repetitions', 'scenarios')}
     result = {key: run.get(key) for key in (
         'platform', 'native_platform', 'device', 'build_type', 'sdk_version', 'session_replay_version',
-        'sdk_versions', 'creator_version', 'scene_hash', 'scenario', 'engine', 'http_workload_id', 'config', 'cache_isolation', 'ios_gate_evidence_digest', 'evidence_kind')}
-    result.update(execution_class=execution_class(run), workload=work,
+        'sdk_versions', 'build_identity', 'creator_version', 'scene_hash', 'scenario', 'engine', 'http_workload_id', 'config', 'cache_isolation', 'ios_gate_evidence_digest', 'evidence_kind')}
+    duration_definitions = [
+        {name: {key: stats[key] for key in ('scope', 'quantile_method', 'relative_error_bound', 'absolute_error_floor_ns')}
+         for name, stats in duration_statistics(row, run.get('platform')).items()}
+        for row in data['stress'] if row.get('phase') == 'complete'
+    ]
+    result.update(measurement_contract=contract(run), duration_definitions=duration_definitions,
+                  execution_class=execution_class(run), workload=work,
                   measurement=requested.get('measurement'), modules=requested.get('modules'),
                   sdk_config=requested.get('sdk_config'), effective_config=run.get('effective_config'),
                   requested_engine=requested.get('engine'), replay_enabled=requested.get('replay_enabled'),
@@ -99,9 +109,7 @@ def run_statistics(data):
     target_rate = run.get('config', {}).get('rate_per_second')
     metrics.update(actual_rate_per_second=rate,
                    throughput_ratio=rate / target_rate if numeric(rate) and numeric(target_rate) and target_rate > 0 else None)
-    for quantile in ('p95', 'p99'):
-        ns = event.get(f'api_call_{quantile}_ns')
-        metrics[f'api_call_{quantile}_ms'] = ns / 1e6 if numeric(ns) else None
+    metrics.update(extra_metrics(event, resources, data['resource_samples'], run.get('platform'), coverage))
     metrics.update(replay_statistics(data['replay_samples']))
     return {'valid': not reasons, 'reasons': reasons, 'metrics': metrics,
             'frame_sources': frames['sources'],
@@ -241,7 +249,11 @@ def summarize(paths, links=None, thresholds=None):
                           'replay_paired_repetitions': len(replay_pairs), 'independent_replay_controls': control_count,
                           'replay_paired_deltas': replay_deltas,
                           'metrics': metrics, 'paired_deltas': deltas, 'concerns': concerns, 'review_flags': flags})
-    return {'schema_version': 1, 'statistic_scope': 'Median/min/max of per-run values; per-run frame quantiles merge raw frames first',
+    summaries.sort(key=lambda group: (
+        {'baseline': 0, 'sdk_light': 1, 'sdk_medium': 2}.get(group['conditions'].get('scenario'), 3),
+        group['conditions'].get('config', {}).get('rate_per_second') or 0,
+        group['group_id']))
+    return {'schema_version': 1, 'generator_version': GENERATOR_VERSION, 'statistic_scope': 'Median/min/max of per-run values; per-run frame quantiles merge raw frames first',
             'acceptance_gate': 'not_evaluated', 'recommendation': None, 'thresholds': thresholds,
             'groups': summaries, 'runs': run_rows, 'excluded': excluded}
 
@@ -257,7 +269,7 @@ def condition_label(condition):
     return label
 
 
-def render(summary, paths=()):
+def render(summary, paths=(), lang="en"):
     # Only accepted run identities can supply presentation evidence. Raw samples
     # remain outside the statistical JSON schema and each timeline has its own clock.
     accepted = {row['run_id'] for row in summary['runs']}
@@ -286,16 +298,22 @@ def render(summary, paths=()):
                          'status': group['status'].replace('_', ' ')})
     platforms = ' / '.join(sorted({str(g['conditions'].get('platform', 'unknown')).upper() for g in summary['groups']})) or 'No valid platform evidence'
     sections = ['<h1>SDK Performance Report</h1>',
-                f'<p class="muted">{display(platforms)} · repeated-run comparison</p>',
+                f'<p class="muted">{display(platforms)} · <span>Repeated-run comparison</span></p>',
                 '<div class="data-note">Values are medians of independent runs with identical recorded conditions, not pooled samples. Simulator/debug data is functional evidence only. Missing measurements are N/A; API returns and workload HTTP success do not prove SDK ingestion.</div>',
                 cards([('Valid runs', len(summary['runs']), f"{len(summary['excluded'])} excluded / unavailable"),
                        ('Configurations', len(summary['groups']), 'Each chart label maps to an exact configuration below'),
                        ('Matched baseline pairs', sum(g['paired_repetitions'] for g in summary['groups']), 'Only eligible pairs contribute overhead'),
                        ('Acceptance gate', 'Not evaluated', 'Review flags do not establish SDK causality or acceptance')]),
-                '<nav><a href="#stress">Stress Evidence</a><a href="#resources">Resource Evidence</a><a href="#compatibility">Compatibility</a><a href="#raw">Raw Tables</a><a href="#json">Raw JSON</a></nav>',
+                '<nav><a href="#overview">Scenario Overview</a><a href="#stress">Stress Evidence</a><a href="#resources">Resource Evidence</a><a href="#compatibility">Compatibility</a><a href="#raw">Raw Tables</a><a href="#json">Raw JSON</a></nav>',
                 '<h2>Configuration Overview</h2>', table(overview, [('id', 'Chart ID'), ('condition', 'Configuration'), ('runs', 'Runs'), ('cpu', 'CPU % / all cores'), ('fps', 'Measured FPS'), ('memory', 'Native memory'), ('status', 'Evidence scope')]),
                 '<p class="muted">Compare matched workloads on the same device. Footprint, RSS and PSS are distinct memory measures. Different chart IDs may have different devices or workloads; juxtaposition does not establish comparability.</p>',
                 '<h2 id="stress">Stress Evidence</h2>']
+    overview_rows = [{**group['metrics'], 'label': f"C{index} · {condition_label(group['conditions'])}",
+                      'target': (group['conditions'].get('config') or {}).get('rate_per_second'),
+                      'runs': group['valid_repetitions']} for index, group in enumerate(summary['groups'], 1)]
+    sections.insert(next(i for i, section in enumerate(sections) if section == '<h2 id="stress">Stress Evidence</h2>'),
+                    '<h2 id="overview">Scenario Overview</h2>' + scenario_table(overview_rows, repeated=True))
+    sections += [timing_table(overview_rows), events_table(overview_rows)]
     batches = [summary['groups'][start:start + 8] for start in range(0, len(summary['groups']), 8)]
     for offset, batch in enumerate(batches):
         labels = [f"C{offset * 8 + index}" for index in range(1, len(batch) + 1)]
@@ -315,6 +333,8 @@ def render(summary, paths=()):
     rejected = [{'run_id': row['run_id'], 'reason': '; '.join(row['pair']['reasons'])}
                 for row in summary['runs'] if not row['pair']['eligible']]
     sections.append(table(rejected, [('run_id', 'Unavailable baseline comparison'), ('reason', 'Reason')]))
+    sections += ['<h3>Disk Evidence</h3>', disk_table(overview_rows),
+                 '<h3>Network and Availability</h3>', network_table(overview_rows)]
     sections += ['<h3>Time Series</h3>', '<p class="muted">Measured phase only. Each run uses its own elapsed clock; curves are not joined across runs. Legend values are the last sample, not the run average.</p>']
     for index, group in enumerate(summary['groups'], 1):
         for identifier in group['run_ids']:
@@ -363,11 +383,15 @@ def render(summary, paths=()):
     sections += ['<h2 id="compatibility">Compatibility</h2>',
                  table(compatibility, [('source_run', 'Run'), ('case_id', 'Case'), ('status', 'Status'), ('reason', 'Evidence / limitation'), ('details', 'Observed values')]),
                  '<h2 id="raw">Raw Tables</h2>', '<details><summary>Stress raw rows</summary>',
-                 table(stress, [('source_run', 'Run'), ('scenario', 'Scenario'), ('phase', 'Phase'), ('value', 'Samples'), ('log_count', 'Logs'), ('rum_action_count', 'RUM actions'), ('rum_resource_count', 'RUM resources'), ('http_failure_count', 'HTTP failures'), ('error_count', 'Errors'), ('api_call_p95_ns', 'API P95 ns'), ('api_call_p99_ns', 'API P99 ns')]), '</details>',
+                 table(stress, [('source_run', 'Run'), ('scenario', 'Scenario'), ('phase', 'Phase'), ('value', 'Samples'), ('log_count', 'Logs'), ('rum_action_count', 'RUM actions'), ('rum_resource_count', 'RUM resources'), ('http_failure_count', 'HTTP failures'), ('error_count', 'Errors'), ('sample_duration_p95_ns', 'Sample P95 ns'), ('sample_duration_p99_ns', 'Sample P99 ns'),
+                     ('sdk_api_duration_p95_ns', 'SDK call groups P95 ns'), ('sdk_api_duration_p99_ns', 'SDK call groups P99 ns'),
+                     ('http_duration_p95_ns', 'HTTP P95 ns'), ('http_duration_p99_ns', 'HTTP P99 ns'),
+                     ('api_call_p95_ns', 'Legacy api_call P95 ns'), ('api_call_p99_ns', 'Legacy api_call P99 ns'),
+                     ('api_call_scope', 'Legacy api_call scope'), ('rum_error_count', 'RUM errors')]), '</details>',
                  '<h3>Excluded / unavailable runs</h3>', table(summary['excluded'], [('run_id', 'Run'), ('path', 'Source'), ('reason', 'Reason')]),
                  '<h2 id="json">Raw JSON</h2>', '<details><summary>Matrix summary</summary><pre>' + display(summary) + '</pre></details>',
                  '<details><summary>Run configuration and environment</summary><pre>' + display([data['run'] for data in evidence.values()]) + '</pre></details>']
-    return document('SDK Performance Report', sections)
+    return document('SDK Performance Report', sections, lang=lang)
 
 
 
@@ -430,6 +454,7 @@ def main():
     parser.add_argument('run_dirs', nargs='*', type=Path)
     parser.add_argument('--matrix', action='append', type=Path, default=[])
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--lang', choices=('en', 'zh'), default='en')
     parser.add_argument('--throughput-ratio-min', type=float, default=.95)
     parser.add_argument('--fps-drop-pct', type=float, default=5)
     parser.add_argument('--cpu-delta-pp', type=float, default=5)
@@ -445,7 +470,7 @@ def main():
     summary['excluded'].extend(planned)
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / 'matrix_summary.json').write_text(json.dumps(summary, indent=2, ensure_ascii=False) + '\n')
-    (args.output / 'matrix_report.html').write_text(render(summary, paths))
+    (args.output / 'matrix_report.html').write_text(render(summary, paths, args.lang))
     print(f"{len(summary['groups'])} groups, {len(summary['excluded'])} excluded; {args.output / 'matrix_report.html'}")
     return 0 if summary['groups'] else 1
 

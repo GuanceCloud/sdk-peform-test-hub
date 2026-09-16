@@ -1,0 +1,100 @@
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from generate_report import generate, load_run
+from generate_matrix_report import summarize, render
+from report_details import observation_summary
+from test_measurement_contract import CONTRACT
+
+
+def write_fixture(root, identifier, scenario='baseline', rate=20, cpu_offset=0):
+    directory = root / identifier
+    directory.mkdir(parents=True, exist_ok=True)
+    run = {'run_id': identifier, 'platform': 'ios', 'native_platform': 'ios', 'scenario': scenario,
+           'evidence_kind': 'synthetic_report_fixture', 'measurement_contract': CONTRACT,
+           'build_identity': 'synthetic-binary', 'build_type': 'release', 'sdk_version': 'fixture',
+           'cache_isolation': 'fresh_install', 'device': {'model': 'synthetic-only', 'simulator': True},
+           'environment': {'thermal_state': 0, 'low_power_mode': False},
+           'requested_config': {'measurement': {'sample_interval_ms': 1000}},
+           'config': {'rate_per_second': rate, 'duration_seconds': 1, 'thread_count': 2,
+                      'enable_log': True, 'enable_rum': False, 'enable_trace': False}}
+    (directory / 'run.json').write_text(json.dumps(run))
+    (directory / 'summary.json').write_text(json.dumps({'run_id': identifier, 'status': 'completed'}))
+    event = {'run_id': identifier, 'scenario': scenario, 'phase': 'complete', 'duration_ms': 1000, 'value': rate,
+             'measurement_contract_version': 1, 'log_count': rate if scenario != 'baseline' else 0, 'rum_action_count': 0,
+             'rum_resource_count': 0, 'rum_error_count': 0, 'http_success_count': 0, 'http_failure_count': 0,
+             'http_response_body_bytes': 0, 'uploaded_count': None, 'accepted_count': None}
+    for prefix, scope, factor in [('sample_duration', 'producer_iteration_including_http', 10),
+                                  ('sdk_api_duration', 'ios_adapter_groups', 2),
+                                  ('http_duration', 'request_execution_through_response_body', 8)]:
+        event.update({prefix + '_p95_ns': factor * 1e6, prefix + '_p99_ns': (factor+1)*1e6,
+                      prefix + '_scope': scope, prefix + '_count': rate,
+                      prefix + '_quantile_method': 'nearest_rank', prefix + '_relative_error_bound': 0})
+    (directory / 'stress.jsonl').write_text(json.dumps(event)+'\n')
+    rows = []
+    for ms, interval, cpu, memory, threads, disk in [(250, 250, 10, 2, 2, 2), (1000, 750, 30, 4, 10, 1)]:
+        rows.append({'run_id': identifier, 'scenario': scenario, 'phase': 'measured', 'elapsed_ms': ms,
+                     'sample_interval_ms': interval, 'cpu_process_pct_total': cpu+cpu_offset,
+                     'memory_phys_footprint_bytes': memory*1048576, 'thread_count': threads,
+                     'disk_run_dir_bytes': disk*1048576, 'disk_usable_bytes': (disk+8)*1048576,
+                     'network_process_rx_bytes': None, 'network_process_tx_bytes': None,
+                     'metric_availability': {'network_process_rx_bytes': {'reason': 'No per-process byte counter collected; HTTP workload bytes are separate'}}})
+    (directory / 'resource_samples.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in rows))
+    return directory
+
+
+class ReportDetailTests(unittest.TestCase):
+    def test_disk_observation_boundaries_and_missing_endpoint(self):
+        rows = [{'phase': 'warmup', 'elapsed_ms': 0, 'disk_run_dir_bytes': 999},
+                {'phase': 'measured', 'elapsed_ms': 100, 'disk_run_dir_bytes': 20, 'disk_usable_bytes': 100},
+                {'phase': 'measured', 'elapsed_ms': 400, 'disk_run_dir_bytes': 10, 'disk_usable_bytes': 90},
+                {'phase': 'drain', 'elapsed_ms': 500, 'disk_run_dir_bytes': 999}]
+        result = observation_summary(list(reversed(rows)))
+        self.assertEqual(result['disk_run_dir_bytes_growth'], -10)
+        self.assertEqual(result['disk_observation_span_ms'], 300)
+        rows[2]['disk_run_dir_bytes'] = None
+        self.assertIsNone(observation_summary(rows)['disk_run_dir_bytes_growth'])
+        self.assertIsNone(observation_summary(rows)['disk_run_dir_bytes_end'])
+
+    def test_single_report_has_units_scopes_events_disk_and_missing_network(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = write_fixture(Path(temporary), 'single')
+            result = generate(directory, lang='zh')
+            html = (directory / 'report.html').read_text()
+            self.assertEqual(result['resource_statistics']['cpu_process_pct_total']['avg'], 25)
+            self.assertEqual(result['disk_statistics']['disk_run_dir_bytes_growth'], -1048576)
+            self.assertIsNone(result['resource_statistics']['network_process_rx_bytes']['avg'])
+            for label in ('Memory peak MiB', 'Threads peak', 'Sample P99 ms', 'HTTP P99 ms',
+                          'SDK Generated Calls', 'Minimum free disk MiB', 'Network and Availability'):
+                self.assertIn(label, html)
+            self.assertIn('<html lang="zh">', html)
+            self.assertIn('data-lang="en"', html)
+            self.assertIn('阶段', html)
+            self.assertNotIn('<script>alert', html)
+
+    def test_repeated_means_peaks_counts_and_baseline_rates_stay_separate(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            paths = [write_fixture(root, f'base-{i}', cpu_offset=n) for i, n in enumerate((0, 10, 20))]
+            paths += [write_fixture(root, 'base-medium', rate=80), *[write_fixture(root, f'sdk-{i}', scenario='sdk_light') for i in range(3)]]
+            summary = summarize(paths)
+            self.assertEqual(len(summary['groups']), 3)
+            group = summary['groups'][0]
+            self.assertEqual(group['metrics']['cpu_process_pct_total']['median'], 35)
+            self.assertEqual(group['metrics']['cpu_process_pct_total_max'], {'median': 40, 'min': 30, 'max': 50, 'count': 3})
+            self.assertEqual(summary['groups'][2]['metrics']['log_count']['median'], 20)  # not 60
+            self.assertEqual(group['metrics']['thread_count']['median'], 8)
+            self.assertEqual(group['metrics']['disk_run_dir_bytes_growth']['median'], -1048576)
+            self.assertEqual(group['metrics']['network_process_rx_bytes_end']['count'], 0)
+            self.assertEqual([g['conditions']['config']['rate_per_second'] for g in summary['groups']], [20, 80, 20])
+            html = render(summary, paths, lang='zh')
+            self.assertIn('Repeated medians with min–max', html)
+            self.assertIn('n=3', html)
+            self.assertIn('Legacy api_call scope', html)
+
+
+if __name__ == '__main__':
+    unittest.main()

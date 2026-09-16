@@ -6,6 +6,7 @@ import unittest
 
 from generate_report import comparison, generate, load_run, redact, summarize_frames, summarize_resources, table
 from report_presentation import format_bytes
+from test_measurement_contract import CONTRACT
 
 
 class ReportTests(unittest.TestCase):
@@ -91,7 +92,8 @@ class ReportTests(unittest.TestCase):
 
     def test_log_only_pair_does_not_require_an_unused_http_fixture(self):
         baseline = {'run': {'run_id': 'baseline', 'scenario': 'baseline', 'platform': 'ios', 'native_platform': 'ios',
-                           'device': {'model': 'fixture'}, 'build_type': 'release', 'cache_isolation': 'fresh_install',
+                           'device': {'model': 'fixture'}, 'build_type': 'release', 'build_identity': 'fixture', 'sdk_version': 'fixture',
+                           'environment': {'thermal_state': 0, 'low_power_mode': False}, 'measurement_contract': CONTRACT, 'cache_isolation': 'fresh_install',
                            'requested_config': {'measurement': {'sample_interval_ms': 1000}},
                            'config': {'rate_per_second': 20, 'thread_count': 2, 'duration_seconds': 60,
                                       'enable_log': True, 'enable_rum': False, 'enable_trace': False}},

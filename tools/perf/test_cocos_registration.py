@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / 'cocos/tools'))
 import plan_matrix as planner
 import register_result as registration
 from generate_matrix_report import collect_inputs, render, summarize
+from test_measurement_contract import CONTRACT
 
 
 class CocosRegistrationTests(unittest.TestCase):
@@ -39,6 +40,7 @@ class CocosRegistrationTests(unittest.TestCase):
         if not case['replay_enabled']: effective.pop('replay')
         if case['scenario'] == 'baseline': effective = {'sdk_initialized': False}
         run = {'run_id': identifier, 'platform': 'cocos', 'native_platform': 'ios',
+               'measurement_contract': copy.deepcopy(CONTRACT), 'build_identity': 'synthetic-build',
                'matrix_case_id': case['matrix_case_id'], 'baseline_case_id': case.get('baseline_case_id'),
                'scenario': case['scenario'], 'ios_gate_evidence_digest': self.gate['evidence_digest'],
                'sdk_versions': p['dependencies'], 'sdk_version': '0.1.0-alpha.7', 'session_replay_version': '0.1.0-alpha.7',

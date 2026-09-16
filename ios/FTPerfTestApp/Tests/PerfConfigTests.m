@@ -285,7 +285,7 @@
 - (NSString *)phase { return @"completed"; }
 - (void)start:(PerfConfig *)config scenario:(NSString *)scenario baselineRate:(NSInteger)rate {
     self.fixtureStore = [[RunStore alloc] initWithRunID:NSUUID.UUID.UUIDString parentDirectory:self.runParentDirectory];
-    [self.fixtureStore write:@"summary.json" object:@{@"status":self.fail ? @"failed" : @"completed",@"stress_generated_count":@3,@"resource_summary":@{@"summary":@{@"cpu_process_pct_single_core_avg": [scenario isEqual:@"baseline"] ? @10 : @15,@"memory_phys_footprint_bytes_avg":@1048576}}}];
+    [self.fixtureStore write:@"summary.json" object:@{@"status":self.fail ? @"failed" : @"completed",@"stress_generated_count":@3,@"resource_summary":@{@"summary":@{@"cpu_process_pct_total_avg": [scenario isEqual:@"baseline"] ? @10 : @15,@"cpu_process_pct_single_core_avg": [scenario isEqual:@"baseline"] ? @40 : @60,@"memory_phys_footprint_bytes_avg":@1048576}}}];
 }
 @end
 @interface PerfComparisonFixture : PerfComparison

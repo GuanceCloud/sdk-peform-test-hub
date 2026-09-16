@@ -16,6 +16,12 @@ targets:
     platform: iOS
     sources:
       - Sources
+      - path: ../../tools/perf/report_assets/report.css
+        buildPhase: resources
+      - path: ../../tools/perf/report_assets/report.js
+        buildPhase: resources
+      - path: ../../tools/perf/report_assets/translations.json
+        buildPhase: resources
       - path: ../configs/native-default.json
         buildPhase: resources
       - path: ../configs/native-compatibility.json
