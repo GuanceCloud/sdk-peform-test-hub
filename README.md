@@ -20,6 +20,11 @@ report commands below.
 | iOS | Implemented; device acceptance pending | [ios/README.md](ios/README.md) | UIKit host, CPU/memory/frame metrics, UIKit/WKWebView functional probes, export, HTML and Word evidence reports |
 | Cocos | Creator 3 implementation; measurements gated | [cocos/README.md](cocos/README.md) | Native iOS/Android workload, render FPS/quality and Replay configuration |
 
+The iOS Xcode project and workspace are generated locally and are not checked
+into Git. Start with [Xcode project generation](ios/README.md#xcode-project-generation)
+for the source-of-truth files, regeneration commands and toolchain compatibility
+policy before changing iOS project settings.
+
 ## Documentation Model
 
 - Root [README.md](README.md): repository overview, platform index, and common
