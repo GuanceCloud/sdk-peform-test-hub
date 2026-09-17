@@ -31,6 +31,8 @@ android {
 def guanceSdkVersions = rootProject.ext.sdkVersions
 
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20180813'
     implementation "com.cloudcare.ft.mobile.sdk.tracker.agent:ft-sdk:${guanceSdkVersions.ftSdk}"
     implementation "com.cloudcare.ft.mobile.sdk.tracker.agent:ft-native:${guanceSdkVersions.ftNative}"
     implementation "com.cloudcare.ft.mobile.sdk.tracker.agent:ft-session-replay:${guanceSdkVersions.ftSessionReplay}"

@@ -11,6 +11,8 @@ from datetime import datetime
 # Shared with the host-side adapters and bundled into the iOS app.
 REPORT_STYLE = pathlib.Path(__file__).with_name("report.css").read_text(encoding="utf-8")
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / "tools" / "perf"))
+from measurement_contract import android_resource_summary, contract, duration_statistics, GENERATOR_VERSION
 
 RUN_MARKER_FILES = (
     "run.json",
@@ -33,8 +35,8 @@ HTML_TEXT = {
         "stress_ratio_title": "Stress Completion Ratio",
         "actual_target_ratio": "Actual / target",
         "stress_ratio_note": "A ratio below target only means that throughput diverged; resource curves and log signals are needed for root cause analysis.",
-        "api_tail_latency_title": "API Tail Latency",
-        "api_tail_latency_note": "SDK API tail latency helps reveal pressure in local processing, cache writes, and sync scheduling.",
+        "api_tail_latency_title": "Sample Tail Duration (including HTTP)",
+        "api_tail_latency_note": "Whole sample duration includes HTTP waiting and response reading; it cannot identify SDK API blocking.",
         "sdk_event_volume_title": "SDK Event Volume",
         "sdk_event_volume_note": "Counts by module help translate sample/s into the actual amount of SDK data processed.",
         "scenario_cpu_title": "Scenario CPU",
@@ -169,8 +171,8 @@ HTML_TEXT = {
         "stress_ratio_title": "压力达成率",
         "actual_target_ratio": "实际 / 目标",
         "stress_ratio_note": "达成率低于目标时，仅表示该场景出现吞吐偏离，具体原因需要结合资源曲线和日志信号。",
-        "api_tail_latency_title": "API 长尾耗时",
-        "api_tail_latency_note": "SDK 调用长尾耗时用于观察本地处理、缓存写入和同步调度的压力变化。",
+        "api_tail_latency_title": "Sample 长尾耗时（包含 HTTP）",
+        "api_tail_latency_note": "整次 sample 包含 HTTP 等待和响应读取，不能据此判定 SDK API 阻塞。",
         "sdk_event_volume_title": "SDK 数据量",
         "sdk_event_volume_note": "不同模块产生的数据条数，用于把 sample/s 转换成 SDK 实际处理的数据量。",
         "scenario_cpu_title": "场景 CPU",
@@ -338,28 +340,28 @@ def fmt_float(value, digits=2):
     try:
         return f"{float(value):.{digits}f}"
     except (TypeError, ValueError):
-        return ""
+        return "N/A"
 
 
 def fmt_percent(value):
     formatted = fmt_float(value)
-    return f"{formatted}%" if formatted else ""
+    return f"{formatted}%" if formatted != "N/A" else "N/A"
 
 
 def fmt_kb_as_mb(value):
     try:
         size = float(value)
     except (TypeError, ValueError):
-        return ""
+        return "N/A"
     sign = "-" if size < 0 else ""
-    return f"{sign}{abs(size) / 1024:.2f} MB"
+    return f"{sign}{abs(size) / 1024:.2f} MiB"
 
 
 def fmt_bytes(value):
     try:
         size = float(value)
     except (TypeError, ValueError):
-        return ""
+        return "N/A"
     if size < 0:
         return "unsupported"
     return fmt_signed_bytes(size)
@@ -369,10 +371,10 @@ def fmt_signed_bytes(value):
     try:
         size = float(value)
     except (TypeError, ValueError):
-        return ""
+        return "N/A"
     sign = "-" if size < 0 else ""
     size = abs(size)
-    units = ["B", "KB", "MB", "GB", "TB"]
+    units = ["B", "KiB", "MiB", "GiB", "TiB"]
     unit = 0
     while size >= 1024 and unit < len(units) - 1:
         size /= 1024
@@ -384,7 +386,7 @@ def fmt_bytes_per_sec(value):
     try:
         size = float(value)
     except (TypeError, ValueError):
-        return ""
+        return "N/A"
     if size < 0:
         return "unsupported"
     return f"{fmt_signed_bytes(size)}/s"
@@ -392,15 +394,15 @@ def fmt_bytes_per_sec(value):
 
 def fmt_signed_bytes_per_sec(value):
     formatted = fmt_signed_bytes(value)
-    return f"{formatted}/s" if formatted else ""
+    return f"{formatted}/s" if formatted != "N/A" else "N/A"
 
 
 def fmt_signed_percent(value):
     try:
         number = float(value)
     except (TypeError, ValueError):
-        return ""
-    return f"{number:.2f}%"
+        return "N/A"
+    return f"{number:.2f} pp"
 
 
 def metric_row(label, value):
@@ -410,6 +412,8 @@ def metric_row(label, value):
 def resource_summary_rows_html(resource_summary, lang):
     rows = [
         (tr(lang, "samples"), resource_summary.get("sample_count", "")),
+        (local_text(lang, "Aggregation", "统计方式"), resource_summary.get("aggregation", "legacy / unrecorded")),
+        (local_text(lang, "Measured coverage (ms)", "Measured 覆盖时长（ms）"), resource_summary.get("coverage_ms", "N/A")),
         (local_text(lang, "CPU cores", "CPU 核数"), resource_summary.get("cpu_core_count", "")),
         (local_text(lang, "CPU avg (total device)", "CPU 均值（设备总量）"), fmt_percent(resource_summary.get("cpu_process_pct_total_avg"))),
         (local_text(lang, "CPU max (total device)", "CPU 峰值（设备总量）"), fmt_percent(resource_summary.get("cpu_process_pct_total_max"))),
@@ -705,7 +709,7 @@ def completed_stress_rows(stress_rows):
     return {
         str(row.get("scenario", "")): row
         for row in stress_rows
-        if row.get("metric") == "scenario.completed"
+        if row.get("metric") == "scenario.completed" and row.get("measurement_phase", "measured") == "measured"
     }
 
 
@@ -911,8 +915,8 @@ def build_stress_charts(stress_rows, lang):
         stress_ratio(row) * 100 if stress_ratio(row) is not None else None
         for _name, row in items
     ]
-    p95_values = [ns_to_ms(row.get("api_call_p95_ns")) for _name, row in items]
-    p99_values = [ns_to_ms(row.get("api_call_p99_ns")) for _name, row in items]
+    p95_values = [ns_to_ms(row.get("sample_duration_p95_ns", row.get("api_call_p95_ns"))) for _name, row in items]
+    p99_values = [ns_to_ms(row.get("sample_duration_p99_ns", row.get("api_call_p99_ns"))) for _name, row in items]
     log_values = [as_float(row.get("log_count"), 0.0) for _name, row in items]
     action_values = [as_float(row.get("rum_action_count"), 0.0) for _name, row in items]
     resource_values = [as_float(row.get("rum_resource_count"), 0.0) for _name, row in items]
@@ -1424,6 +1428,15 @@ def main(argv=None):
     stress = read_jsonl(run_dir / "stress.jsonl")
     resource_summary = read_json(run_dir / "resource_summary.json")
     resource_samples = read_jsonl(run_dir / "resource_samples.jsonl")
+    resource_summary = android_resource_summary(resource_samples, resource_summary, run)
+    measurement = {"generator_version": GENERATOR_VERSION, "measurement_contract": contract(run),
+                   "comparison": resource_summary["comparison_eligibility"],
+                   "duration_statistics": [{"scenario": row.get("scenario"), **duration_statistics(row, "android")}
+                                           for row in stress if row.get("phase") == "complete"]}
+    (out.parent / "report_measurement.json").write_text(json.dumps(measurement, ensure_ascii=False, indent=2) + "\n")
+    measurement_note = local_text(lang,
+        "CPU uses all recorded cores; CPU deltas use pp. V1 resource means use measured interval weights; legacy data retains its recorded aggregation. Missing SDK-only timings are N/A. Sequential scenarios do not prove isolated SDK overhead.",
+        "CPU 以记录的全部核数归一化，差值单位为 pp。V1 资源均值按 measured 时段时长加权；旧数据保留原统计口径。缺失的独立 SDK 耗时为 N/A。顺序场景不能证明 SDK 净开销。")
     overview_html = build_data_overview_html(run, summary, compat, stress, resource_summary, run_dir, lang)
     stress_charts = build_stress_charts(stress, lang)
     resource_compare_charts = build_resource_comparison_charts(resource_summary, stress, lang)
@@ -1556,6 +1569,8 @@ def main(argv=None):
   <h1>{html.escape(tr(lang, "report_title"))}</h1>
   <p class="muted">{html.escape(tr(lang, "generated_from").format(run_dir=str(run_dir)))}</p>
   {overview_html}
+  <section class="data-note">{html.escape(measurement_note)}</section>
+  <details><summary>Measurement contract / 指标口径</summary><pre>{html.escape(json.dumps(measurement, ensure_ascii=False, indent=2))}</pre></details>
   <h2>{html.escape(tr(lang, "stress_evidence"))}</h2>
   {stress_charts}
   {resource_html}

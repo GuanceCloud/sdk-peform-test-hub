@@ -6,6 +6,7 @@ callers. All assets are inline so exported reports work offline.
 import html
 import importlib.util
 import math
+import json
 from pathlib import Path
 
 _path = Path(__file__).resolve().parents[2] / 'android/ft-perf-test-app/tools/perf/generate_perf_report.py'
@@ -43,11 +44,21 @@ def byte_field(name):
                                       or name == 'frame_byte_limit')
 
 
-def document(title, sections):
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+def document(title, sections, lang='en'):
+    if lang not in ('en', 'zh'):
+        raise ValueError('Language must be en or zh')
+    assets = Path(__file__).parent / 'report_assets'
+    translations = (assets / 'translations.json').read_text().replace('<', '\\u003c')
+    script = (assets / 'report.js').read_text()
+    return (f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{html.escape(title)}</title><style>{STYLE}</style></head>'
-            '<body><main>' + '\n'.join(sections) + '</main></body></html>')
+            '<body><main><div class="language-switch" aria-label="Report language">'
+            '<button type="button" data-lang="en">English</button>'
+            '<button type="button" data-lang="zh">中文</button></div>'
+            + '\n'.join(sections) + '</main>'
+            + '<script type="application/json" id="report-translations">' + translations + '</script>'
+            + '<script type="text/javascript">' + script + '</script></body></html>')
 
 
 def cards(items):
@@ -92,7 +103,9 @@ def timelines(data):
     charts = []
     rows = sorted([row for row in data['resource_samples'] if row.get('phase') == 'measured'
                    and finite(row.get('elapsed_ms'))], key=lambda row: row['elapsed_ms'])
-    for key, label, unit, scale in RESOURCE_CHARTS:
+    for key, label, unit, scale in RESOURCE_CHARTS + [
+            ('disk_run_dir_bytes', 'Run directory size', ' MiB', 1 / 1048576),
+            ('disk_usable_bytes', 'Free disk space', ' MiB', 1 / 1048576)]:
         clean = [{**row, key: row.get(key) if finite(row.get(key)) else None} for row in rows]
         charts.append(_android.build_time_series_chart(label, clean,
                       [{'key': key, 'label': label, 'color': '#2563eb', 'scale': scale}],
@@ -119,9 +132,18 @@ def stress_charts(labels, metrics, targets):
         bars('Stress Completion Ratio', labels, [
             {'label': 'Actual / target', 'color': '#16a34a', 'values': values('throughput_ratio', 100)}], '%',
             'Lower throughput is an observation; it does not by itself identify SDK overhead.'),
-        bars('API Tail Latency', labels, [
-            {'label': 'P95', 'color': '#2563eb', 'values': values('api_call_p95_ms')},
-            {'label': 'P99', 'color': '#f97316', 'values': values('api_call_p99_ms')}], ' ms'),
+        *[bars(title, labels, [
+            {'label': 'P95', 'color': '#2563eb', 'values': values(prefix + '_p95_ms')},
+            {'label': 'P99', 'color': '#f97316', 'values': values(prefix + '_p99_ms')}], ' ms',
+            'Compare only matching scopes and quantile methods; missing timings are N/A.')
+          for prefix, title in [('sample_duration', 'Sample Tail Duration (including HTTP)'),
+                                ('sdk_api_duration', 'SDK Call Group Tail Duration'),
+                                ('http_duration', 'HTTP Tail Duration')]],
+        bars('SDK Generated Calls', labels, [
+            {'label': label, 'color': color, 'values': values(key)}
+            for key, label, color in [('log_count', 'Log', '#2563eb'), ('rum_action_count', 'RUM action', '#059669'),
+                                      ('rum_resource_count', 'RUM resource', '#7c3aed'), ('rum_error_count', 'RUM error', '#be123c')]],
+            '', 'Generated calls, not delivered events. Repetitions show per-run medians, not sums.'),
     ])
 
 

@@ -12,6 +12,11 @@ import sys
 from report_presentation import bars, byte_field, cards, chart_grid, document, format_bytes, stress_charts, timelines
 from ios_perf_transport import summarize as summarize_transport
 
+from measurement_contract import GENERATOR_VERSION, contract, duration_statistics, duration_metrics, pairing_reasons, weighted_metric
+
+from report_details import (extra_metrics, observation_summary, scenario_table, timing_table,
+                            events_table, disk_table, network_table, timing_details)
+
 ROOT = Path(__file__).resolve().parents[2]
 METRICS = {
     'cpu_process_pct_total': ('Process CPU / all active cores', '%'),
@@ -21,7 +26,6 @@ METRICS = {
     'memory_pss_kb': ('Android PSS', 'KiB'),
     'thread_count': ('Threads', 'count'),
     'fd_count': ('File descriptors', 'count'),
-    'disk_run_dir_bytes': ('Run output size', 'bytes'),
     'disk_sdk_database_bytes': ('SDK SQLite + sidecars', 'bytes'),
     'network_workload_bytes_per_sec': ('Workload HTTP RX + TX', 'B/s'),
     'network_workload_rx_bytes_per_sec': ('Workload HTTP RX', 'B/s'),
@@ -64,15 +68,7 @@ def measured(rows):
 
 
 def summarize_resources(rows):
-    result = {}
-    for key in METRICS:
-        valid = [(row[key], row.get('sample_interval_ms')) for row in measured(rows)
-                 if numeric(row.get(key)) and numeric(row.get('sample_interval_ms')) and row['sample_interval_ms'] > 0]
-        coverage = sum(weight for _, weight in valid)
-        result[key] = {'avg': sum(value * weight for value, weight in valid) / coverage if coverage else None,
-                       'max': max((value for value, _ in valid), default=None),
-                       'sample_count': len(valid), 'coverage_ms': coverage}
-    return result
+    return {key: weighted_metric(rows, key) for key in METRICS}
 
 
 def percentile(values, quantile):
@@ -132,9 +128,11 @@ def load_run(path):
 
 def comparison(current, baseline, kind='sdk_total'):
     a, b = current['run'], baseline['run']
-    reasons = []
+    reasons = pairing_reasons(a, b)
     if kind not in ('sdk_total', 'replay_increment'):
         raise ValueError('Unknown comparison kind')
+    if kind == 'sdk_total' and a.get('baseline_run_id') and a['baseline_run_id'] != b.get('run_id'):
+        reasons.append('Reference differs from recorded baseline run identity')
     if kind == 'sdk_total' and b.get('scenario') != 'baseline':
         reasons.append('Reference is not an SDK-off baseline')
     if kind == 'sdk_total' and a.get('platform') == 'cocos' and a.get('baseline_case_id') and a['baseline_case_id'] != b.get('matrix_case_id'):
@@ -180,7 +178,7 @@ def comparison(current, baseline, kind='sdk_total'):
     needs_http = a.get('config', {}).get('enable_rum') is True or b.get('config', {}).get('enable_rum') is True
     if needs_http and (not a.get('http_workload_id') or not b.get('http_workload_id')):
         reasons.append('HTTP workload identity not recorded')
-    if needs_http and 'uncontrolled_public_response' in str(a.get('http_workload_id')):
+    if needs_http and (a.get('http_workload_id') in ('unverified', 'unknown') or 'uncontrolled_public_response' in str(a.get('http_workload_id'))):
         reasons.append('Public HTTP response is not a controlled workload fixture')
     if a.get('cache_isolation') != 'fresh_install' or b.get('cache_isolation') != 'fresh_install':
         reasons.append('SDK cache isolation is unverified; use fresh installations for paired runs')
@@ -196,7 +194,7 @@ def comparison(current, baseline, kind='sdk_total'):
     deltas = {}
     for key in METRICS:
         value, ref = left[key]['avg'], right[key]['avg']
-        deltas[key] = {'absolute': value-ref if value is not None and ref is not None else None,
+        deltas[key] = {'unit': 'pp' if key.startswith('cpu_') else METRICS[key][1], 'absolute': value-ref if value is not None and ref is not None else None,
                        'relative_pct': (value-ref)/ref*100 if value is not None and ref else None}
     reference_key = 'baseline_run_id' if kind == 'sdk_total' else 'replay_control_run_id'
     return {'eligible': True, reference_key: b['run_id'], 'comparison_kind': kind, 'reasons': [], 'deltas': deltas}
@@ -255,20 +253,25 @@ def table(rows, columns):
     return f'<div class="scroll"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
 
 
-def generate(path, baseline_path=None):
+def generate(path, baseline_path=None, lang="en"):
     data = load_run(path)
     run = data['run']; summary = data['summary']
     resources = summarize_resources(data['resource_samples']); frames = summarize_frames(data['frame_samples'])
     pair = comparison(data, load_run(baseline_path)) if baseline_path else {'eligible': False, 'reasons': ['No paired baseline supplied'], 'deltas': {}}
-    evidence = {'run_id': run['run_id'], 'resource_statistics': resources, 'frame_statistics': frames, 'comparison': pair}
+    evidence = {'generator_version': GENERATOR_VERSION, 'measurement_contract': contract(run),
+                'duration_statistics': [duration_statistics(row, run.get('platform')) for row in data['stress'] if row.get('phase') == 'complete'],
+                'disk_statistics': observation_summary(data['resource_samples']),
+                'aggregation': 'single_run_duration_weighted_mean_and_peak', 'run_id': run['run_id'], 'resource_statistics': resources, 'frame_statistics': frames, 'comparison': pair}
     evidence['sdk_transport'] = summarize_transport(data['sdk_transport_receipts'], run['run_id'])
     (path / 'report_summary.json').write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + '\n')
     compatibility_only = run.get('run_kind') == 'compatibility'
     title = 'SDK Compatibility Evidence' if compatibility_only else 'FT Perf Data Report'
     status = summary.get('status', 'missing')
-    sections = [f'<h1>{title}</h1>',
-                f'<p class="muted">{display(str(run.get("platform", "unknown")).upper())} · Run: {display(run["run_id"])} · status: <strong>{display(status)}</strong></p>',
+    sections = [f'<h1>{display(run.get("platform", "unknown")).upper()} {"SDK Compatibility Evidence" if compatibility_only else "SDK Performance Report"}</h1>',
+                f'<p class="muted"><span>Run</span>: <span data-no-i18n>{display(run["run_id"])}</span> · <span>Status</span>: <strong>{display(status)}</strong></p>',
                 '<div class="data-note">Simulator/debug runs are functional evidence only. Missing measurements are N/A. API returns and workload HTTP success do not prove SDK ingestion.</div>']
+    if run.get('evidence_kind') == 'synthetic_report_fixture':
+        sections.insert(1, '<p class="notice">Synthetic report fixtures only. These values are not device measurements.</p>')
     if not compatibility_only:
         footprint = resources['memory_phys_footprint_bytes']['avg']
         sections += [cards([
@@ -276,7 +279,7 @@ def generate(path, baseline_path=None):
             ('Physical footprint', format_bytes(footprint), 'Distinct from resident memory and Android PSS'),
             ('Render FPS', display(frames['render_fps']), 'Frames / recorded foreground duration'),
             ('Run status', status, 'Completion does not establish performance acceptance')]),
-            '<nav><a href="#stress">Stress Evidence</a><a href="#resources">Resource Evidence</a><a href="#compatibility">Compatibility</a><a href="#raw">Raw Tables</a><a href="#json">Raw JSON</a></nav>',
+            '<nav><a href="#overview">Scenario Overview</a><a href="#stress">Stress Evidence</a><a href="#resources">Resource Evidence</a><a href="#compatibility">Compatibility</a><a href="#raw">Raw Tables</a><a href="#json">Raw JSON</a></nav>',
             '<h2 id="stress">Stress Evidence</h2>']
         complete = [row for row in data['stress'] if row.get('phase') == 'complete']
         metrics = []
@@ -284,12 +287,20 @@ def generate(path, baseline_path=None):
         for row in complete:
             count, duration = row.get('sample_completed_count', row.get('value')), row.get('duration_ms')
             rate = count * 1000 / duration if numeric(count) and numeric(duration) and duration > 0 else None
-            metrics.append({'actual_rate_per_second': rate,
+            metrics.append({'label': f"{row.get('scenario', 'unknown')} · {target if numeric(target) else 'N/A'} sample/s",
+                            'target': target, 'runs': 1,
+                            **{key: stats['avg'] for key, stats in resources.items()},
+                            **extra_metrics(row, resources, data['resource_samples'], run.get('platform')),
+                            'actual_rate_per_second': rate,
                             'throughput_ratio': rate / target if numeric(rate) and numeric(target) and target > 0 else None,
-                            **{f'api_call_{q}_ms': row[f'api_call_{q}_ns'] / 1e6 if numeric(row.get(f'api_call_{q}_ns')) else None for q in ('p95', 'p99')}})
-        sections += [stress_charts([row.get('scenario', 'unknown') for row in complete], metrics, [target] * len(complete)),
+                            **duration_metrics(row, run.get('platform'))})
+        overview = '<h2 id="overview">Scenario Overview</h2>' + scenario_table(metrics)
+        sections.insert(next(i for i, section in enumerate(sections) if section == '<h2 id="stress">Stress Evidence</h2>'), overview)
+        sections += [timing_table(metrics), events_table(metrics), stress_charts([row.get('scenario', 'unknown') for row in complete], metrics, [target] * len(complete)),
+            '<h3>Measurement definitions</h3>', table([contract(run)], [(key, key) for key in contract(run)]),
+            table([{'timing': name, **stats} for row in complete for name, stats in duration_statistics(row, run.get('platform')).items()], [('timing', 'Timing'), ('scope', 'Scope'), ('count', 'Count'), ('quantile_method', 'Quantile method'), ('relative_error_bound', 'Relative error bound'), ('absolute_error_floor_ns', 'Absolute error floor ns'), ('availability_reason', 'Availability / provenance')]),
             '<h2 id="resources">Resource Evidence</h2>', '<h3>Summary</h3>',
-            table([{'metric': f'{label} ({unit})', **resources[key]} for key, (label, unit) in METRICS.items()], [('metric', 'Metric'), ('avg', 'Weighted mean'), ('max', 'Peak'), ('sample_count', 'Samples'), ('coverage_ms', 'Coverage ms')]),
+            table([{'metric': f'{label} ({unit})', **resources[key]} for key, (label, unit) in METRICS.items()], [('metric', 'Metric'), ('avg', 'Weighted mean'), ('max', 'Peak'), ('sample_count', 'Samples'), ('coverage_ms', 'Coverage ms'), ('availability_reason', 'Availability')]),
             '<h3>Estimated Overhead vs Baseline</h3>', f'<p>{display(pair.get("reasons") or "Comparable workload pair. CPU absolute deltas are percentage points.")}</p>']
         delta_charts = []
         for key, label, divisor, unit in [('cpu_process_pct_total', 'Process CPU / all active cores', 1, ' pp'),
@@ -300,6 +311,8 @@ def generate(path, baseline_path=None):
                                 [{'label': 'Absolute delta', 'color': '#f97316', 'values': [value / divisor if numeric(value) else None]}], unit))
         sections += [chart_grid(delta_charts, 'N/A — no eligible paired measurements.'),
             table([{'metric': key, **value} for key, value in pair['deltas'].items()], [('metric', 'Metric'), ('absolute', 'Absolute delta'), ('relative_pct', 'Relative %')]),
+            '<h3>Disk Evidence</h3>', disk_table(metrics),
+            '<h3>Network and Availability</h3>', network_table(metrics),
             '<h3>Time Series</h3>', '<p class="muted">Measured phase only. Legend values are the last sample, not the run average.</p>', timelines(data),
             '<h3>Frame Timing</h3>', table([frames], [(key, key) for key in frames]),
             '<h3>Replay Evidence</h3>', table(data['replay_samples'], [(key, key) for key in ('phase', 'capture_target_fps', 'capture_attempt_count', 'image_saved_count', 'observed_saved_fps', 'observation_window_ms', 'image_payload_bytes', 'segment_payload_bytes', 'recorded_duration_ms', 'availability')]),
@@ -312,10 +325,10 @@ def generate(path, baseline_path=None):
         sections.append('<p class="notice">This is a functional compatibility run. Completed means the probe sequence finished, not acceptance passed. Pending transport, association and privacy evidence must be reviewed independently.</p>')
     else:
         sections += ['<h2 id="raw">Raw Tables</h2>', '<details><summary>Stress raw rows</summary>',
-                     table(data['stress'], [(key, key) for key in ('scenario', 'phase', 'time_ms', 'value', 'sample_attempted_count', 'sample_completed_count', 'sample_failed_count', 'log_count', 'rum_action_count', 'rum_resource_count', 'rum_error_count', 'error_count', 'http_success_count', 'http_failure_count', 'api_call_p95_ns', 'api_call_p99_ns', 'api_quantile_method')]), '</details>']
+                     table(data['stress'], [(key, key) for key in ('scenario', 'phase', 'time_ms', 'value', 'sample_attempted_count', 'sample_completed_count', 'sample_failed_count', 'log_count', 'rum_action_count', 'rum_resource_count', 'rum_error_count', 'error_count', 'http_success_count', 'http_failure_count', 'sample_duration_p95_ns', 'sample_duration_p99_ns', 'sdk_api_duration_p95_ns', 'sdk_api_duration_p99_ns', 'http_duration_p95_ns', 'http_duration_p99_ns', 'api_call_scope', 'api_quantile_method')]), '</details>']
     sections += ['<h2 id="json">Raw JSON</h2>', '<details><summary>Summary</summary><pre>' + display(evidence) + '</pre></details>',
                  '<details><summary>Run</summary><pre>' + display(run) + '</pre></details>']
-    rendered = document(title, sections)
+    rendered = document(title if compatibility_only else 'SDK Performance Report', sections, lang=lang)
     (path / 'report.html').write_text(rendered)
     return evidence
 
@@ -324,16 +337,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('run_dir', type=Path)
     parser.add_argument('--baseline', type=Path)
+    parser.add_argument('--lang', choices=('en', 'zh'), default='en')
     args = parser.parse_args()
     try:
         run = read_json(args.run_dir / 'run.json', {})
         if run.get('platform', 'android') == 'android':
             if args.baseline:
                 parser.error('Use the Android report workflow for Android baseline comparisons')
-            return subprocess.call([sys.executable, str(ROOT / 'android/ft-perf-test-app/tools/perf/generate_perf_report.py'), str(args.run_dir)])
+            return subprocess.call([sys.executable, str(ROOT / 'android/ft-perf-test-app/tools/perf/generate_perf_report.py'), str(args.run_dir), '--lang', args.lang])
         if run.get('platform') not in ('ios', 'cocos'):
             raise ValueError('Unsupported platform')
-        generate(args.run_dir, args.baseline)
+        generate(args.run_dir, args.baseline, args.lang)
         print(args.run_dir / 'report.html')
         return 0
     except (ValueError, OSError) as error:

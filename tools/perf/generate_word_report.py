@@ -50,8 +50,8 @@ METRIC_LABELS = {
     'frame_time_p95_ms': ('Frame time P95', '帧耗时 P95', 'ms', 1),
     'frame_time_p99_ms': ('Frame time P99', '帧耗时 P99', 'ms', 1),
     'slow_frame_ratio': ('Slow frames', '慢帧比例', '%', .01),
-    'api_call_p95_ms': ('SDK API return P95', 'SDK API 返回耗时 P95', 'ms', 1),
-    'api_call_p99_ms': ('SDK API return P99', 'SDK API 返回耗时 P99', 'ms', 1),
+    'sdk_api_duration_p95_ms': ('SDK call groups P95', 'SDK 调用片段耗时 P95', 'ms', 1),
+    'sdk_api_duration_p99_ms': ('SDK call groups P99', 'SDK 调用片段耗时 P99', 'ms', 1),
     'replay_saved_fps': ('Replay saved FPS', 'Replay 保存 FPS', 'FPS', 1),
     'replay_observed_saved_fps': ('Replay observed saved FPS', 'Replay 观察窗口保存 FPS', 'FPS', 1),
     'replay_image_mib_per_min': ('Replay image data', 'Replay 图片数据量', 'MiB/min', 1),
@@ -300,7 +300,7 @@ def render_docx(analysis, output, lang='en'):
         doc.add_paragraph(tr(lang, 'Full requested and effective SDK/engine configuration is retained in the adjacent analysis JSON. Configuration values are initialization evidence, not proof of backend ingestion or every runtime internal state.',
                                  '完整请求配置与生效 SDK／引擎配置保存在同名 analysis JSON 中。配置值属于初始化证据，不代表服务端入库或所有内部运行状态。'))
         doc.add_heading(tr(lang, 'Throughput resources and frames', '吞吐资源与帧指标'), 2)
-        keys = ['actual_rate_per_second', 'throughput_ratio', 'api_call_p95_ms', 'api_call_p99_ms',
+        keys = ['actual_rate_per_second', 'throughput_ratio', 'sdk_api_duration_p95_ms', 'sdk_api_duration_p99_ms',
                 'cpu_process_pct_total', 'memory_phys_footprint_bytes', 'memory_resident_bytes', 'memory_pss_kb',
                 'render_fps', 'frame_time_p95_ms', 'frame_time_p99_ms', 'slow_frame_ratio']
         native = c.get('native_platform') or c['platform']

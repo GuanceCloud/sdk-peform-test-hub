@@ -31,7 +31,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -175,9 +174,38 @@ class PerfTestRunner {
         }
     }
 
+    private Object buildIdentity() {
+        try (java.io.InputStream input = new java.io.FileInputStream(appContext.getApplicationInfo().sourceDir)) {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] bytes = new byte[65536]; int read;
+            while ((read = input.read(bytes)) != -1) digest.update(bytes, 0, read);
+            StringBuilder hash = new StringBuilder();
+            for (byte b : digest.digest()) hash.append(String.format(Locale.US, "%02x", b & 255));
+            return "sha256:" + hash;
+        } catch (Exception e) { return JSONObject.NULL; }
+    }
+
     private void writeRunStart(RunStore store, Mode mode, long startMs) throws Exception {
         JSONObject run = new JSONObject();
         run.put("run_id", store.getRunId());
+        run.put("schema_version", 3);
+        run.put("build_identity", buildIdentity());
+        run.put("platform", "android");
+        run.put("native_platform", "android");
+        run.put("measurement_contract", new JSONObject()
+                .put("version", 1).put("collector_version", "android-p0-v1")
+                .put("cpu_total_denominator", "cpu_core_count")
+                .put("resource_phase", "measured").put("resource_aggregation", "duration_weighted")
+                .put("scheduler", "skip_missed_slots_wait_one_step")
+                .put("sample_unit", "producer_iteration_attempt")
+                .put("event_count_scope", "generated_calls_not_delivery")
+                .put("throughput_window", "measured_including_inflight_completion")
+                .put("warmup_seconds", config.warmupSeconds).put("drain_seconds", 0)
+                .put("workload_revision", "android-native-v1")
+                .put("http_fixture", "unverified"));
+        run.put("cache_isolation", "same_process_preserved");
+        run.put("comparison_eligibility", new JSONObject().put("eligible", false)
+                .put("reason", "Sequential scenarios; workload and cache isolation are not verified"));
         run.put("mode", mode.name().toLowerCase(Locale.US));
         run.put("package", appContext.getPackageName());
         run.put("app_version", "0.1.0");
@@ -309,17 +337,26 @@ class PerfTestRunner {
 
     private int runScenario(RunStore store, ResourceSampler resourceSampler, String scenario, boolean useSdk, int ratePerSecond, int threadCount) throws Exception {
         resourceSampler.setScenario(scenario);
-        if (useSdk) {
-            startPerfRunView(store, "stress." + scenario);
+        if (useSdk) startPerfRunView(store, "stress." + scenario);
+        if (config.warmupSeconds > 0) {
+            runScenarioPhase(store, resourceSampler, scenario, useSdk, ratePerSecond, threadCount, "warmup", config.warmupSeconds);
         }
+        if (stopRequested.get()) return 0;
+        return runScenarioPhase(store, resourceSampler, scenario, useSdk, ratePerSecond, threadCount, "measured", config.durationSeconds);
+    }
+
+    private int runScenarioPhase(RunStore store, ResourceSampler resourceSampler, String scenario, boolean useSdk,
+                                 int ratePerSecond, int threadCount, String measurementPhase, int seconds) throws Exception {
+        resourceSampler.setPhase(measurementPhase);
         listener.onProgress("Scenario " + scenario + " started");
         JSONObject start = stressEvent(store.getRunId(), scenario, "start", "scenario.started", 1);
+        start.put("measurement_phase", measurementPhase);
         start.put("tags", scenarioTags(ratePerSecond, threadCount));
         store.appendJsonLine("stress.jsonl", start);
 
         long started = SystemClock.elapsedRealtime();
         long startedNs = SystemClock.elapsedRealtimeNanos();
-        long deadlineNs = startedNs + TimeUnit.SECONDS.toNanos(config.durationSeconds);
+        long deadlineNs = startedNs + TimeUnit.SECONDS.toNanos(seconds);
         AtomicInteger generated = new AtomicInteger();
         AtomicInteger errors = new AtomicInteger();
         AtomicInteger logGenerated = new AtomicInteger();
@@ -327,7 +364,9 @@ class PerfTestRunner {
         AtomicInteger rumResourceGenerated = new AtomicInteger();
         AtomicInteger rumErrorGenerated = new AtomicInteger();
         AtomicLong lastSample = new AtomicLong(started);
-        List<Long> latenciesNs = Collections.synchronizedList(new ArrayList<>());
+        DurationStats sampleDuration = new DurationStats();
+        DurationStats sdkDuration = new DurationStats();
+        DurationStats httpDuration = new DurationStats();
         ExecutorService producers = Executors.newFixedThreadPool(threadCount);
         List<Future<?>> futures = new ArrayList<>();
         long intervalNs = Math.max(1L, Math.round(TimeUnit.SECONDS.toNanos(1) * (double) threadCount / ratePerSecond));
@@ -345,28 +384,29 @@ class PerfTestRunner {
                         continue;
                     }
                     long before = System.nanoTime();
+                    ProducedCounters produced = new ProducedCounters();
                     try {
                         int index = generated.incrementAndGet();
                         if (useSdk) {
-                            ProducedCounters produced = produceSdkEvent(scenario, producerIndex, index);
-                            logGenerated.addAndGet(produced.logCount);
-                            rumActionGenerated.addAndGet(produced.rumActionCount);
-                            rumResourceGenerated.addAndGet(produced.rumResourceCount);
-                            rumErrorGenerated.addAndGet(produced.rumErrorCount);
+                            produceSdkEvent(scenario, producerIndex, index, sdkDuration, httpDuration, produced);
                         } else {
-                            produceBaselineEvent(scenario, producerIndex, index);
+                            produceBaselineEvent(scenario, producerIndex, index, httpDuration);
                         }
                     } catch (Throwable throwable) {
                         errors.incrementAndGet();
                     } finally {
-                        latenciesNs.add(System.nanoTime() - before);
+                        sampleDuration.add(System.nanoTime() - before);
+                        logGenerated.addAndGet(produced.logCount);
+                        rumActionGenerated.addAndGet(produced.rumActionCount);
+                        rumResourceGenerated.addAndGet(produced.rumResourceCount);
+                        rumErrorGenerated.addAndGet(produced.rumErrorCount);
                     }
                     maybeWriteStressSample(store, scenario, ratePerSecond, threadCount, generated.get(), errors.get(),
-                            logGenerated.get(), rumActionGenerated.get(), rumResourceGenerated.get(), rumErrorGenerated.get(), lastSample);
+                            logGenerated.get(), rumActionGenerated.get(), rumResourceGenerated.get(), rumErrorGenerated.get(), lastSample, measurementPhase);
                     nextProduceNs += intervalNs;
                     long afterNs = SystemClock.elapsedRealtimeNanos();
                     if (nextProduceNs < afterNs) {
-                        nextProduceNs = afterNs;
+                        nextProduceNs = afterNs + intervalNs;
                     }
                 }
             }));
@@ -375,10 +415,10 @@ class PerfTestRunner {
             future.get();
         }
         producers.shutdownNow();
-
         long elapsedMs = Math.max(1, SystemClock.elapsedRealtime() - started);
+        resourceSampler.setPhase("drain");
         int count = generated.get();
-        JSONObject complete = stressEvent(store.getRunId(), scenario, "complete", "scenario.completed", count);
+        JSONObject complete = stressEvent(store.getRunId(), scenario, "measured".equals(measurementPhase) ? "complete" : "warmup_complete", "measured".equals(measurementPhase) ? "scenario.completed" : "scenario.warmup.completed", count);
         complete.put("tags", scenarioTags(ratePerSecond, threadCount));
         complete.put("actual_rate_per_second", count * 1000.0 / elapsedMs);
         complete.put("duration_ms", elapsedMs);
@@ -387,9 +427,18 @@ class PerfTestRunner {
         complete.put("rum_action_count", rumActionGenerated.get());
         complete.put("rum_resource_count", rumResourceGenerated.get());
         complete.put("rum_error_count", rumErrorGenerated.get());
-        complete.put("api_call_avg_ns", average(latenciesNs));
-        complete.put("api_call_p95_ns", percentile(latenciesNs, 95));
-        complete.put("api_call_p99_ns", percentile(latenciesNs, 99));
+        complete.put("measurement_phase", measurementPhase);
+        complete.put("measurement_contract_version", 1);
+        complete.put("scheduler", "skip_missed_slots_wait_one_step");
+        complete.put("sample_count", count);
+        complete.put("uploaded_count", JSONObject.NULL);
+        complete.put("accepted_count", JSONObject.NULL);
+        complete.put("event_count_scope", "generated_calls_not_delivery");
+        sampleDuration.write(complete, "sample_duration", "producer_iteration_including_http");
+        sdkDuration.write(complete, "sdk_api_duration", "android_log_and_explicit_rum_calls_excluding_http_callbacks");
+        httpDuration.write(complete, "http_duration", "request_execution_through_response_body");
+        // Deprecated alias retains its original sample scope.
+        sampleDuration.write(complete, "api_call", "producer_iteration_including_http");
         store.appendJsonLine("stress.jsonl", complete);
         listener.onProgress("Scenario " + scenario + " completed, generated=" + count + ", errors=" + errors.get());
         return count;
@@ -406,7 +455,7 @@ class PerfTestRunner {
 
     private void maybeWriteStressSample(RunStore store, String scenario, int ratePerSecond, int threadCount, int generated, int errors,
                                         int logGenerated, int rumActionGenerated, int rumResourceGenerated, int rumErrorGenerated,
-                                        AtomicLong lastSample) {
+                                        AtomicLong lastSample, String measurementPhase) {
         long now = SystemClock.elapsedRealtime();
         long previous = lastSample.get();
         if (now - previous < 1000 || !lastSample.compareAndSet(previous, now)) {
@@ -414,6 +463,7 @@ class PerfTestRunner {
         }
         try {
             JSONObject sample = stressEvent(store.getRunId(), scenario, "produce", "scenario.sample.generated", generated);
+            sample.put("measurement_phase", measurementPhase);
             sample.put("error_count", errors);
             sample.put("log_count", logGenerated);
             sample.put("rum_action_count", rumActionGenerated);
@@ -425,30 +475,28 @@ class PerfTestRunner {
         }
     }
 
-    private ProducedCounters produceSdkEvent(String scenario, int producerIndex, int index) throws IOException {
-        ProducedCounters counters = new ProducedCounters();
+    private void produceSdkEvent(String scenario, int producerIndex, int index, DurationStats sdkDuration, DurationStats httpDuration, ProducedCounters counters) throws IOException {
         HashMap<String, Object> tags = new HashMap<>();
         tags.put("scenario", scenario);
         tags.put("producer", String.valueOf(producerIndex));
         tags.put("index", String.valueOf(index));
         if (config.enableLog) {
-            Log.i(TAG, "perf " + scenario + " log " + index + " producer=" + producerIndex);
+            sdkDuration.record(() -> Log.i(TAG, "perf " + scenario + " log " + index + " producer=" + producerIndex));
             counters.logCount = 1;
         }
         if (config.enableRum) {
-            FTRUMGlobalManager.get().addAction("PerfStressAction", "stress", 0, tags);
+            sdkDuration.record(() -> FTRUMGlobalManager.get().addAction("PerfStressAction", "stress", 0, tags));
             counters.rumActionCount = 1;
-            performHttpRequest("stress-" + scenario + "-" + producerIndex + "-" + index, true);
+            performHttpRequest("stress-" + scenario + "-" + producerIndex + "-" + index, true, httpDuration);
             counters.rumResourceCount = 1;
             if (index % 50 == 0) {
-                FTRUMGlobalManager.get().addError("PerfStressError", "Synthetic mixed error", ErrorType.JAVA, AppState.RUN, tags);
+                sdkDuration.record(() -> FTRUMGlobalManager.get().addError("PerfStressError", "Synthetic mixed error", ErrorType.JAVA, AppState.RUN, tags));
                 counters.rumErrorCount = 1;
             }
         }
-        return counters;
     }
 
-    private void produceBaselineEvent(String scenario, int producerIndex, int index) throws IOException {
+    private void produceBaselineEvent(String scenario, int producerIndex, int index, DurationStats httpDuration) throws IOException {
         String value = scenario + "-" + producerIndex + "-" + index + "-" + UUID.randomUUID();
         if (value.length() == 0) {
             throw new IllegalStateException("Impossible baseline value");
@@ -457,7 +505,7 @@ class PerfTestRunner {
             Log.i(TAG, "perf " + scenario + " log " + index + " producer=" + producerIndex);
         }
         if (config.enableRum) {
-            performHttpRequest("baseline-" + scenario + "-" + producerIndex + "-" + index, false);
+            performHttpRequest("baseline-" + scenario + "-" + producerIndex + "-" + index, false, httpDuration);
         }
     }
 
@@ -592,6 +640,10 @@ class PerfTestRunner {
     }
 
     private HttpResult performHttpRequest(String requestId, boolean useSdkClient) throws IOException {
+        return performHttpRequest(requestId, useSdkClient, null);
+    }
+
+    private HttpResult performHttpRequest(String requestId, boolean useSdkClient, DurationStats duration) throws IOException {
         Request request;
         try {
             request = new Request.Builder()
@@ -604,9 +656,12 @@ class PerfTestRunner {
             throw new IOException("Invalid HTTP request URL: " + config.httpRequestUrl, e);
         }
         long started = SystemClock.elapsedRealtime();
+        long startedNs = System.nanoTime();
         try (Response response = httpClient(useSdkClient).newCall(request).execute()) {
             long responseBytes = drainResponse(response.body());
             return new HttpResult(response.code(), responseBytes, SystemClock.elapsedRealtime() - started);
+        } finally {
+            if (duration != null) duration.add(System.nanoTime() - startedNs);
         }
     }
 
@@ -685,32 +740,6 @@ class PerfTestRunner {
         } catch (Throwable ignored) {
             return false;
         }
-    }
-
-    private static long average(List<Long> values) {
-        if (values.isEmpty()) {
-            return 0;
-        }
-        long sum = 0;
-        synchronized (values) {
-            for (Long value : values) {
-                sum += value;
-            }
-        }
-        return sum / values.size();
-    }
-
-    private static long percentile(List<Long> values, int percentile) {
-        if (values.isEmpty()) {
-            return 0;
-        }
-        List<Long> copy;
-        synchronized (values) {
-            copy = new ArrayList<>(values);
-        }
-        Collections.sort(copy);
-        int index = (int) Math.ceil(percentile / 100.0 * copy.size()) - 1;
-        return copy.get(Math.max(0, Math.min(copy.size() - 1, index)));
     }
 
     private static class ProducedCounters {

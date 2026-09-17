@@ -20,6 +20,11 @@ report commands below.
 | iOS | Implemented; device acceptance pending | [ios/README.md](ios/README.md) | UIKit host, CPU/memory/frame metrics, UIKit/WKWebView functional probes, export, HTML and Word evidence reports |
 | Cocos | Creator 3 implementation; measurements gated | [cocos/README.md](cocos/README.md) | Native iOS/Android workload, render FPS/quality and Replay configuration |
 
+The iOS Xcode project and workspace are generated locally and are not checked
+into Git. Start with [Xcode project generation](ios/README.md#xcode-project-generation)
+for the source-of-truth files, regeneration commands and toolchain compatibility
+policy before changing iOS project settings.
+
 ## Documentation Model
 
 - Root [README.md](README.md): repository overview, platform index, and common
@@ -81,3 +86,21 @@ source checkout is not required.
 ## License
 
 This project is licensed under the Apache License 2.0. See [LICENSE](LICENSE).
+
+## Measurement contract v1
+
+Native runs now record a measurement contract and build identity. Resource means
+use measured-phase duration weights; headline CPU uses all recorded cores. Stress
+output separates sample, SDK call-fragment and HTTP durations, with scope, count and
+quantile method. Legacy api_call fields retain their platform-specific meaning.
+Legacy or mismatched runs remain readable but cannot establish isolated SDK overhead.
+
+Detailed local guidance: [measurement contract](docs/en/measurement-contract-p0.md).
+
+## Performance report presentation
+
+iOS App reports and desktop single-run/matrix reports share offline styles and
+English/Chinese controls. Scenario tables include mean/peak resources, explicit
+sample/SDK-fragment/HTTP timings, generated calls, disk observations and network
+availability. Repeated runs retain separate workload rates and show median,
+min–max and valid counts. See [iOS report usage](ios/README.md#export-and-reports).

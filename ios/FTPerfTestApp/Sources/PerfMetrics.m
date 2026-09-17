@@ -38,6 +38,7 @@
     if (_timer) [self sample];
     _phase = [phase copy]; self.previousFrame = 0;
     self.previousHTTP = [self.httpMetrics snapshotForPhase:phase];
+    self.previous = PerfNow(); self.previousCPU = self.cpuSeconds;
 }
 - (void)frame:(CADisplayLink *)link {
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) { self.previousFrame = 0; return; }
@@ -65,7 +66,7 @@
     id dbBytes = db ? [PerfSystemMetrics databaseBytesAtURL:db] : NSNull.null;
     NSDictionary *unavailable = @{@"status":@"unavailable", @"source":@"ios_public_api", @"reason":@"No per-process byte counter collected; HTTP workload bytes are separate"};
     NSMutableDictionary *row = [@{@"run_id":self.store.runID, @"scenario":self.scenario, @"phase":self.phase,
-        @"time_ms":PerfWallTime(), @"elapsed_ms":@((now-self.started)*1000), @"sample_interval_ms":@(seconds*1000),
+        @"measurement_contract_version":@1, @"time_ms":PerfWallTime(), @"elapsed_ms":@((now-self.started)*1000), @"sample_interval_ms":@(seconds*1000),
         @"cpu_core_count":@(cores), @"cpu_process_pct_single_core":cpuPct,
         @"cpu_process_pct_total":cpuPct == NSNull.null ? NSNull.null : @([cpuPct doubleValue]/MAX(1, cores)),
         @"memory_phys_footprint_bytes":memoryAvailable ? @(vm.phys_footprint) : NSNull.null,
@@ -113,17 +114,19 @@
 }
 - (NSDictionary *)stop {
     [self sample]; [self.timer invalidate]; [self.displayLink invalidate]; self.timer = nil; self.displayLink = nil;
-    NSMutableDictionary *summary = [@{@"sample_count":@(self.measuredSamples.count)} mutableCopy];
+    NSMutableDictionary *summary = [@{@"sample_count":@(self.measuredSamples.count), @"measurement_contract_version":@1, @"phase":@"measured", @"aggregation":@"duration_weighted"} mutableCopy];
     for (NSString *key in @[@"cpu_process_pct_single_core", @"cpu_process_pct_total", @"memory_phys_footprint_bytes", @"memory_resident_bytes", @"thread_count", @"fd_count", @"disk_sdk_database_bytes", @"network_workload_bytes_per_sec", @"network_workload_rx_bytes_per_sec", @"network_workload_tx_bytes_per_sec", @"network_total_rx_bytes_per_sec", @"network_total_tx_bytes_per_sec", @"collector_duration_ms"]) {
-        double weighted = 0, coverage = 0, peak = 0;
+        double weighted = 0, coverage = 0, peak = 0; NSUInteger validCount = 0;
         for (NSDictionary *row in self.measuredSamples) {
             if (![row[key] isKindOfClass:NSNumber.class]) continue;
             double weight = [row[@"sample_interval_ms"] doubleValue], value = [row[key] doubleValue];
-            weighted += value * weight; coverage += weight; peak = MAX(peak, value);
+            if (!isfinite(value) || !isfinite(weight) || weight <= 0 || value < 0) continue;
+            validCount++; weighted += value * weight; coverage += weight; peak = MAX(peak, value);
         }
         summary[[key stringByAppendingString:@"_avg"]] = coverage ? @(weighted/coverage) : NSNull.null;
         summary[[key stringByAppendingString:@"_max"]] = coverage ? @(peak) : NSNull.null;
         summary[[key stringByAppendingString:@"_coverage_ms"]] = @(coverage);
+        summary[[key stringByAppendingString:@"_sample_count"]] = @(validCount);
     }
     NSDictionary *result = @{@"run_id":self.store.runID, @"scenario_summaries":@{self.scenario:summary}, @"summary":summary};
     [self.store write:@"resource_summary.json" object:result];

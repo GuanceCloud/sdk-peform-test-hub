@@ -5,6 +5,7 @@ import unittest
 
 from generate_report import generate
 from verify_ios_gate import CORE_CASES, REVIEW_CHECKS, verify
+from test_measurement_contract import CONTRACT
 
 
 class IOSGateTests(unittest.TestCase):
@@ -24,6 +25,8 @@ class IOSGateTests(unittest.TestCase):
                 config = {'duration_seconds': 60, 'rate_per_second': rate, 'thread_count': 2,
                           'enable_log': True, 'enable_rum': True, 'enable_trace': True, 'enable_session_replay': True}
                 run = {'run_id': run_id, 'platform': 'ios', 'native_platform': 'ios', 'scenario': scenario,
+                       'measurement_contract': CONTRACT, 'build_identity': 'synthetic-build',
+                       'environment': {'thermal_state': 0, 'low_power_mode': False},
                        'device': {'model': 'synthetic-device', 'os_version': 'unit-test', 'simulator': False},
                        'build_type': 'release', 'sdk_version': 'test', 'cache_isolation': 'fresh_install',
                        'http_workload_id': 'fixture-512', 'config': config, 'effective_config': {'test': True},

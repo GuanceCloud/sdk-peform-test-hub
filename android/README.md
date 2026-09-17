@@ -362,3 +362,15 @@ DURATION_SECONDS=120 tools/perf/collect_android_metrics.sh <run_id>
 
 - [Android SDK Performance Test App Target](../docs/en/performance-test-app-target.md)
 - [Android SDK Performance Test App Operation Guide](../docs/en/performance-test-app-operation-guide.md)
+
+## Measurement contract v1
+
+Native runs now record a measurement contract and build identity. Resource means
+use measured-phase duration weights; headline CPU uses all recorded cores. Stress
+output separates sample, SDK call-fragment and HTTP durations, with scope, count and
+quantile method. Legacy api_call fields retain their platform-specific meaning.
+Legacy or mismatched runs remain readable but cannot establish isolated SDK overhead.
+
+Android accepts the persisted intent extra warmup_seconds (default 0).
+
+Detailed local guidance: [measurement contract](../docs/en/measurement-contract-p0.md).

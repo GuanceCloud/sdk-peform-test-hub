@@ -327,7 +327,7 @@
     XCTAssertFalse(comparison.running);
     NSDictionary *report = [self json:[comparison.store.directory URLByAppendingPathComponent:@"comparison_summary.json"]];
     XCTAssertEqualObjects(report[@"status"],@"completed"); XCTAssertEqual([report[@"groups"] count],4); XCTAssertEqualObjects(report[@"performance_eligible"],@NO);
-    XCTAssertEqualObjects(report[@"cases"][2][@"delta_cpu_pct"],@5); XCTAssertEqualObjects(report[@"cases"][3][@"delta_cpu_pct"],@5);
+    XCTAssertEqualObjects(report[@"cases"][2][@"delta_cpu_pct"],@1); XCTAssertEqualObjects(report[@"cases"][3][@"delta_cpu_pct"],@1);
     XCTAssertEqualObjects(report[@"groups"][2][@"cpu_total_pct"],@3);
     XCTAssertEqualObjects(report[@"groups"][2][@"cpu_total_pct_peak"],@6);
     XCTAssertEqualObjects(report[@"groups"][2][@"footprint_peak_bytes"],@2097152);
@@ -336,7 +336,7 @@
     XCTAssertFalse([[report description] containsString:@"private-fixture-value"]);
     NSString *html = [NSString stringWithContentsOfURL:[comparison.store.directory URLByAppendingPathComponent:@"report.html"] encoding:NSUTF8StringEncoding error:nil];
     XCTAssertTrue([html containsString:@"Comparison summary"]); XCTAssertTrue([html containsString:@"Same-process"]);
-    XCTAssertTrue([html containsString:@"FT Perf Data Report"]);
+    XCTAssertTrue([html containsString:@"SDK Performance Report"]);
     for (NSString *section in @[@"Stress Evidence",@"Resource Evidence",@"Compatibility",@"Raw Tables",@"Raw JSON"])
         XCTAssertTrue([html containsString:section]);
     XCTAssertTrue([html containsString:@"<svg"]); XCTAssertTrue([html containsString:@"N/A"]);

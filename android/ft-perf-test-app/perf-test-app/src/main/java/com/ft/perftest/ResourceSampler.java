@@ -32,6 +32,7 @@ class ResourceSampler {
     private final LinkedHashMap<String, ResourceStats> scenarioStats = new LinkedHashMap<>();
 
     private String currentScenario = "setup";
+    private String currentPhase = "setup";
     private long lastElapsedMs;
     private long lastProcessCpuMs;
     private long lastUidRxBytes;
@@ -69,7 +70,22 @@ class ResourceSampler {
 
     void setScenario(String scenario) {
         synchronized (lock) {
+            sample();
             currentScenario = PerfConfig.isBlank(scenario) ? "unknown" : scenario;
+            currentPhase = "setup";
+            lastElapsedMs = SystemClock.elapsedRealtime();
+            lastProcessCpuMs = Process.getElapsedCpuTime();
+            lastUidRxBytes = supportedBytes(TrafficStats.getUidRxBytes(uid));
+            lastUidTxBytes = supportedBytes(TrafficStats.getUidTxBytes(uid));
+            lastTotalRxBytes = supportedBytes(TrafficStats.getTotalRxBytes());
+            lastTotalTxBytes = supportedBytes(TrafficStats.getTotalTxBytes());
+        }
+    }
+
+    void setPhase(String phase) {
+        synchronized (lock) {
+            sample();
+            currentPhase = phase;
             lastElapsedMs = SystemClock.elapsedRealtime();
             lastProcessCpuMs = Process.getElapsedCpuTime();
             lastUidRxBytes = supportedBytes(TrafficStats.getUidRxBytes(uid));
@@ -90,6 +106,7 @@ class ResourceSampler {
         synchronized (lock) {
             JSONObject summary = overallStats.toJson(cpuCoreCount);
             try {
+                summary.put("run_id", store.getRunId());
                 summary.put("network_uid_supported", startUidRxBytes >= 0 && startUidTxBytes >= 0);
                 summary.put("network_total_supported", startTotalRxBytes >= 0 && startTotalTxBytes >= 0);
                 summary.put("network_uid_rx_bytes_start", startUidRxBytes);
@@ -101,43 +118,13 @@ class ResourceSampler {
                     scenarios.put(entry.getKey(), entry.getValue().toJson(cpuCoreCount));
                 }
                 summary.put("scenario_summaries", scenarios);
-                summary.put("estimated_overhead_vs_baseline", buildOverheadJson());
+                summary.put("estimated_overhead_vs_baseline", new JSONObject());
+                summary.put("comparison_eligibility", new JSONObject().put("eligible", false)
+                        .put("reason", "Sequential same-process observations are not isolated SDK overhead"));
             } catch (JSONException ignored) {
             }
             return summary;
         }
-    }
-
-    private JSONObject buildOverheadJson() throws JSONException {
-        JSONObject json = new JSONObject();
-        ResourceStats baseline = scenarioStats.get("baseline");
-        if (baseline == null || baseline.sampleCount == 0) {
-            return json;
-        }
-        for (Map.Entry<String, ResourceStats> entry : scenarioStats.entrySet()) {
-            String scenario = entry.getKey();
-            if ("baseline".equals(scenario)) {
-                continue;
-            }
-            ResourceStats stats = entry.getValue();
-            if (stats.sampleCount == 0) {
-                continue;
-            }
-            JSONObject delta = new JSONObject();
-            delta.put("cpu_process_pct_total_avg_delta", stats.avgCpuTotalPct() - baseline.avgCpuTotalPct());
-            delta.put("cpu_process_pct_single_core_avg_delta", stats.avgCpuSingleCorePct() - baseline.avgCpuSingleCorePct());
-            delta.put("memory_pss_kb_avg_delta", stats.avgPssKb() - baseline.avgPssKb());
-            delta.put("memory_pss_kb_max_delta", stats.pssKbMax - baseline.pssKbMax);
-            delta.put("memory_java_heap_used_bytes_max_delta", stats.javaHeapUsedBytesMax - baseline.javaHeapUsedBytesMax);
-            delta.put("memory_native_heap_allocated_bytes_max_delta", stats.nativeHeapAllocatedBytesMax - baseline.nativeHeapAllocatedBytesMax);
-            delta.put("network_uid_rx_bytes_per_sec_avg_delta", stats.avgUidRxBytesPerSec() - baseline.avgUidRxBytesPerSec());
-            delta.put("network_uid_tx_bytes_per_sec_avg_delta", stats.avgUidTxBytesPerSec() - baseline.avgUidTxBytesPerSec());
-            delta.put("network_uid_total_bytes_per_sec_avg_delta", stats.avgUidTotalBytesPerSec() - baseline.avgUidTotalBytesPerSec());
-            delta.put("thread_count_max_delta", stats.threadCountMax - baseline.threadCountMax);
-            delta.put("fd_count_max_delta", stats.fdCountMax - baseline.fdCountMax);
-            json.put(scenario, delta);
-        }
-        return json;
     }
 
     private void sampleSafely() {
@@ -148,6 +135,10 @@ class ResourceSampler {
     }
 
     private void sample() {
+        synchronized (lock) { sampleLocked(); }
+    }
+
+    private void sampleLocked() {
         long nowElapsedMs = SystemClock.elapsedRealtime();
         long nowCpuMs = Process.getElapsedCpuTime();
         long nowUidRxBytes = supportedBytes(TrafficStats.getUidRxBytes(uid));
@@ -164,7 +155,8 @@ class ResourceSampler {
         long totalTxDelta;
         synchronized (lock) {
             scenario = currentScenario;
-            elapsedDeltaMs = Math.max(1L, nowElapsedMs - lastElapsedMs);
+            elapsedDeltaMs = nowElapsedMs - lastElapsedMs;
+            if (elapsedDeltaMs <= 0) return;
             cpuDeltaMs = Math.max(0L, nowCpuMs - lastProcessCpuMs);
             uidRxDelta = deltaBytes(lastUidRxBytes, nowUidRxBytes);
             uidTxDelta = deltaBytes(lastUidTxBytes, nowUidTxBytes);
@@ -201,6 +193,8 @@ class ResourceSampler {
         try {
             json.put("run_id", store.getRunId());
             json.put("scenario", scenario);
+            json.put("phase", currentPhase);
+            json.put("measurement_contract_version", 1);
             json.put("time_ms", System.currentTimeMillis());
             json.put("elapsed_ms", nowElapsedMs - startedElapsedMs);
             json.put("sample_interval_ms", elapsedDeltaMs);
@@ -233,11 +227,24 @@ class ResourceSampler {
             json.put("network_total_tx_bytes_per_sec", totalTxBytesPerSec);
             json.put("thread_count", threadCount);
             json.put("fd_count", fdCount);
+            JSONObject availability = new JSONObject();
+            java.util.Iterator<String> keys = json.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                if ((key.startsWith("network_") || key.equals("thread_count") || key.equals("fd_count"))
+                        && json.optDouble(key, 0) < 0) {
+                    json.put(key, JSONObject.NULL);
+                    availability.put(key, new JSONObject().put("status", "unavailable")
+                            .put("reason", "Platform counter could not be read"));
+                }
+            }
+            json.put("metric_availability", availability);
             store.appendJsonLine("resource_samples.jsonl", json);
         } catch (JSONException | IOException ignored) {
         }
 
         synchronized (lock) {
+            if (!"measured".equals(currentPhase)) return;
             ResourceStats scenarioBucket = scenarioStats.get(scenario);
             if (scenarioBucket == null) {
                 scenarioBucket = new ResourceStats();
@@ -247,12 +254,12 @@ class ResourceSampler {
                     javaHeapUsedBytes, nativeHeapAllocatedBytes, runDirBytes, diskUsableBytes,
                     uidRxDelta, uidTxDelta, uidRxBytesPerSec, uidTxBytesPerSec,
                     totalRxDelta, totalTxDelta, totalRxBytesPerSec, totalTxBytesPerSec,
-                    threadCount, fdCount);
+                    threadCount, fdCount, elapsedDeltaMs);
             scenarioBucket.add(cpuTotalPct, cpuSingleCorePct, memoryInfo.getTotalPss(), memoryInfo.getTotalPrivateDirty(),
                     javaHeapUsedBytes, nativeHeapAllocatedBytes, runDirBytes, diskUsableBytes,
                     uidRxDelta, uidTxDelta, uidRxBytesPerSec, uidTxBytesPerSec,
                     totalRxDelta, totalTxDelta, totalRxBytesPerSec, totalTxBytesPerSec,
-                    threadCount, fdCount);
+                    threadCount, fdCount, elapsedDeltaMs);
         }
     }
 
@@ -276,7 +283,7 @@ class ResourceSampler {
 
     private static long countEntries(File dir) {
         String[] entries = dir.list();
-        return entries == null ? 0L : entries.length;
+        return entries == null ? -1L : entries.length;
     }
 
     private static long supportedBytes(long value) {
@@ -297,13 +304,15 @@ class ResourceSampler {
         return bytes * 1000.0 / Math.max(1L, elapsedMs);
     }
 
-    private static class ResourceStats {
+    static class ResourceStats {
         int sampleCount;
+        long coverageMs, uidCoverageMs, totalCoverageMs, threadCoverageMs, fdCoverageMs;
+        double threadSum, fdSum;
         double cpuTotalPctSum;
         double cpuTotalPctMax;
         double cpuSingleCorePctSum;
         double cpuSingleCorePctMax;
-        long pssKbSum;
+        double pssKbSum;
         long pssKbMax;
         long privateDirtyKbMax;
         long javaHeapUsedBytesMax;
@@ -331,13 +340,14 @@ class ResourceSampler {
                  long javaHeapUsedBytes, long nativeHeapAllocatedBytes, long runDirBytes, long diskUsableBytes,
                  long uidRxDelta, long uidTxDelta, double uidRxBytesPerSec, double uidTxBytesPerSec,
                  long totalRxDelta, long totalTxDelta, double totalRxBytesPerSec, double totalTxBytesPerSec,
-                 long threadCount, long fdCount) {
+                 long threadCount, long fdCount, long intervalMs) {
             sampleCount++;
-            cpuTotalPctSum += cpuTotalPct;
+            coverageMs += intervalMs;
+            cpuTotalPctSum += cpuTotalPct * intervalMs;
             cpuTotalPctMax = Math.max(cpuTotalPctMax, cpuTotalPct);
-            cpuSingleCorePctSum += cpuSingleCorePct;
+            cpuSingleCorePctSum += cpuSingleCorePct * intervalMs;
             cpuSingleCorePctMax = Math.max(cpuSingleCorePctMax, cpuSingleCorePct);
-            pssKbSum += pssKb;
+            pssKbSum += pssKb * intervalMs;
             pssKbMax = Math.max(pssKbMax, pssKb);
             privateDirtyKbMax = Math.max(privateDirtyKbMax, privateDirtyKb);
             javaHeapUsedBytesMax = Math.max(javaHeapUsedBytesMax, javaHeapUsedBytes);
@@ -350,28 +360,38 @@ class ResourceSampler {
             diskUsableBytesMin = Math.min(diskUsableBytesMin, diskUsableBytes);
             if (uidRxDelta >= 0 && uidTxDelta >= 0) {
                 uidNetworkSampleCount++;
+                uidCoverageMs += intervalMs;
                 uidRxBytesDeltaSum += uidRxDelta;
                 uidTxBytesDeltaSum += uidTxDelta;
-                uidRxBytesPerSecSum += uidRxBytesPerSec;
-                uidTxBytesPerSecSum += uidTxBytesPerSec;
+                uidRxBytesPerSecSum += uidRxBytesPerSec * intervalMs;
+                uidTxBytesPerSecSum += uidTxBytesPerSec * intervalMs;
                 uidTotalBytesPerSecMax = Math.max(uidTotalBytesPerSecMax, uidRxBytesPerSec + uidTxBytesPerSec);
             }
             if (totalRxDelta >= 0 && totalTxDelta >= 0) {
                 totalNetworkSampleCount++;
+                totalCoverageMs += intervalMs;
                 totalRxBytesDeltaSum += totalRxDelta;
                 totalTxBytesDeltaSum += totalTxDelta;
-                totalRxBytesPerSecSum += totalRxBytesPerSec;
-                totalTxBytesPerSecSum += totalTxBytesPerSec;
+                totalRxBytesPerSecSum += totalRxBytesPerSec * intervalMs;
+                totalTxBytesPerSecSum += totalTxBytesPerSec * intervalMs;
                 totalNetworkBytesPerSecMax = Math.max(totalNetworkBytesPerSecMax, totalRxBytesPerSec + totalTxBytesPerSec);
             }
-            threadCountMax = Math.max(threadCountMax, threadCount);
-            fdCountMax = Math.max(fdCountMax, fdCount);
+            if (threadCount >= 0) { threadCountMax = Math.max(threadCountMax, threadCount); threadSum += threadCount * intervalMs; threadCoverageMs += intervalMs; }
+            if (fdCount >= 0) { fdCountMax = Math.max(fdCountMax, fdCount); fdSum += fdCount * intervalMs; fdCoverageMs += intervalMs; }
         }
 
         JSONObject toJson(int cpuCoreCount) {
             JSONObject json = new JSONObject();
             try {
                 json.put("sample_count", sampleCount);
+                json.put("coverage_ms", coverageMs);
+                json.put("measurement_contract_version", 1);
+                json.put("aggregation", "duration_weighted");
+                json.put("phase", "measured");
+                json.put("network_uid_coverage_ms", uidCoverageMs);
+                json.put("network_total_coverage_ms", totalCoverageMs);
+                json.put("thread_count_avg", threadCoverageMs > 0 ? threadSum / threadCoverageMs : JSONObject.NULL);
+                json.put("fd_count_avg", fdCoverageMs > 0 ? fdSum / fdCoverageMs : JSONObject.NULL);
                 json.put("cpu_core_count", cpuCoreCount);
                 json.put("cpu_process_pct_total_avg", avgCpuTotalPct());
                 json.put("cpu_process_pct_total_max", cpuTotalPctMax);
@@ -402,31 +422,40 @@ class ResourceSampler {
                 json.put("network_total_tx_bytes_per_sec_avg", avgTotalTxBytesPerSec());
                 json.put("network_total_bytes_per_sec_avg", avgTotalNetworkBytesPerSec());
                 json.put("network_total_bytes_per_sec_max", totalNetworkBytesPerSecMax);
-                json.put("thread_count_max", threadCountMax);
-                json.put("fd_count_max", fdCountMax);
+                json.put("fd_count_max", fdCoverageMs > 0 ? fdCountMax : JSONObject.NULL);
+                json.put("thread_count_max", threadCoverageMs > 0 ? threadCountMax : JSONObject.NULL);
+                java.util.Iterator<String> keys = json.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    if ((key.startsWith("network_uid_") && !key.endsWith("count") && !key.endsWith("coverage_ms") && uidCoverageMs == 0)
+                            || (key.startsWith("network_total_") && !key.endsWith("count") && !key.endsWith("coverage_ms") && totalCoverageMs == 0)
+                            || (sampleCount == 0 && (key.startsWith("cpu_process_") || key.startsWith("memory_") || key.startsWith("disk_")))) {
+                        json.put(key, JSONObject.NULL);
+                    }
+                }
             } catch (JSONException ignored) {
             }
             return json;
         }
 
         double avgCpuTotalPct() {
-            return sampleCount == 0 ? 0 : cpuTotalPctSum / sampleCount;
+            return sampleCount == 0 ? 0 : cpuTotalPctSum / coverageMs;
         }
 
         double avgCpuSingleCorePct() {
-            return sampleCount == 0 ? 0 : cpuSingleCorePctSum / sampleCount;
+            return sampleCount == 0 ? 0 : cpuSingleCorePctSum / coverageMs;
         }
 
-        long avgPssKb() {
-            return sampleCount == 0 ? 0 : pssKbSum / sampleCount;
+        double avgPssKb() {
+            return sampleCount == 0 ? 0 : pssKbSum / coverageMs;
         }
 
         double avgUidRxBytesPerSec() {
-            return uidNetworkSampleCount == 0 ? 0 : uidRxBytesPerSecSum / uidNetworkSampleCount;
+            return uidNetworkSampleCount == 0 ? 0 : uidRxBytesPerSecSum / uidCoverageMs;
         }
 
         double avgUidTxBytesPerSec() {
-            return uidNetworkSampleCount == 0 ? 0 : uidTxBytesPerSecSum / uidNetworkSampleCount;
+            return uidNetworkSampleCount == 0 ? 0 : uidTxBytesPerSecSum / uidCoverageMs;
         }
 
         double avgUidTotalBytesPerSec() {
@@ -434,11 +463,11 @@ class ResourceSampler {
         }
 
         double avgTotalRxBytesPerSec() {
-            return totalNetworkSampleCount == 0 ? 0 : totalRxBytesPerSecSum / totalNetworkSampleCount;
+            return totalNetworkSampleCount == 0 ? 0 : totalRxBytesPerSecSum / totalCoverageMs;
         }
 
         double avgTotalTxBytesPerSec() {
-            return totalNetworkSampleCount == 0 ? 0 : totalTxBytesPerSecSum / totalNetworkSampleCount;
+            return totalNetworkSampleCount == 0 ? 0 : totalTxBytesPerSecSum / totalCoverageMs;
         }
 
         double avgTotalNetworkBytesPerSec() {

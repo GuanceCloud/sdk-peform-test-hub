@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from generate_matrix_report import ios_scenario_charts, ios_scenario_panels, render, replay_statistics, summarize
 from ios_report_presentation import scenario_rows
+from test_measurement_contract import CONTRACT
 
 
 class MatrixReportTests(unittest.TestCase):
@@ -20,7 +21,7 @@ class MatrixReportTests(unittest.TestCase):
 
     def run_fixture(self, identifier, cpu=10, baseline=None, fps=60, changes=None, resource_duration=1000):
         # Synthetic files live only in a temporary directory; no SDK execution.
-        run = {'run_id': identifier, 'platform': 'cocos', 'native_platform': 'ios',
+        run = {'measurement_contract': copy.deepcopy(CONTRACT), 'build_identity': 'fixture-binary', 'run_id': identifier, 'platform': 'cocos', 'native_platform': 'ios',
                'scenario': 'sdk_light' if baseline else 'baseline', 'baseline_run_id': baseline,
                'device': {'model': 'unit-test-only', 'simulator': True}, 'build_type': 'release',
                'sdk_version': 'fixture', 'session_replay_version': 'fixture', 'creator_version': '3.8.8',
@@ -47,6 +48,20 @@ class MatrixReportTests(unittest.TestCase):
         for name, rows in artifacts.items():
             (directory / (name+'.jsonl')).write_text(''.join(json.dumps(row)+'\n' for row in rows))
         return directory
+
+    def test_different_contracts_and_duration_scopes_form_separate_groups(self):
+        a = self.run_fixture('a')
+        b = self.run_fixture('b')
+        c = self.run_fixture('c', changes=lambda run: run.pop('measurement_contract'))
+        for path, scope in ((a, 'adapter_groups'), (b, 'whole_sample')):
+            row = json.loads((path / 'stress.jsonl').read_text())
+            row.update(measurement_contract_version=1, sdk_api_duration_scope=scope,
+                       sdk_api_duration_quantile_method='nearest_rank', sdk_api_duration_p95_ns=1000)
+            (path / 'stress.jsonl').write_text(json.dumps(row) + '\n')
+        result = summarize([a, b, c])
+        self.assertEqual(len(result['groups']), 3)
+        self.assertTrue(all(group['valid_repetitions'] == 1 for group in result['groups']))
+        self.assertIn('Median/min/max of per-run values', result['statistic_scope'])
 
     def test_repetitions_are_medians_of_per_run_values(self):
         paths = [self.run_fixture(str(index), cpu=value) for index, value in enumerate((1, 9, 3))]
@@ -180,9 +195,9 @@ class MatrixReportTests(unittest.TestCase):
         self.assertEqual(result, original)
         calls = {call.args[0]: call for call in chart.call_args_list}
         cpu = calls['Process CPU / all active cores']
-        self.assertEqual(cpu.args[2][0]['values'], [10, 4, None])
+        self.assertEqual(cpu.args[2][0]['values'], [10, None, 4])
         delta = calls['Process CPU / all active cores delta vs baseline']
-        self.assertEqual(delta.args[2][0]['values'], [None, -6, None])
+        self.assertEqual(delta.args[2][0]['values'], [None, None, -6])
         self.assertIn('metric-grid', text)
         sections = ['id="stress"', 'id="resources"', 'id="compatibility"', 'id="raw"', 'id="json"']
         self.assertEqual([text.index(section) for section in sections], sorted(text.index(section) for section in sections))

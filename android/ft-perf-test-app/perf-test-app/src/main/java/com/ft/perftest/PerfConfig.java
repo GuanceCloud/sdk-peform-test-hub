@@ -29,6 +29,7 @@ class PerfConfig {
     int pageSize = 10;
     int syncSleepTimeMs = 0;
     int durationSeconds = 60;
+    int warmupSeconds = 0;
     int lightRatePerSecond = 20;
     int mediumRatePerSecond = 80;
     int threadCount = 2;
@@ -54,6 +55,7 @@ class PerfConfig {
         config.traceSamplingRate = sp.getFloat("traceSamplingRate", config.traceSamplingRate);
         config.pageSize = sp.getInt("pageSize", config.pageSize);
         config.syncSleepTimeMs = sp.getInt("syncSleepTimeMs", config.syncSleepTimeMs);
+        config.warmupSeconds = sp.getInt("warmupSeconds", config.warmupSeconds);
         config.durationSeconds = sp.getInt("durationSeconds", config.durationSeconds);
         config.lightRatePerSecond = sp.getInt("lightRatePerSecond", config.lightRatePerSecond);
         config.mediumRatePerSecond = sp.getInt("mediumRatePerSecond", config.mediumRatePerSecond);
@@ -84,6 +86,7 @@ class PerfConfig {
                 .putFloat("traceSamplingRate", traceSamplingRate)
                 .putInt("pageSize", pageSize)
                 .putInt("syncSleepTimeMs", syncSleepTimeMs)
+                .putInt("warmupSeconds", warmupSeconds)
                 .putInt("durationSeconds", durationSeconds)
                 .putInt("lightRatePerSecond", lightRatePerSecond)
                 .putInt("mediumRatePerSecond", mediumRatePerSecond)
@@ -122,6 +125,7 @@ class PerfConfig {
         traceSamplingRate = getFloatExtra(intent, "trace_sampling_rate", traceSamplingRate);
         pageSize = intent.getIntExtra("page_size", pageSize);
         syncSleepTimeMs = intent.getIntExtra("sync_sleep_time_ms", syncSleepTimeMs);
+        warmupSeconds = intent.getIntExtra("warmup_seconds", warmupSeconds);
         durationSeconds = intent.getIntExtra("duration_seconds", durationSeconds);
         lightRatePerSecond = intent.getIntExtra("light_rate_per_second", lightRatePerSecond);
         mediumRatePerSecond = intent.getIntExtra("medium_rate_per_second", mediumRatePerSecond);
@@ -144,6 +148,7 @@ class PerfConfig {
         }
         pageSize = Math.max(1, pageSize);
         syncSleepTimeMs = Math.max(0, Math.min(5000, syncSleepTimeMs));
+        warmupSeconds = Math.max(0, warmupSeconds);
         durationSeconds = Math.max(1, durationSeconds);
         lightRatePerSecond = Math.max(1, lightRatePerSecond);
         mediumRatePerSecond = Math.max(1, mediumRatePerSecond);
@@ -171,6 +176,7 @@ class PerfConfig {
         json.put("sync_sleep_time_ms", syncSleepTimeMs);
         json.put("compress", compress);
         json.put("duration_seconds", durationSeconds);
+        json.put("warmup_seconds", warmupSeconds);
         json.put("light_rate_per_second", lightRatePerSecond);
         json.put("medium_rate_per_second", mediumRatePerSecond);
         json.put("thread_count", threadCount);

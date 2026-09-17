@@ -138,6 +138,50 @@ static NSArray *ReadRows(NSURL *directory, NSDictionary *entry, NSString *name) 
 }
 
 @implementation PerfReport
++ (NSString *)scenarioCharts:(NSString *)section result:(NSDictionary *)result charts:(NSDictionary *)charts {
+    NSMutableArray *scenarios = [NSMutableArray new];
+    for (NSString *name in @[@"baseline",@"sdk_light",@"sdk_medium"]) {
+        NSMutableArray *matches = [NSMutableArray new];
+        for (NSDictionary *group in result[@"groups"]) if ([group[@"scenario"] isEqual:name] && (![name isEqual:@"baseline"] || [group[@"tier"] isEqual:@"light"])) [matches addObject:group];
+        NSMutableDictionary *row = matches.count == 1 ? [matches[0] mutableCopy] : [NSMutableDictionary new];
+        row[@"chart_id"] = name; [scenarios addObject:row];
+    }
+    return ChartGrid(charts[section], [section isEqual:@"overhead"] ? [scenarios subarrayWithRange:NSMakeRange(1,2)] : scenarios, NO);
+}
++ (NSString *)alignedTimelines:(NSDictionary *)result directory:(NSURL *)directory charts:(NSDictionary *)charts {
+    NSMutableString *html = [NSMutableString new];
+    NSMutableSet *repeats=[NSMutableSet new];
+    for (NSDictionary *entry in result[@"cases"]) {
+        [repeats addObject:Numeric(entry[@"repetition"]) ? entry[@"repetition"] : @1];
+    }
+    if (!repeats.count) [repeats addObject:@1];
+    NSUInteger index=0;
+    for (NSNumber *repeat in [repeats.allObjects sortedArrayUsingSelector:@selector(compare:)]) {
+        NSMutableArray *aligned=[NSMutableArray new], *sources=[NSMutableArray new]; double cursor=0;
+        for (NSString *scenario in @[@"baseline",@"sdk_light",@"sdk_medium"]) {
+            for (NSDictionary *entry in result[@"cases"]) {
+                NSNumber *rep=Numeric(entry[@"repetition"]) ? entry[@"repetition"] : @1;
+                if (![rep isEqual:repeat] || ![entry[@"scenario"] isEqual:scenario] || ![entry[@"status"] isEqual:@"completed"] || ([scenario isEqual:@"baseline"] && ![entry[@"tier"] isEqual:@"light"])) continue;
+                NSMutableArray *samples=[NSMutableArray new];
+                for (NSDictionary *row in ReadRows(directory,entry,@"resource_samples.jsonl")) if ([row[@"phase"] isEqual:@"measured"] && Numeric(row[@"elapsed_ms"]) && (!row[@"run_id"] || [row[@"run_id"] isEqual:entry[@"run_id"]])) [samples addObject:row];
+                [samples sortUsingComparator:^NSComparisonResult(NSDictionary *a,NSDictionary *b){ return [a[@"elapsed_ms"] compare:b[@"elapsed_ms"]]; }];
+                if (!samples.count) continue;
+                double first=[samples[0][@"elapsed_ms"] doubleValue], interval=Numeric(samples[0][@"sample_interval_ms"]) ? [samples[0][@"sample_interval_ms"] doubleValue] : 0;
+                double start=MAX(0,first-MAX(0,interval)), duration=MAX(1,[samples.lastObject[@"elapsed_ms"] doubleValue]-start);
+                for (NSDictionary *row in samples) {
+                    NSMutableDictionary *copy=row.mutableCopy; copy[@"elapsed_ms"]=@(cursor+[row[@"elapsed_ms"] doubleValue]-start);
+                    copy[@"segment_id"]=entry[@"run_id"] ?: entry[@"case_id"]; copy[@"scenario"]=scenario; copy[@"segment_start_ms"]=@(cursor); copy[@"segment_end_ms"]=@(cursor+duration); [aligned addObject:copy];
+                }
+                [sources addObject:@{@"scenario":scenario,@"run_id":entry[@"run_id"] ?: @"N/A"}]; cursor+=duration; break;
+            }
+        }
+        [html appendFormat:@"<details %@><summary>Repetition %@ · aligned measured phases</summary>",index++==0 ? @"open" : @"",Escape(repeat)];
+        [html appendString:Table(sources,@[@[@"scenario",@"Scenario"],@[@"run_id",@"Source run"]])];
+        [html appendString:ChartGrid(charts[@"timelines"],aligned,YES)]; [html appendString:@"</details>"];
+    }
+    return html;
+}
+
 + (NSString *)comparison:(NSDictionary *)result run:(NSDictionary *)run directory:(NSURL *)directory style:(NSString *)style charts:(NSDictionary *)charts {
     NSMutableArray *groups=[NSMutableArray new]; NSUInteger completed=0, pairs=0;
     for (NSDictionary *group in result[@"groups"]) {

@@ -1,0 +1,136 @@
+"""Small presentation adapters shared by single and repeated native reports."""
+import html
+from measurement_contract import finite, duration_metrics, duration_statistics
+
+EVENT_FIELDS = ('log_count', 'rum_action_count', 'rum_resource_count', 'rum_error_count',
+                'http_success_count', 'http_failure_count', 'http_response_body_bytes',
+                'uploaded_count', 'accepted_count')
+
+
+def observation_summary(rows):
+    # Endpoints belong to the first/last measured samples, not the first/last
+    # available value. Missing boundary observations must remain missing.
+    rows = sorted((r for r in rows if r.get('phase') == 'measured' and finite(r.get('elapsed_ms'))),
+                  key=lambda r: r['elapsed_ms'])
+    def value(row, key):
+        v = row.get(key)
+        return v if finite(v) and v >= 0 else None
+    result = {}
+    for key in ('disk_run_dir_bytes', 'disk_usable_bytes', 'network_process_rx_bytes', 'network_process_tx_bytes'):
+        result[key + '_start'] = value(rows[0], key) if rows else None
+        result[key + '_end'] = value(rows[-1], key) if rows else None
+    start, end = result['disk_run_dir_bytes_start'], result['disk_run_dir_bytes_end']
+    result['disk_run_dir_bytes_growth'] = end - start if start is not None and end is not None else None
+    result['disk_usable_bytes_min'] = min((r['disk_usable_bytes'] for r in rows
+                                         if value(r, 'disk_usable_bytes') is not None), default=None)
+    result['disk_sample_count'] = sum(value(r, 'disk_run_dir_bytes') is not None for r in rows)
+    result['disk_observation_span_ms'] = rows[-1]['elapsed_ms'] - rows[0]['elapsed_ms'] if len(rows) > 1 else None
+    return result
+
+
+def extra_metrics(event, resources, rows, platform, minimum_coverage=0):
+    result = {key + '_max': value['max'] if value['coverage_ms'] >= minimum_coverage else None
+              for key, value in resources.items()}
+    result.update({key: event.get(key) if finite(event.get(key)) and event[key] >= 0 else None
+                   for key in EVENT_FIELDS})
+    result['sample_count'] = event.get('value') if finite(event.get('value')) else None
+    result.update(duration_metrics(event, platform))
+    result.update(observation_summary(rows))
+    return result
+
+
+def stat(value, scale=1, digits=2):
+    if isinstance(value, dict):
+        mid = stat(value.get('median'), scale, digits)
+        if not finite(value.get('median')):
+            return 'N/A'
+        return (mid + '<small class="range">' + stat(value.get('min'), scale, digits) + '–'
+                + stat(value.get('max'), scale, digits) + f" · n={value.get('count', 0)}</small>")
+    return f'{value / scale:,.{digits}f}' if finite(value) else 'N/A'
+
+
+def grid(rows, columns):
+    if not rows:
+        return '<p class="muted">N/A — no valid measurements recorded.</p>'
+    header = ''.join('<th scope="col">' + html.escape(label) + '</th>' for _, label, *_ in columns)
+    body = ''
+    for row in rows:
+        cells = []
+        for key, label, *scale in columns:
+            if scale:
+                text = stat(row.get(key), scale[0])
+            else:
+                text = html.escape(str(row[key])) if row.get(key) is not None else 'N/A'
+            cells.append('<td class="stat">' + text + '</td>')
+        body += '<tr>' + ''.join(cells) + '</tr>'
+    return '<div class="scroll" tabindex="0" role="region" aria-label="Scrollable data table"><table><thead><tr>' + header + '</tr></thead><tbody>' + body + '</tbody></table></div>'
+
+
+def scenario_table(rows, repeated=False):
+    # Every row retains scenario + target rate + group identity. Never merge
+    # baseline/light with baseline/medium just because both are SDK-off.
+    enriched = []
+    for row in rows:
+        m = dict(row)
+        memory = next((key for key in ('memory_phys_footprint_bytes', 'memory_pss_kb', 'memory_resident_bytes')
+                       if isinstance(m.get(key), dict) and finite(m[key].get('median'))), None)
+        if memory is None:
+            memory = next((key for key in ('memory_phys_footprint_bytes', 'memory_pss_kb', 'memory_resident_bytes')
+                           if finite(m.get(key))), 'memory_phys_footprint_bytes')
+        m['memory_metric'] = {'memory_phys_footprint_bytes': 'Physical footprint',
+                              'memory_pss_kb': 'Android PSS', 'memory_resident_bytes': 'Resident memory'}[memory]
+        factor = 1024 if memory.endswith('_kb') else 1048576
+        def to_mib(v):
+            return {k: x / factor if k != 'count' and finite(x) else x for k, x in v.items()} if isinstance(v, dict) else v / factor if finite(v) else None
+        m['memory_mean_mib'], m['memory_peak_mib'] = to_mib(m.get(memory)), to_mib(m.get(memory + '_max'))
+        enriched.append(m)
+    label = ('Repeated medians with min–max and valid run count. Means and peaks are aggregated separately.'
+             if repeated else 'Single-run duration-weighted means and observed peaks; measured phase only.')
+    return '<p class="muted">' + label + '</p>' + grid(enriched, [
+        ('label', 'Scenario / load'), ('runs', 'Runs', 1), ('target', 'Target sample/s', 1),
+        ('actual_rate_per_second', 'Actual sample/s', 1), ('throughput_ratio', 'Actual / target %', .01),
+        ('cpu_process_pct_total', 'CPU mean % / all cores', 1), ('cpu_process_pct_total_max', 'CPU peak % / all cores', 1),
+        ('memory_metric', 'Memory metric'), ('memory_mean_mib', 'Memory mean MiB', 1), ('memory_peak_mib', 'Memory peak MiB', 1),
+        ('thread_count', 'Threads mean', 1), ('thread_count_max', 'Threads peak', 1),
+        ('fd_count', 'FD mean', 1), ('fd_count_max', 'FD peak', 1),
+    ])
+
+
+def timing_table(rows):
+    columns = [('label', 'Scenario / load')]
+    for prefix, label in [('sample_duration', 'Sample'), ('sdk_api_duration', 'SDK call groups'), ('http_duration', 'HTTP')]:
+        columns += [(prefix + '_p95_ms', label + ' P95 ms', 1), (prefix + '_p99_ms', label + ' P99 ms', 1)]
+    return '<p class="muted">Compare only matching scopes and quantile methods; missing timings are N/A.</p>' + grid(rows, columns)
+
+
+def events_table(rows):
+    return '<p class="muted">Generated calls, not delivered events. Repetitions show per-run medians, not sums.</p>' + grid(rows, [
+        ('label', 'Scenario / load'), ('sample_count', 'Samples', 1), ('log_count', 'Log', 1),
+        ('rum_action_count', 'RUM action', 1), ('rum_resource_count', 'RUM resource', 1), ('rum_error_count', 'RUM error', 1)])
+
+
+def disk_table(rows):
+    return '<p class="muted">First/last measured observations. Run directory growth is not SDK cache size or bytes written.</p>' + grid(rows, [
+        ('label', 'Scenario / load'), ('disk_run_dir_bytes_start', 'Run directory start MiB', 1048576),
+        ('disk_run_dir_bytes_end', 'Run directory end MiB', 1048576), ('disk_run_dir_bytes_growth', 'Run directory growth MiB', 1048576),
+        ('disk_usable_bytes_min', 'Minimum free disk MiB', 1048576), ('disk_sample_count', 'Disk samples', 1),
+        ('disk_observation_span_ms', 'Observed span ms', 1)])
+
+
+def network_table(rows):
+    return ('<p class="muted">Process counters, test HTTP and SDK uploads have different scopes. HTTP success does not prove SDK ingestion.</p>'
+            + grid(rows, [('label', 'Scenario / load'), ('network_process_rx_bytes_end', 'Process RX counter MiB', 1048576),
+                ('network_process_tx_bytes_end', 'Process TX counter MiB', 1048576), ('http_success_count', 'HTTP successes', 1),
+                ('http_failure_count', 'HTTP failures', 1), ('http_response_body_bytes', 'HTTP response body MiB', 1048576),
+                ('uploaded_count', 'SDK uploaded events', 1), ('accepted_count', 'SDK accepted events', 1)])
+            + '<p class="muted">N/A: per-process traffic is not collected; FD is available in newer runs; SDK upload/ingestion requires independent evidence. HTTP body bytes exclude headers, requests and protocol overhead.</p>')
+
+
+def timing_details(events, platform):
+    rows = []
+    for row in events:
+        for name, stats in duration_statistics(row, platform).items():
+            rows.append({'label': row.get('scenario'), 'timing': name, **stats})
+    return grid(rows, [('label', 'Scenario'), ('timing', 'Timing'), ('scope', 'Scope'),
+                       ('count', 'Count', 1), ('quantile_method', 'Quantile method'),
+                       ('relative_error_bound', 'Relative error bound', 1), ('absolute_error_floor_ns', 'Absolute error floor ns'), ('availability_reason', 'Availability / provenance')])
