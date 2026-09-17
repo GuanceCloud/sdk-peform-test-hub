@@ -1,0 +1,80 @@
+#import "PerfSystemMetrics.h"
+#import <dirent.h>
+#import <errno.h>
+#import <fcntl.h>
+#import <net/if.h>
+#import <ifaddrs.h>
+#import <sys/resource.h>
+#import <sys/stat.h>
+
+@implementation PerfSystemMetrics
++ (id)fileDescriptorCount {
+    DIR *directory = opendir("/dev/fd");
+    if (directory) {
+        int own = dirfd(directory); NSUInteger count = 0; struct dirent *entry;
+        errno = 0;
+        while ((entry = readdir(directory))) {
+            char *end; long fd = strtol(entry->d_name, &end, 10);
+            if (end != entry->d_name && !*end && fd >= 0 && fd != own) count++;
+        }
+        int failure = errno; closedir(directory);
+        return failure ? (id)NSNull.null : @(count);
+    }
+    // Bounded fallback when /dev/fd is not exposed by the sandbox. Scan the hard
+    // limit: an already-open FD may be above a subsequently lowered soft limit.
+    struct rlimit limit;
+    if (getrlimit(RLIMIT_NOFILE, &limit) || limit.rlim_max > 65536) return NSNull.null;
+    NSUInteger count = 0;
+    for (int fd = 0; fd < (int)limit.rlim_max; fd++) {
+        if (fcntl(fd, F_GETFD) >= 0) count++;
+        else if (errno != EBADF) return NSNull.null;
+    }
+    return @(count);
+}
++ (NSDictionary *)networkInterfaces {
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces)) return nil;
+    NSMutableDictionary *result = [NSMutableDictionary new];
+    for (struct ifaddrs *item = interfaces; item; item = item->ifa_next) {
+        if (!item->ifa_addr || item->ifa_addr->sa_family != AF_LINK || !item->ifa_data || !item->ifa_name) continue;
+        NSString *name = @(item->ifa_name);
+        // Only physical Wi-Fi/Ethernet and cellular interfaces. VPN, loopback,
+        // bridge and peer-to-peer interfaces can account the same traffic twice.
+        if (![name hasPrefix:@"en"] && ![name hasPrefix:@"pdp_ip"]) continue;
+        struct if_data *data = item->ifa_data;
+        result[name] = @{@"rx":@(data->ifi_ibytes), @"tx":@(data->ifi_obytes)};
+    }
+    freeifaddrs(interfaces);
+    return result.count ? result : nil;
+}
++ (NSDictionary *)networkRates:(NSDictionary *)current previous:(NSDictionary *)previous seconds:(double)seconds {
+    NSMutableDictionary *result = [@{@"network_total_rx_bytes_per_sec":NSNull.null, @"network_total_tx_bytes_per_sec":NSNull.null} mutableCopy];
+    if (!current.count || !previous.count || seconds <= 0 || !isfinite(seconds) ||
+        ![[NSSet setWithArray:current.allKeys] isEqual:[NSSet setWithArray:previous.allKeys]]) return result;
+    for (NSString *direction in @[@"rx", @"tx"]) {
+        double delta = 0; BOOL valid = YES;
+        for (NSString *name in current) {
+            NSNumber *value = current[name][direction], *old = previous[name][direction];
+            if (![value isKindOfClass:NSNumber.class] || ![old isKindOfClass:NSNumber.class] || value.doubleValue < old.doubleValue) { valid = NO; break; }
+            delta += value.doubleValue - old.doubleValue;
+        }
+        if (valid) result[[NSString stringWithFormat:@"network_total_%@_bytes_per_sec", direction]] = @(delta/seconds);
+    }
+    return result;
+}
++ (id)databaseBytesAtURL:(NSURL *)url {
+    // Pinned GuanceSDK 1.6.8-alpha.5 uses Documents/ZYFMDB.sqlite. Observe
+    // logical sizes only; never open SQLite or inspect SDK/user record contents.
+    unsigned long long bytes = 0;
+    for (NSString *suffix in @[@"", @"-wal", @"-shm", @"-journal"]) {
+        struct stat info;
+        if (lstat([url.path stringByAppendingString:suffix].fileSystemRepresentation, &info)) {
+            if (errno == ENOENT) continue;
+            return NSNull.null;
+        }
+        if (!S_ISREG(info.st_mode)) return NSNull.null;
+        bytes += info.st_size;
+    }
+    return @(bytes);
+}
+@end

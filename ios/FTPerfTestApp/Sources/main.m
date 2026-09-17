@@ -335,6 +335,11 @@
 }
 - (void)exportRun:(NSURL *)url {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSError *reportError;
+        if ([NSFileManager.defaultManager fileExistsAtPath:[url URLByAppendingPathComponent:@"comparison.json"].path] && ![PerfComparison writeReportAtURL:url error:&reportError]) {
+            dispatch_async(dispatch_get_main_queue(), ^{ self.status.text = reportError.localizedDescription ?: @"Report generation failed"; });
+            return;
+        }
         NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
         NSError *error; __block NSURL *output; __block NSError *copyError;
         [coordinator coordinateReadingItemAtURL:url options:NSFileCoordinatorReadingForUploading error:&error byAccessor:^(NSURL *archiveURL) {

@@ -16,6 +16,10 @@ targets:
     platform: iOS
     sources:
       - Sources
+      - path: ../../tools/perf/ios_report_charts.json
+        buildPhase: resources
+      - path: ../../android/ft-perf-test-app/tools/perf/report.css
+        buildPhase: resources
       - path: ../configs/native-default.json
         buildPhase: resources
       - path: ../configs/native-compatibility.json

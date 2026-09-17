@@ -1,18 +1,11 @@
 #import "PerfComparison.h"
 #import "SDKAdapter.h"
+#import "PerfReport.h"
 
 static NSDictionary *ReadJSON(NSURL *url) {
     NSData *data = [NSData dataWithContentsOfURL:url];
     id value = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     return [value isKindOfClass:NSDictionary.class] ? value : @{};
-}
-static NSString *Escape(id value) {
-    NSString *text = [value description] ?: @"";
-    for (NSArray *pair in @[@[@"&",@"&amp;"],@[@"<",@"&lt;"],@[@">",@"&gt;"],@[@"\"",@"&quot;"]]) text = [text stringByReplacingOccurrencesOfString:pair[0] withString:pair[1]];
-    return text;
-}
-static NSString *Number(id value, double scale) {
-    return [value isKindOfClass:NSNumber.class] && isfinite([value doubleValue]) ? [NSString stringWithFormat:@"%.2f",[value doubleValue]/scale] : @"—";
 }
 static id Median(NSArray *values) {
     if (!values.count) return NSNull.null;
@@ -147,59 +140,88 @@ static id Median(NSArray *values) {
         NSURL *run = path ? [directory URLByAppendingPathComponent:path] : nil;
         if (run && ![run.URLByResolvingSymlinksInPath.path hasPrefix:[[directory.URLByResolvingSymlinksInPath.path stringByAppendingPathComponent:@"runs"] stringByAppendingString:@"/"]]) continue;
         NSDictionary *summary = run ? ReadJSON([run URLByAppendingPathComponent:@"summary.json"]) : @{};
+        NSDictionary *metadata = run ? ReadJSON([run URLByAppendingPathComponent:@"run.json"]) : @{};
+        double target = [metadata[@"config"][@"duration_seconds"] doubleValue];
         NSDictionary *metrics = summary[@"resource_summary"][@"summary"] ?: @{};
         NSMutableDictionary *row = [entry mutableCopy]; row[@"status"] = summary[@"status"] ?: @"not_run";
         row[@"cpu_pct"] = metrics[@"cpu_process_pct_single_core_avg"] ?: NSNull.null;
+        row[@"cpu_total_pct"] = metrics[@"cpu_process_pct_total_avg"] ?: NSNull.null;
+        row[@"cpu_total_pct_peak"] = metrics[@"cpu_process_pct_total_max"] ?: NSNull.null;
         row[@"footprint_bytes"] = metrics[@"memory_phys_footprint_bytes_avg"] ?: NSNull.null;
+        row[@"footprint_peak_bytes"] = metrics[@"memory_phys_footprint_bytes_max"] ?: NSNull.null;
+        row[@"thread_peak"] = metrics[@"thread_count_max"] ?: NSNull.null;
+        row[@"fd_peak"] = metrics[@"fd_count_max"] ?: NSNull.null;
+        row[@"network_rate_avg"] = metrics[@"network_workload_bytes_per_sec_avg"] ?: NSNull.null;
+        row[@"network_rate_peak"] = metrics[@"network_workload_bytes_per_sec_max"] ?: NSNull.null;
+        NSDictionary *coverageKeys = @{@"cpu_pct":@"cpu_process_pct_single_core", @"cpu_total_pct":@"cpu_process_pct_total", @"cpu_total_pct_peak":@"cpu_process_pct_total", @"footprint_bytes":@"memory_phys_footprint_bytes", @"footprint_peak_bytes":@"memory_phys_footprint_bytes", @"thread_peak":@"thread_count", @"fd_peak":@"fd_count", @"network_rate_avg":@"network_workload_bytes_per_sec", @"network_rate_peak":@"network_workload_bytes_per_sec"};
+        NSMutableDictionary *coverage = [NSMutableDictionary new];
+        for (NSString *key in coverageKeys) {
+            id ms = metrics[[coverageKeys[key] stringByAppendingString:@"_coverage_ms"]];
+            coverage[key] = ms ?: NSNull.null;
+            if (target <= 0 || ![ms isKindOfClass:NSNumber.class] || [ms doubleValue] < target*900) row[key] = NSNull.null;
+        }
+        row[@"resource_coverage_ms"] = coverage;
         row[@"samples"] = summary[@"stress_generated_count"] ?: NSNull.null;
-        double frames = 0, duration = 0; NSDictionary *lastStress;
+        double frames = 0, duration = 0; NSUInteger completeEvents = 0; NSDictionary *lastStress;
         for (NSString *name in @[@"frame_samples.jsonl",@"stress.jsonl"]) {
             NSString *text = run ? [NSString stringWithContentsOfURL:[run URLByAppendingPathComponent:name] encoding:NSUTF8StringEncoding error:nil] : nil;
             for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
                 id sample = [NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
                 if (![sample isKindOfClass:NSDictionary.class]) continue;
                 if ([name isEqual:@"frame_samples.jsonl"] && [sample[@"phase"] isEqual:@"measured"]) { frames += [sample[@"frame_count"] doubleValue]; duration += [sample[@"foreground_duration_ms"] doubleValue]; }
-                else if ([name isEqual:@"stress.jsonl"] && [sample[@"phase"] isEqual:@"complete"]) lastStress = sample;
+                else if ([name isEqual:@"stress.jsonl"] && [sample[@"phase"] isEqual:@"complete"] && [sample[@"scenario"] isEqual:entry[@"scenario"]]) { lastStress = sample; completeEvents++; }
             }
         }
-        row[@"fps"] = duration > 0 ? @(frames*1000/duration) : NSNull.null;
-        row[@"actual_rate"] = lastStress[@"actual_rate_per_second"] ?: NSNull.null;
+        row[@"fps"] = target > 0 && duration >= target*900 ? @(frames*1000/duration) : NSNull.null;
+        row[@"quality_eligible"] = @([row[@"status"] isEqual:@"completed"] && target > 0 && [lastStress[@"duration_ms"] doubleValue] >= target*1000 && completeEvents == 1 && [lastStress[@"value"] isKindOfClass:NSNumber.class] && [lastStress[@"value"] doubleValue] >= 0 && ![lastStress[@"error_count"] integerValue] && ![lastStress[@"http_failure_count"] integerValue] && ![summary[@"compatibility_failed"] integerValue]);
+        row[@"actual_rate"] = lastStress[@"completed_rate_per_second"] ?: lastStress[@"actual_rate_per_second"] ?: NSNull.null;
         row[@"http_failures"] = lastStress[@"http_failure_count"] ?: NSNull.null;
+        for (NSString *key in @[@"log_count",@"rum_action_count",@"rum_resource_count",@"rum_error_count"]) row[key] = lastStress[key] ?: NSNull.null;
         row[@"api_p95_ns"] = lastStress[@"api_call_p95_ns"] ?: NSNull.null;
+        row[@"api_p99_ns"] = lastStress[@"api_call_p99_ns"] ?: NSNull.null;
+        row[@"throughput_ratio"] = [row[@"actual_rate"] isKindOfClass:NSNumber.class] && [row[@"rate"] doubleValue] > 0 ? @([row[@"actual_rate"] doubleValue]/[row[@"rate"] doubleValue]) : NSNull.null;
         [rows addObject:row]; byCase[row[@"case_id"]] = row;
     }
     for (NSMutableDictionary *row in rows) {
         NSDictionary *base = [row[@"baseline_case_id"] isKindOfClass:NSString.class] ? byCase[row[@"baseline_case_id"]] : nil;
-        BOOL paired = [row[@"status"] isEqual:@"completed"] && [base[@"status"] isEqual:@"completed"] && [row[@"rate"] isEqual:base[@"rate"]];
-        for (NSString *key in @[@"cpu_pct",@"footprint_bytes",@"fps"]) {
+        BOOL paired = [row[@"quality_eligible"] boolValue] && [base[@"quality_eligible"] boolValue] && [row[@"rate"] isEqual:base[@"rate"]];
+        for (NSString *key in @[@"cpu_pct",@"cpu_total_pct",@"footprint_bytes",@"thread_peak",@"fd_peak",@"fps"]) {
             row[[@"delta_" stringByAppendingString:key]] = paired && [row[key] isKindOfClass:NSNumber.class] && [base[key] isKindOfClass:NSNumber.class] ? @([row[key] doubleValue]-[base[key] doubleValue]) : NSNull.null;
         }
     }
     NSMutableArray *groups = [NSMutableArray new];
     for (NSString *scenario in @[@"baseline",@"sdk_light",@"sdk_medium"]) for (NSString *tier in @[@"light",@"medium"]) {
-        NSMutableArray *members = [NSMutableArray new]; for (NSDictionary *row in rows) if ([row[@"scenario"] isEqual:scenario] && [row[@"tier"] isEqual:tier] && [row[@"status"] isEqual:@"completed"]) [members addObject:row];
+        NSMutableArray *members = [NSMutableArray new]; for (NSDictionary *row in rows) if ([row[@"scenario"] isEqual:scenario] && [row[@"tier"] isEqual:tier] && [row[@"quality_eligible"] boolValue]) [members addObject:row];
         if (!members.count) continue;
         NSMutableDictionary *group = [@{@"scenario":scenario,@"tier":tier,@"completed_runs":@(members.count),@"rate":members[0][@"rate"]} mutableCopy];
-        for (NSString *key in @[@"cpu_pct",@"footprint_bytes",@"fps",@"actual_rate",@"delta_cpu_pct",@"delta_footprint_bytes",@"delta_fps"]) {
+        for (NSString *key in @[@"cpu_pct",@"cpu_total_pct",@"footprint_bytes",@"fps",@"actual_rate",@"throughput_ratio",@"network_rate_avg",@"api_p95_ns",@"api_p99_ns",@"delta_cpu_pct",@"delta_cpu_total_pct",@"delta_footprint_bytes",@"delta_thread_peak",@"delta_fd_peak",@"log_count",@"rum_action_count",@"rum_resource_count",@"rum_error_count",@"delta_fps"]) {
             NSMutableArray *values = [NSMutableArray new]; for (NSDictionary *row in members) if ([row[key] isKindOfClass:NSNumber.class]) [values addObject:row[key]];
             group[key] = Median(values);
-        } [groups addObject:group];
+        }
+        for (NSString *key in @[@"cpu_total_pct_peak",@"footprint_peak_bytes",@"thread_peak",@"fd_peak",@"network_rate_peak"]) {
+            NSNumber *peak = nil;
+            for (NSDictionary *row in members) if ([row[key] isKindOfClass:NSNumber.class] && (!peak || [row[key] doubleValue] > peak.doubleValue)) peak = row[key];
+            group[key] = peak ?: (id)NSNull.null;
+        }
+        [groups addObject:group];
     }
     NSDictionary *result = @{@"schema_version":@1,@"run_id":directory.lastPathComponent,@"status":overall[@"status"] ?: @"interrupted",@"aggregation":@"median_of_completed_runs; deltas_are_medians_of_matched_pair_differences",@"performance_eligible":@NO,@"isolation":@"same_process_preserved",@"groups":groups,@"cases":rows,@"configuration":runInfo[@"requested_config"] ?: @{}};
     NSData *json = [NSJSONSerialization dataWithJSONObject:result options:NSJSONWritingPrettyPrinted|NSJSONWritingSortedKeys error:error];
     if (!json || ![json writeToURL:[directory URLByAppendingPathComponent:@"comparison_summary.json"] options:NSDataWritingAtomic error:error]) return NO;
-    NSMutableString *html = [NSMutableString stringWithString:@"<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>iOS full comparison</title><style>body{font:16px -apple-system,sans-serif;margin:24px;color:#18212b;background:#f4f6fa}h1{font-size:26px}h2{font-size:20px}section{background:white;padding:18px;border-radius:14px;margin:16px 0}.scroll{overflow:auto}table{border-collapse:collapse;white-space:nowrap;width:100%}th,td{padding:12px;text-align:left;border-bottom:1px solid #ddd}p{line-height:1.5}.muted{color:#506074}</style><h1>iOS full comparison</h1>"];
-    [html appendFormat:@"<p>Status: <b>%@</b></p><p class='muted'>%@</p>",Escape(result[@"status"]),Escape(directory.lastPathComponent)];
-    NSDictionary *work = runInfo[@"requested_config"][@"workload"] ?: @{};
-    [html appendFormat:@"<p>Duration: %@ s · Warmup: %@ s · Repeats: %@<br>Threads: %@ · Cooldown: %@ s</p><p class='muted'>Same-process comparison · Not G1 acceptance</p>",Escape(work[@"duration_seconds"]),Escape(work[@"warmup_seconds"]),Escape(work[@"repetitions"]),Escape(work[@"thread_count"]),Escape(work[@"cooldown_seconds"])];
-    [html appendString:@"<section><h2>Comparison summary</h2><div class='scroll'><table><tr><th>Mode</th><th>Load /s</th><th>Runs</th><th>CPU %</th><th>Δ CPU pp</th><th>Footprint MiB</th><th>Δ MiB</th><th>FPS</th><th>Δ FPS</th><th>Actual /s</th></tr>"];
-    for (NSDictionary *group in groups) {
-        NSString *name = [group[@"scenario"] isEqual:@"baseline"] ? [@"SDK off · " stringByAppendingString:group[@"tier"]] : [group[@"tier"] capitalizedString];
-        [html appendFormat:@"<tr><td>%@</td><td>%@</td><td>%@</td><td>%@</td><td>%@</td><td>%@</td><td>%@</td><td>%@</td><td>%@</td><td>%@</td></tr>",Escape(name),Escape(group[@"rate"]),Escape(group[@"completed_runs"]),Number(group[@"cpu_pct"],1),Number(group[@"delta_cpu_pct"],1),Number(group[@"footprint_bytes"],1048576),Number(group[@"delta_footprint_bytes"],1048576),Number(group[@"fps"],1),Number(group[@"delta_fps"],1),Number(group[@"actual_rate"],1)];
+    NSURL *styleURL = [NSBundle.mainBundle URLForResource:@"report" withExtension:@"css"];
+    if (!styleURL) {
+        if (error) *error = [NSError errorWithDomain:@"FTPerfComparison" code:2 userInfo:@{NSLocalizedDescriptionKey:@"Report stylesheet is missing from the app bundle. Rebuild the app with report.css included."}];
+        return NO;
     }
-    [html appendString:@"</table></div></section><section><h2>All cases</h2><div class='scroll'><table><tr><th>Case</th><th>Status</th><th>Samples</th><th>HTTP failures</th><th>API p95 µs</th><th>Run ID</th></tr>"];
-    for (NSDictionary *row in rows) [html appendFormat:@"<tr><td>%@</td><td>%@</td><td>%@</td><td>%@</td><td>%@</td><td>%@</td></tr>",Escape(row[@"case_id"]),Escape(row[@"status"]),Number(row[@"samples"],1),Number(row[@"http_failures"],1),Number(row[@"api_p95_ns"],1000),Escape(row[@"run_id"] ?: @"—")];
-    [html appendString:@"</table></div></section><section><details><summary>Method and limitations</summary><p>All SDK-off cases run before SDK initialization. Light and medium each have a baseline at the same workload rate. Warmup is excluded. Repeated runs use medians; incomplete runs are excluded from aggregates.</p><p>Same-process comparison with preserved SDK caches. Results are exploratory and do not satisfy physical-device G1 acceptance. CPU is relative to one core; FPS measures CADisplayLink callbacks, not GPU presentation. Backend ingestion is not verified.</p></details></section><p>Export includes this report, comparison_summary.json, the plan and raw per-case files. Missing metrics are shown as —.</p></html>"];
+    NSString *style = [NSString stringWithContentsOfURL:styleURL encoding:NSUTF8StringEncoding error:error];
+    if (!style) return NO;
+    NSURL *chartsURL = [NSBundle.mainBundle URLForResource:@"ios_report_charts" withExtension:@"json"];
+    NSDictionary *charts = chartsURL ? ReadJSON(chartsURL) : @{};
+    if (!charts.count) {
+        if (error) *error = [NSError errorWithDomain:@"FTPerfComparison" code:3 userInfo:@{NSLocalizedDescriptionKey:@"Report chart definitions are missing. Regenerate and rebuild the app project."}];
+        return NO;
+    }
+    NSString *html = [PerfReport comparison:result run:runInfo directory:directory style:style charts:charts];
     return [html writeToURL:[directory URLByAppendingPathComponent:@"report.html"] atomically:YES encoding:NSUTF8StringEncoding error:error];
 }
 @end

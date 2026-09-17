@@ -1,11 +1,13 @@
 import copy
 import json
+import re
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from generate_matrix_report import render, replay_statistics, summarize
+from generate_matrix_report import ios_scenario_charts, ios_scenario_panels, render, replay_statistics, summarize
+from ios_report_presentation import scenario_rows
 
 
 class MatrixReportTests(unittest.TestCase):
@@ -53,6 +55,53 @@ class MatrixReportTests(unittest.TestCase):
         self.assertEqual(group['metrics']['cpu_process_pct_total'], {'median': 3, 'min': 1, 'max': 9, 'count': 3})
         self.assertEqual(group['status'], 'functional_only')
         self.assertIsNone(result['recommendation'])
+
+    def test_ios_three_scenario_charts_use_measured_peaks_and_light_baseline(self):
+        paths = []
+        for name, scenario, rate, mean, peak in [
+                ('medium', 'sdk_medium', 80, 30, 45), ('base-medium', 'baseline', 80, 800, 900),
+                ('light', 'sdk_light', 20, 20, 35), ('base-light', 'baseline', 20, 10, 15),
+                ('light-repeat', 'sdk_light', 20, 22, 37)]:
+            def edit(run):
+                run.update(platform='ios', scenario=scenario)
+                run['config']['rate_per_second'] = rate
+                run['requested_config']['workload'] = {'light_rate_per_second': 20, 'medium_rate_per_second': 80}
+            path = self.run_fixture(name, changes=edit)
+            rows = [{'run_id': name, 'phase': 'measured', 'sample_interval_ms': 500,
+                     'cpu_process_pct_total': value, 'memory_phys_footprint_bytes': value*1048576}
+                    for value in (2*mean-peak, peak)]
+            rows.append({'run_id': name, 'phase': 'warmup', 'sample_interval_ms': 10000,
+                         'cpu_process_pct_total': 9999, 'memory_phys_footprint_bytes': 9999*1048576})
+            (path / 'resource_samples.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in rows))
+            paths.append(path)
+        summary = summarize(paths)
+        text = ios_scenario_charts(summary['groups'])
+        rows = scenario_rows(ios_scenario_panels(summary['groups'])[0][1])
+        self.assertEqual([row['chart_id'] for row in rows], ['baseline', 'sdk_light', 'sdk_medium'])
+        self.assertEqual([row['cpu_total_pct'] for row in rows], [10, 21, 30])
+        self.assertEqual([row['cpu_total_pct_peak'] for row in rows], [15, 37, 45])
+        self.assertEqual([row['footprint_bytes']/1048576 for row in rows], [10, 21, 30])
+        self.assertEqual([row['footprint_peak_bytes']/1048576 for row in rows], [15, 37, 45])
+        self.assertIn('sdk_light: 37.00%', text)
+        self.assertIn('sdk_light: 37.00 MiB', text)
+        self.assertEqual(text.count('<svg'), 4)
+        self.assertEqual(len(summary['groups']), 4)
+
+    def test_ios_scenario_charts_do_not_pool_devices_or_invent_missing_peaks(self):
+        paths = []
+        for name, device in [('first', 'one'), ('second', 'two')]:
+            def edit(run):
+                run['platform'] = 'ios'; run['device']['model'] = device
+            path = self.run_fixture(name, changes=edit, resource_duration=100)
+            paths.append(path)
+        summary = summarize(paths)
+        panels = ios_scenario_panels(summary['groups'])
+        self.assertEqual(len(panels), 2)
+        text = ios_scenario_charts(summary['groups'])
+        self.assertEqual(text.count('<svg'), 8)
+        self.assertNotIn('<title>', text)  # No unavailable measurement became a bar.
+        for _, selected in panels:
+            self.assertTrue(all(row.get('cpu_total_pct_peak') is None for row in scenario_rows(selected)))
 
     def test_render_quality_capture_fps_and_sampling_interval_split_groups(self):
         def edit_game(run):

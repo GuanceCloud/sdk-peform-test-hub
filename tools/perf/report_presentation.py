@@ -16,22 +16,7 @@ metric_card = _android.metric_card
 
 # Same typography, spacing, colors and cards as the Android report, with narrow
 # screen containment for long native configuration values and run identities.
-STYLE = """
-body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;margin:32px;color:#202124;background:#fbfcfe}
-main{max-width:1280px;margin:0 auto}h1{margin-bottom:4px}h2{margin-top:34px;border-top:1px solid #e5e7eb;padding-top:22px}h3{margin-top:24px}
-table{border-collapse:collapse;width:100%;margin:16px 0 28px}th,td{border:1px solid #dadce0;padding:8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{background:#f7f8fa}
-pre{background:#f7f8fa;padding:12px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
-.data-note,.notice{border-left:5px solid #2563eb;background:#eef5ff;padding:14px 16px;margin:18px 0;line-height:1.6}
-.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:18px 0 28px}
-.metric-card{border:1px solid #dadce0;border-radius:8px;padding:14px;background:#fff;min-height:92px}
-.metric-label{color:#5f6368;font-size:12px;font-weight:700;text-transform:uppercase}.metric-value{font-size:22px;font-weight:750;margin:8px 0 4px;color:#111827}.metric-detail{color:#5f6368;font-size:12px;line-height:1.45}
-.chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(520px,1fr));gap:18px;margin:16px 0 28px}
-.chart-card{border:1px solid #dadce0;border-radius:8px;padding:14px 14px 10px;background:#fff;overflow-x:auto;min-width:0}.chart-card h4{margin:0 0 8px;font-size:15px}.chart-card svg{min-width:640px;width:100%;height:auto;display:block}
-.legend{display:flex;flex-wrap:wrap;gap:10px 16px;color:#3c4043;font-size:12px}.legend span{display:inline-flex;align-items:center;gap:6px}.legend i{display:inline-block;width:10px;height:10px;border-radius:50%}
-.chart-note,.muted{color:#5f6368}.chart-note{font-size:12px;line-height:1.5;margin:10px 0 2px}
-.scroll{overflow-x:auto}details{margin:16px 0}summary{cursor:pointer;font-weight:600}p,summary{overflow-wrap:anywhere}nav{display:flex;flex-wrap:wrap;gap:10px 20px;margin:20px 0}a{color:#2563eb}
-@media(max-width:600px){body{margin:16px;font-size:14px}h1{font-size:26px}.chart-grid,.metric-grid{grid-template-columns:1fr}}
-"""
+STYLE = _android.REPORT_STYLE
 
 
 def finite(value):
@@ -54,7 +39,7 @@ def format_bytes(value):
 
 def byte_field(name):
     """Recognize byte-valued fields, never percentages or sample counts."""
-    return isinstance(name, str) and (name.endswith(('_bytes', '_bytes_delta', 'Bytes', '(bytes)'))
+    return isinstance(name, str) and (name.endswith(('_bytes', '_bytes_delta', '_bytes_peak', 'Bytes', '(bytes)'))
                                       or name == 'frame_byte_limit')
 
 
@@ -91,6 +76,13 @@ RESOURCE_CHARTS = [
     ('memory_resident_bytes', 'Resident memory (RSS)', ' MiB', 1 / 1048576),
     ('memory_pss_kb', 'Android PSS', ' MiB', 1 / 1024),
     ('thread_count', 'Threads', '', 1),
+    ('fd_count', 'File descriptors', '', 1),
+    ('disk_sdk_database_bytes', 'SDK SQLite + sidecars', ' MiB', 1 / 1048576),
+    ('disk_run_dir_bytes', 'Run directory', ' MiB', 1 / 1048576),
+    ('network_workload_rx_bytes_per_sec', 'Workload HTTP RX (excludes SDK)', ' B/s', 1),
+    ('network_workload_tx_bytes_per_sec', 'Workload HTTP TX (excludes SDK)', ' B/s', 1),
+    ('network_total_rx_bytes_per_sec', 'Device physical interfaces RX', ' B/s', 1),
+    ('network_total_tx_bytes_per_sec', 'Device physical interfaces TX', ' B/s', 1),
     ('network_process_rx_bytes', 'Process RX counter', ' MiB', 1 / 1048576),
     ('network_process_tx_bytes', 'Process TX counter', ' MiB', 1 / 1048576),
 ]

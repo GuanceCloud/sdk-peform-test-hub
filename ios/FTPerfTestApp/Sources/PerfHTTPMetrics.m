@@ -1,0 +1,36 @@
+#import "PerfHTTPMetrics.h"
+@interface PerfHTTPMetrics ()
+@property NSMutableDictionary *phases;
+@end
+@implementation PerfHTTPMetrics
+- (instancetype)init { if ((self = [super init])) _phases = [NSMutableDictionary new]; return self; }
+- (NSDictionary *)snapshotForPhase:(NSString *)phase {
+    @synchronized (self) { return [self.phases[phase] copy] ?: @{@"rx":@0, @"tx":@0, @"tasks":@0, @"missing_tasks":@0, @"completed_tasks":@0}; }
+}
+- (void)recordCompletionForPhase:(NSString *)phase {
+    @synchronized (self) {
+        NSMutableDictionary *row = [[self snapshotForPhase:phase] mutableCopy];
+        row[@"completed_tasks"] = @([row[@"completed_tasks"] integerValue]+1);
+        self.phases[phase] = row;
+    }
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didFinishCollectingMetrics:(NSURLSessionTaskMetrics *)metrics {
+    NSString *phase = task.taskDescription;
+    if (![@[@"warmup", @"measured"] containsObject:phase]) return;
+    long long rx = 0, tx = 0; BOOL available = metrics.transactionMetrics.count > 0;
+    for (NSURLSessionTaskTransactionMetrics *item in metrics.transactionMetrics) {
+        if (item.countOfResponseHeaderBytesReceived < 0 || item.countOfResponseBodyBytesReceived < 0 ||
+            item.countOfRequestHeaderBytesSent < 0 || item.countOfRequestBodyBytesSent < 0) { available = NO; break; }
+        rx += item.countOfResponseHeaderBytesReceived + item.countOfResponseBodyBytesReceived;
+        tx += item.countOfRequestHeaderBytesSent + item.countOfRequestBodyBytesSent;
+    }
+    @synchronized (self) {
+        NSDictionary *old = [self snapshotForPhase:phase];
+        self.phases[phase] = @{@"rx":@([old[@"rx"] longLongValue]+(available ? rx : 0)),
+                               @"tx":@([old[@"tx"] longLongValue]+(available ? tx : 0)),
+                               @"tasks":@([old[@"tasks"] integerValue]+1),
+                               @"completed_tasks":old[@"completed_tasks"],
+                               @"missing_tasks":@([old[@"missing_tasks"] integerValue]+(!available))};
+    }
+}
+@end

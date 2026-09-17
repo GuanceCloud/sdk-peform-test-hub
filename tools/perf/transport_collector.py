@@ -165,7 +165,7 @@ def ui_events(data, encoding):
 
 
 class TransportCollector:
-    def __init__(self, output, port=0, allow_rum=False, allow_ui=False, allow_replay=False):
+    def __init__(self, output, port=0, allow_rum=False, allow_ui=False, allow_replay=False, allow_perf=False):
         self.output = output
         self.output.parent.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
@@ -188,7 +188,7 @@ class TransportCollector:
                     mode = owner.mode
                 encoding = self.headers.get('Content-Encoding', 'identity')
                 endpoint = urlsplit(self.path).path
-                is_rum = (allow_rum or allow_ui) and endpoint == '/v1/write/rum'
+                is_rum = (allow_rum or allow_ui or allow_perf) and endpoint == '/v1/write/rum'
                 is_replay = allow_replay and endpoint in ('/v1/write/rum/replay', '/v1/check/rum/replay_assets', '/v1/write/rum/replay_assets')
                 row = {'kind': 'synthetic_rum_receipt' if is_rum else 'synthetic_log_receipt', 'time_ms': received_at, 'mode': mode,
                        'encoding': encoding if encoding in ('identity', 'deflate') else 'unsupported',
@@ -207,6 +207,9 @@ class TransportCollector:
                     if len(body) != length:
                         raise ValueError('Incomplete request')
                     row['request_body_bytes'] = length
+                    if allow_perf and not is_replay:
+                        from ios_perf_transport import performance_events
+                        row['performance_events'] = performance_events(body, encoding)
                     if is_replay:
                         from replay_collector import replay_evidence
                         evidence, response_body = replay_evidence(endpoint, decode_body(body, encoding), self.headers.get('Content-Type', ''))

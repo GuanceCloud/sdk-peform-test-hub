@@ -1,0 +1,211 @@
+#import "PerfReport.h"
+#import <math.h>
+
+static BOOL Numeric(id value) {
+    return [value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID() && isfinite([value doubleValue]);
+}
+static NSString *Escape(id value) {
+    NSString *text = !value || value == NSNull.null ? @"N/A" : [value description];
+    for (NSArray *pair in @[@[@"&",@"&amp;"],@[@"<",@"&lt;"],@[@">",@"&gt;"],@[@"\"",@"&quot;"],@[@"'",@"&#39;"]]) text = [text stringByReplacingOccurrencesOfString:pair[0] withString:pair[1]];
+    return text;
+}
+static id Redact(id value) {
+    if ([value isKindOfClass:NSDictionary.class]) {
+        NSMutableDictionary *result = [NSMutableDictionary new];
+        for (NSString *key in value) {
+            NSString *normalized = [key.lowercaseString stringByReplacingOccurrencesOfString:@"_" withString:@""];
+            BOOL private = NO;
+            for (NSString *word in @[@"token",@"appid",@"requesturl",@"datakiturl",@"datawayurl",@"headers",@"body"]) if ([normalized containsString:word]) private = YES;
+            result[key] = private && ![key hasSuffix:@"_present"] && ![key hasSuffix:@"_bytes"] ? @"[redacted]" : Redact(value[key]);
+        }
+        return result;
+    }
+    if ([value isKindOfClass:NSArray.class]) {
+        NSMutableArray *result = [NSMutableArray new]; for (id item in value) [result addObject:Redact(item)]; return result;
+    }
+    return value ?: NSNull.null;
+}
+static NSString *JSON(id value) {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:Redact(value ?: @{}) options:NSJSONWritingPrettyPrinted|NSJSONWritingSortedKeys error:nil];
+    return Escape(data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil);
+}
+static NSString *Number(id value, double scale) {
+    return Numeric(value) ? [NSString stringWithFormat:@"%.2f", [value doubleValue]/scale] : @"N/A";
+}
+static NSString *Card(NSString *label, id value, NSString *detail) {
+    return [NSString stringWithFormat:@"<div class='metric-card'><div class='metric-label'>%@</div><div class='metric-value'>%@</div><div class='metric-detail'>%@</div></div>",Escape(label),Escape(value),Escape(detail)];
+}
+static NSString *Table(NSArray *rows, NSArray *columns) {
+    if (!rows.count) return @"<p class='muted'>N/A — no evidence recorded.</p>";
+    NSMutableString *html = [NSMutableString stringWithString:@"<div class='scroll'><table><thead><tr>"];
+    for (NSArray *column in columns) [html appendFormat:@"<th>%@</th>",Escape(column[1])];
+    [html appendString:@"</tr></thead><tbody>"];
+    for (NSDictionary *row in rows) {
+        [html appendString:@"<tr>"];
+        for (NSArray *column in columns) {
+            id value = row[column[0]];
+            NSString *text = column.count > 2 ? Number(value,[column[2] doubleValue]) : ([value isKindOfClass:NSDictionary.class] || [value isKindOfClass:NSArray.class] ? JSON(value) : Escape(value));
+            if ([column[0] hasSuffix:@"_bytes"] && Numeric(value)) text = [NSString stringWithFormat:@"%@ bytes (%@ MiB)",Escape(value),Number(value,1048576)];
+            [html appendFormat:@"<td>%@</td>",text];
+        }
+        [html appendString:@"</tr>"];
+    }
+    [html appendString:@"</tbody></table></div>"]; return html;
+}
+// Match Android's SVG geometry, palette, legends and chart notes. Segments use
+// an aligned measured clock; paths always break at native run boundaries.
+static NSString *Axis(double value, NSString *unit) {
+    if ([unit isEqual:@" B/s"]) return fabs(value)>=1024 ? [NSString stringWithFormat:@"%.2f KiB/s",value/1024] : [NSString stringWithFormat:@"%.2f B/s",value];
+    return [NSString stringWithFormat:[unit isEqual:@" MiB"] ? @"%.1f%@" : @"%.0f%@",value,unit];
+}
+static NSString *Chart(NSDictionary *spec, NSArray *rows, BOOL timeline) {
+    NSString *title=spec[@"title"], *unit=spec[@"unit"];
+    NSArray *series=spec[@"series"];
+    double low=0, high=0, maxTime=1;
+    for (NSDictionary *row in rows) {
+        if (timeline && !Numeric(row[@"elapsed_ms"])) continue;
+        if (timeline) maxTime=MAX(maxTime,[row[@"segment_end_ms"] doubleValue]);
+        for (NSDictionary *item in series) if (Numeric(row[item[@"key"]])) {
+            double value=[row[item[@"key"]] doubleValue]*[item[@"scale"] doubleValue]; low=MIN(low,value); high=MAX(high,value);
+        }
+    }
+    if (low==high) high=low+1;
+    double padding=(high-low)*.08; high+=padding; if (low<0) low-=padding;
+    double left=timeline ? 72 : 76, top=timeline ? 34 : 38, width=1040-left-24, height=timeline ? 222 : 214;
+    double (^ypos)(double)=^double(double value){ return top+height-(value-low)/(high-low)*height; };
+    NSMutableString *html=[NSMutableString stringWithFormat:@"<div class='chart-card'><h4>%@</h4><svg viewBox='0 0 1040 %d' role='img' aria-label='%@'>",Escape(title),timeline ? 300 : 330,Escape(title)];
+    if (timeline) {
+        NSMutableSet *seen=[NSMutableSet new];
+        for (NSDictionary *row in rows) {
+            NSString *identifier=row[@"segment_id"]; if (!identifier || [seen containsObject:identifier]) continue; [seen addObject:identifier];
+            double x=left+[row[@"segment_start_ms"] doubleValue]/maxTime*width, band=([row[@"segment_end_ms"] doubleValue]-[row[@"segment_start_ms"] doubleValue])/maxTime*width;
+            NSString *color=@{@"baseline":@"#f4fbf7",@"sdk_light":@"#fff5f7",@"sdk_medium":@"#f8f7ff"}[row[@"scenario"]] ?: @"#f8fbff";
+            [html appendFormat:@"<rect x='%.1f' y='%.1f' width='%.1f' height='%.1f' fill='%@'/><text x='%.1f' y='%.1f' font-size='10' fill='#7a8088' text-anchor='middle'>%@</text>",x,top,MAX(2,band),height,color,x+MIN(band/2,58),top+14,Escape(row[@"scenario"])];
+        }
+    }
+    for (int tick=0;tick<5;tick++) {
+        double value=low+(high-low)*tick/4,y=ypos(value);
+        [html appendFormat:@"<line x1='%.1f' y1='%.1f' x2='1016' y2='%.1f' stroke='#edf0f3'/><text x='%.1f' y='%.1f' text-anchor='end' font-size='11' fill='#5f6368'>%@</text>",left,y,y,left-8,y+4,Escape(Axis(value,unit))];
+    }
+    [html appendFormat:@"<line x1='%.1f' y1='%.1f' x2='1016' y2='%.1f' stroke='#c9ced6'/><line x1='%.1f' y1='%.1f' x2='%.1f' y2='%.1f' stroke='#c9ced6'/>",left,ypos(0),ypos(0),left,top,left,top+height];
+    double slot=width/MAX(1,rows.count), barWidth=MAX(5,MIN(30,(slot-18)/MAX(1,series.count)-6));
+    double totalWidth=series.count*barWidth+(series.count-1)*6;
+    for (NSUInteger s=0;s<series.count;s++) {
+        NSDictionary *item=series[s]; NSMutableString *points=[NSMutableString new]; NSString *previous=nil;
+        for (NSUInteger i=0;i<rows.count;i++) {
+            NSDictionary *row=rows[i];
+            BOOL valid=Numeric(row[item[@"key"]]) && (!timeline || Numeric(row[@"elapsed_ms"]));
+            BOOL boundary=timeline && previous && ![previous isEqual:row[@"segment_id"]];
+            if (timeline && (!valid || boundary) && points.length) { [html appendFormat:@"<polyline points='%@' fill='none' stroke='%@' stroke-width='2.3'/>",points,item[@"color"]]; [points setString:@""]; }
+            previous=row[@"segment_id"];
+            double x=timeline ? left+[row[@"elapsed_ms"] doubleValue]/maxTime*width : left+slot*i+(slot-totalWidth)/2+s*(barWidth+6);
+            if (!valid) { if (!timeline) [html appendFormat:@"<text x='%.1f' y='%.1f' text-anchor='middle' font-size='10' fill='#5f6368'>N/A</text>",x+barWidth/2,ypos(0)-5]; continue; }
+            double value=[row[item[@"key"]] doubleValue]*[item[@"scale"] doubleValue], y=ypos(value);
+            if (timeline) {
+                [points appendFormat:@"%.1f,%.1f ",x,y];
+                [html appendFormat:@"<circle cx='%.1f' cy='%.1f' r='1.5' fill='%@'><title>%.2f%@</title></circle>",x,y,item[@"color"],value,Escape(unit)];
+            } else [html appendFormat:@"<rect x='%.1f' y='%.1f' width='%.1f' height='%.1f' rx='2' fill='%@'><title>%@: %.2f%@</title></rect>",x,MIN(y,ypos(0)),barWidth,MAX(1,fabs(y-ypos(0))),item[@"color"],Escape(row[@"chart_id"]),value,Escape(unit)];
+        }
+        if (timeline && points.length) [html appendFormat:@"<polyline points='%@' fill='none' stroke='%@' stroke-width='2.3'/>",points,item[@"color"]];
+    }
+    if (timeline) {
+        for (int tick=0;tick<5;tick++) [html appendFormat:@"<text x='%.1f' y='%.1f' text-anchor='middle' font-size='11' fill='#5f6368'>%.1fs</text>",left+width*tick/4,top+height+24,maxTime*tick/4000];
+    } else for (NSUInteger i=0;i<rows.count;i++) [html appendFormat:@"<text x='%.1f' y='%.1f' text-anchor='middle' font-size='10' fill='#3c4043'>%@</text>",left+slot*(i+.5),top+height+27,Escape(rows[i][@"chart_id"])];
+    [html appendString:@"</svg><div class='legend'>"];
+    for (NSDictionary *item in series) {
+        id last=nil; for (NSDictionary *row in rows) if (Numeric(row[item[@"key"]])) last=row[item[@"key"]];
+        NSString *value=last ? (timeline ? [@" " stringByAppendingString:Axis([last doubleValue]*[item[@"scale"] doubleValue],unit)] : @"") : @" N/A";
+        [html appendFormat:@"<span><i style='background:%@'></i>%@<strong>%@</strong></span>",item[@"color"],Escape(item[@"label"]),Escape(value)];
+    }
+    [html appendFormat:@"</div><p class='chart-note'>%@</p></div>",Escape(spec[@"note"])]; return html;
+}
+static NSString *ChartGrid(NSArray *specs, NSArray *rows, BOOL timeline) {
+    NSMutableString *html=[NSMutableString stringWithString:@"<div class='chart-grid'>"];
+    for (NSDictionary *spec in specs) [html appendString:Chart(spec,rows,timeline)];
+    [html appendString:@"</div>"]; return html;
+}
+static NSArray *ReadRows(NSURL *directory, NSDictionary *entry, NSString *name) {
+    if (![entry[@"path"] isKindOfClass:NSString.class]) return @[];
+    NSURL *run = [directory URLByAppendingPathComponent:entry[@"path"]];
+    if (![run.URLByResolvingSymlinksInPath.path hasPrefix:[[directory.URLByResolvingSymlinksInPath.path stringByAppendingPathComponent:@"runs"] stringByAppendingString:@"/"]]) return @[];
+    NSString *text=[NSString stringWithContentsOfURL:[run URLByAppendingPathComponent:name] encoding:NSUTF8StringEncoding error:nil];
+    NSMutableArray *rows=[NSMutableArray new];
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        id row=[NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+        if ([row isKindOfClass:NSDictionary.class]) [rows addObject:row];
+    }
+    return rows;
+}
+
+@implementation PerfReport
++ (NSString *)comparison:(NSDictionary *)result run:(NSDictionary *)run directory:(NSURL *)directory style:(NSString *)style charts:(NSDictionary *)charts {
+    NSMutableArray *groups=[NSMutableArray new]; NSUInteger completed=0, pairs=0;
+    for (NSDictionary *group in result[@"groups"]) {
+        NSMutableDictionary *row=group.mutableCopy; row[@"chart_id"]=[NSString stringWithFormat:@"C%lu",(unsigned long)groups.count+1]; [groups addObject:row];
+    }
+    NSMutableArray *scenarios=[NSMutableArray new];
+    for (NSString *name in @[@"baseline",@"sdk_light",@"sdk_medium"]) {
+        NSMutableDictionary *selected=[NSMutableDictionary new];
+        for (NSDictionary *group in groups) if ([group[@"scenario"] isEqual:name] && (![name isEqual:@"baseline"] || [group[@"tier"] isEqual:@"light"])) {
+            [selected addEntriesFromDictionary:group]; selected[@"source_chart_id"]=group[@"chart_id"]; break;
+        }
+        selected[@"chart_id"]=name; [scenarios addObject:selected];
+    }
+    for (NSDictionary *row in result[@"cases"]) { if ([row[@"status"] isEqual:@"completed"]) completed++; if (Numeric(row[@"delta_cpu_pct"]) || Numeric(row[@"delta_footprint_bytes"]) || Numeric(row[@"delta_fps"])) pairs++; }
+    NSMutableString *html=[NSMutableString stringWithFormat:@"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>FT Perf Data Report</title><style>%@</style></head><body><main><h1>FT Perf Data Report</h1><p class='muted'>iOS · Full comparison · %@ · Status: %@</p>",style,Escape(result[@"run_id"]),Escape(result[@"status"])];
+    [html appendString:@"<div class='data-note'>Same-process comparison with preserved SDK caches. Results are exploratory, not G1 acceptance. Warmup and incomplete runs are excluded from aggregates. Missing measurements are N/A. API returns and workload HTTP success do not prove SDK ingestion.</div><div class='metric-grid'>"];
+    [html appendString:Card(@"Completed runs",@(completed),[NSString stringWithFormat:@"%@ planned cases",@([result[@"cases"] count])])];
+    [html appendString:Card(@"Configurations",@(groups.count),@"Chart IDs map to the configurations below")];
+    [html appendString:Card(@"Exploratory baseline pairs",@(pairs),@"Same-process deltas; not accepted overhead")];
+    [html appendString:Card(@"Run status",result[@"status"],@"Completion does not establish performance acceptance")];
+    [html appendString:@"</div><nav><a href='#stress'>Stress Evidence</a><a href='#resources'>Resource Evidence</a><a href='#compatibility'>Compatibility</a><a href='#raw'>Raw Tables</a><a href='#json'>Raw JSON</a></nav><h2>Configuration Overview</h2>"];
+    [html appendString:Table(groups,@[@[@"chart_id",@"Chart ID"],@[@"scenario",@"Mode"],@[@"tier",@"Load tier"],@[@"rate",@"Target sample/s"],@[@"completed_runs",@"Completed runs"]])];
+    [html appendFormat:@"<details><summary>Requested configuration</summary><pre>%@</pre></details>",JSON(result[@"configuration"])];
+    [html appendString:@"<p class='muted'>All main charts compare baseline → sdk_light → sdk_medium. Baseline uses the light-load SDK-off runs; the medium-load SDK-off control remains in the detail tables and matched-pair deltas.</p>"];
+    [html appendString:@"<h2 id='stress'>Stress Evidence</h2>"];
+    [html appendString:ChartGrid(charts[@"stress"],scenarios,NO)];
+    [html appendString:@"<h2 id='resources'>Resource Evidence</h2><h3>Scenario Comparison</h3>"];
+    [html appendString:ChartGrid(charts[@"resources"],scenarios,NO)];
+    [html appendString:@"<h3>Estimated Overhead vs Baseline</h3><p class='muted'>Exploratory same-process deltas only. Each SDK run is matched to its recorded SDK-off case at the same load. CPU uses all active cores. Fresh-install performance eligibility is not established.</p>"];
+    [html appendString:ChartGrid(charts[@"overhead"],[scenarios subarrayWithRange:NSMakeRange(1,2)],NO)];
+    [html appendString:@"<h3>Comparison summary</h3>"];
+    [html appendString:Table(groups,@[@[@"chart_id",@"Chart ID"],@[@"cpu_total_pct",@"CPU mean % / all cores",@1],@[@"cpu_total_pct_peak",@"CPU peak % / all cores",@1],@[@"cpu_pct",@"CPU mean % / one core",@1],@[@"delta_cpu_pct",@"CPU delta pp",@1],@[@"footprint_bytes",@"Footprint mean"],@[@"footprint_peak_bytes",@"Footprint peak"],@[@"delta_footprint_bytes",@"Footprint delta"],@[@"fps",@"Callback FPS",@1],@[@"delta_fps",@"FPS delta",@1],@[@"actual_rate",@"Actual sample/s",@1]])];
+    [html appendString:@"<h3>Time Series</h3><p class='muted'>Aligned measured phases, one panel per repetition: baseline → sdk_light → sdk_medium. Warmup, cooldown and gaps are omitted; the x-axis is not wall-clock time. Each segment preserves a run's samples and no line connects separate runs. Missing counters stay N/A.</p>"];
+    NSMutableArray *compatibility=[NSMutableArray new]; NSMutableSet *repeats=[NSMutableSet new];
+    for (NSDictionary *entry in result[@"cases"]) {
+        [repeats addObject:Numeric(entry[@"repetition"]) ? entry[@"repetition"] : @1];
+        for (NSDictionary *row in ReadRows(directory,entry,@"compatibility.jsonl")) { NSMutableDictionary *copy=[Redact(row) mutableCopy]; copy[@"source_case"]=entry[@"case_id"]; [compatibility addObject:copy]; }
+    }
+    if (!repeats.count) [repeats addObject:@1];
+    NSUInteger index=0;
+    for (NSNumber *repeat in [repeats.allObjects sortedArrayUsingSelector:@selector(compare:)]) {
+        NSMutableArray *aligned=[NSMutableArray new], *sources=[NSMutableArray new]; double cursor=0;
+        for (NSString *scenario in @[@"baseline",@"sdk_light",@"sdk_medium"]) {
+            for (NSDictionary *entry in result[@"cases"]) {
+                NSNumber *rep=Numeric(entry[@"repetition"]) ? entry[@"repetition"] : @1;
+                if (![rep isEqual:repeat] || ![entry[@"scenario"] isEqual:scenario] || ![entry[@"status"] isEqual:@"completed"] || ([scenario isEqual:@"baseline"] && ![entry[@"tier"] isEqual:@"light"])) continue;
+                NSMutableArray *samples=[NSMutableArray new];
+                for (NSDictionary *row in ReadRows(directory,entry,@"resource_samples.jsonl")) if ([row[@"phase"] isEqual:@"measured"] && Numeric(row[@"elapsed_ms"]) && (!row[@"run_id"] || [row[@"run_id"] isEqual:entry[@"run_id"]])) [samples addObject:row];
+                [samples sortUsingComparator:^NSComparisonResult(NSDictionary *a,NSDictionary *b){ return [a[@"elapsed_ms"] compare:b[@"elapsed_ms"]]; }];
+                if (!samples.count) continue;
+                double first=[samples[0][@"elapsed_ms"] doubleValue], interval=Numeric(samples[0][@"sample_interval_ms"]) ? [samples[0][@"sample_interval_ms"] doubleValue] : 0;
+                double start=MAX(0,first-MAX(0,interval)), duration=MAX(1,[samples.lastObject[@"elapsed_ms"] doubleValue]-start);
+                for (NSDictionary *row in samples) {
+                    NSMutableDictionary *copy=row.mutableCopy; copy[@"elapsed_ms"]=@(cursor+[row[@"elapsed_ms"] doubleValue]-start);
+                    copy[@"segment_id"]=entry[@"run_id"] ?: entry[@"case_id"]; copy[@"scenario"]=scenario; copy[@"segment_start_ms"]=@(cursor); copy[@"segment_end_ms"]=@(cursor+duration); [aligned addObject:copy];
+                }
+                [sources addObject:@{@"scenario":scenario,@"run_id":entry[@"run_id"] ?: @"N/A"}]; cursor+=duration; break;
+            }
+        }
+        [html appendFormat:@"<details %@><summary>Repetition %@ · aligned measured phases</summary>",index++==0 ? @"open" : @"",Escape(repeat)];
+        [html appendString:Table(sources,@[@[@"scenario",@"Scenario"],@[@"run_id",@"Source run"]])];
+        [html appendString:ChartGrid(charts[@"timelines"],aligned,YES)]; [html appendString:@"</details>"];
+    }
+    [html appendString:@"<h3>SDK Inner Log Signals</h3><p class='muted'>N/A — no structured SDK log signal summary is recorded by this native adapter.</p><h2 id='compatibility'>Compatibility</h2>"];
+    [html appendString:Table(compatibility,@[@[@"source_case",@"Source case"],@[@"case_id",@"Case"],@[@"status",@"Status"],@[@"reason",@"Evidence / limitation"],@[@"details",@"Observed values"]])];
+    [html appendString:@"<h2 id='raw'>Raw Tables</h2><h3>All cases</h3>"];
+    [html appendString:Table(result[@"cases"],@[@[@"case_id",@"Case"],@[@"status",@"Status"],@[@"samples",@"Samples"],@[@"http_failures",@"HTTP failures"],@[@"api_p95_ns",@"API P95 ns"],@[@"api_p99_ns",@"API P99 ns"],@[@"run_id",@"Run ID"]])];
+    [html appendFormat:@"<h2 id='json'>Raw JSON</h2><details><summary>Comparison summary</summary><pre>%@</pre></details><details><summary>Run</summary><pre>%@</pre></details><p class='muted'>Export includes this report, comparison_summary.json, the plan and raw per-case files. All charts work offline.</p></main></body></html>",JSON(result),JSON(run)];
+    return html;
+}
+@end

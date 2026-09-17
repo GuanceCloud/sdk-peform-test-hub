@@ -285,7 +285,12 @@
 - (NSString *)phase { return @"completed"; }
 - (void)start:(PerfConfig *)config scenario:(NSString *)scenario baselineRate:(NSInteger)rate {
     self.fixtureStore = [[RunStore alloc] initWithRunID:NSUUID.UUID.UUIDString parentDirectory:self.runParentDirectory];
-    [self.fixtureStore write:@"summary.json" object:@{@"status":self.fail ? @"failed" : @"completed",@"stress_generated_count":@3,@"resource_summary":@{@"summary":@{@"cpu_process_pct_single_core_avg": [scenario isEqual:@"baseline"] ? @10 : @15,@"memory_phys_footprint_bytes_avg":@1048576}}}];
+    double duration = [config.workload[@"duration_seconds"] doubleValue]*1000;
+    [self.fixtureStore write:@"run.json" object:@{@"config":@{@"duration_seconds":config.workload[@"duration_seconds"]}}];
+    [self.fixtureStore append:@"stress.jsonl" object:@{@"phase":@"complete",@"scenario":scenario,@"duration_ms":@(duration),@"value":@3,@"error_count":@0,@"http_failure_count":@0}];
+    NSMutableDictionary *metrics = [@{@"cpu_process_pct_single_core_avg": [scenario isEqual:@"baseline"] ? @10 : @15,@"cpu_process_pct_total_avg": [scenario isEqual:@"baseline"] ? @2 : @3,@"cpu_process_pct_total_max": [scenario isEqual:@"baseline"] ? @4 : @6,@"memory_phys_footprint_bytes_avg":@1048576,@"memory_phys_footprint_bytes_max":@2097152,@"fd_count_max":@20,@"network_workload_bytes_per_sec_avg":@100,@"network_workload_bytes_per_sec_max":@200} mutableCopy];
+    for (NSString *key in @[@"cpu_process_pct_single_core",@"cpu_process_pct_total",@"memory_phys_footprint_bytes",@"fd_count",@"network_workload_bytes_per_sec"]) metrics[[key stringByAppendingString:@"_coverage_ms"]] = @(duration);
+    [self.fixtureStore write:@"summary.json" object:@{@"status":self.fail ? @"failed" : @"completed",@"stress_generated_count":@3,@"resource_summary":@{@"summary":metrics}}];
 }
 @end
 @interface PerfComparisonFixture : PerfComparison
@@ -323,15 +328,41 @@
     NSDictionary *report = [self json:[comparison.store.directory URLByAppendingPathComponent:@"comparison_summary.json"]];
     XCTAssertEqualObjects(report[@"status"],@"completed"); XCTAssertEqual([report[@"groups"] count],4); XCTAssertEqualObjects(report[@"performance_eligible"],@NO);
     XCTAssertEqualObjects(report[@"cases"][2][@"delta_cpu_pct"],@5); XCTAssertEqualObjects(report[@"cases"][3][@"delta_cpu_pct"],@5);
+    XCTAssertEqualObjects(report[@"groups"][2][@"cpu_total_pct"],@3);
+    XCTAssertEqualObjects(report[@"groups"][2][@"cpu_total_pct_peak"],@6);
+    XCTAssertEqualObjects(report[@"groups"][2][@"footprint_peak_bytes"],@2097152);
+    XCTAssertEqualObjects(report[@"groups"][2][@"fd_peak"],@20);
+    XCTAssertEqualObjects(report[@"groups"][2][@"network_rate_avg"],@100);
     XCTAssertFalse([[report description] containsString:@"private-fixture-value"]);
     NSString *html = [NSString stringWithContentsOfURL:[comparison.store.directory URLByAppendingPathComponent:@"report.html"] encoding:NSUTF8StringEncoding error:nil];
     XCTAssertTrue([html containsString:@"Comparison summary"]); XCTAssertTrue([html containsString:@"Same-process"]);
+    XCTAssertTrue([html containsString:@"FT Perf Data Report"]);
+    for (NSString *section in @[@"Stress Evidence",@"Resource Evidence",@"Compatibility",@"Raw Tables",@"Raw JSON"])
+        XCTAssertTrue([html containsString:section]);
+    XCTAssertTrue([html containsString:@"<svg"]); XCTAssertTrue([html containsString:@"N/A"]);
+    XCTAssertFalse([html containsString:@"private-fixture-value"]);
 }
 - (void)testStopDuringCooldownKeepsPartialReportAndDoesNotLaunchNextCase {
     PerfComparisonFixture *comparison = [self startFixture]; [comparison stop]; [comparison tick];
     NSDictionary *report = [self json:[comparison.store.directory URLByAppendingPathComponent:@"comparison_summary.json"]];
     XCTAssertFalse(comparison.running); XCTAssertEqualObjects(report[@"status"],@"stopped"); XCTAssertEqualObjects(report[@"cases"][1][@"status"],@"not_run");
     XCTAssertEqualWithAccuracy(comparison.fraction,.25,.001);
+}
+- (void)testInsufficientCoverageSuppressesMetricAndPairedDelta {
+    PerfComparisonFixture *comparison = [self startFixture];
+    for (int i=0;i<5 && comparison.running;i++) [comparison tick];
+    NSURL *root = comparison.store.directory;
+    NSDictionary *plan = [self json:[root URLByAppendingPathComponent:@"comparison.json"]];
+    NSURL *run = [root URLByAppendingPathComponent:plan[@"cases"][2][@"path"]];
+    NSURL *summaryURL = [run URLByAppendingPathComponent:@"summary.json"];
+    NSMutableDictionary *summary = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:summaryURL] options:NSJSONReadingMutableContainers error:nil];
+    summary[@"resource_summary"][@"summary"][@"fd_count_coverage_ms"] = @0;
+    [[NSJSONSerialization dataWithJSONObject:summary options:0 error:nil] writeToURL:summaryURL atomically:YES];
+    XCTAssertTrue([PerfComparison writeReportAtURL:root error:nil]);
+    NSDictionary *report = [self json:[root URLByAppendingPathComponent:@"comparison_summary.json"]];
+    XCTAssertEqualObjects(report[@"cases"][2][@"fd_peak"],NSNull.null);
+    XCTAssertEqualObjects(report[@"cases"][2][@"delta_fd_peak"],NSNull.null);
+    XCTAssertEqualObjects(report[@"cases"][2][@"cpu_total_pct"],@3);
 }
 - (void)testFailedCaseStopsComparisonAndDoesNotProduceSDKDelta {
     PerfComparisonFixture *comparison = [self startFixture]; comparison.failNext = YES; [comparison tick];

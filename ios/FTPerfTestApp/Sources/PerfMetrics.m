@@ -1,4 +1,5 @@
 #import "PerfMetrics.h"
+#import "PerfSystemMetrics.h"
 #import <mach/mach.h>
 #import <sys/resource.h>
 
@@ -11,6 +12,7 @@
 @property NSMutableArray<NSNumber *> *frameTimes;
 @property NSMutableArray<NSDictionary *> *measuredSamples;
 @property NSUInteger frameCount;
+@property NSDictionary *previousInterfaces, *previousHTTP;
 @end
 @implementation PerfMetrics
 - (instancetype)initWithStore:(RunStore *)store scenario:(NSString *)scenario interval:(double)interval {
@@ -24,6 +26,8 @@
 }
 - (void)start {
     self.started = self.previous = PerfNow(); self.previousCPU = self.cpuSeconds;
+    self.previousInterfaces = [PerfSystemMetrics networkInterfaces];
+    self.previousHTTP = [self.httpMetrics snapshotForPhase:self.phase];
     self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(frame:)];
     self.displayLink.preferredFramesPerSecond = 60;
     [self.displayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
@@ -33,6 +37,7 @@
 - (void)setPhase:(NSString *)phase {
     if (_timer) [self sample];
     _phase = [phase copy]; self.previousFrame = 0;
+    self.previousHTTP = [self.httpMetrics snapshotForPhase:phase];
 }
 - (void)frame:(CADisplayLink *)link {
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) { self.previousFrame = 0; return; }
@@ -53,6 +58,11 @@
         vm_deallocate(mach_task_self(), (vm_address_t)threads, threadCount * sizeof(thread_t));
     }
     NSDictionary *disk = [NSFileManager.defaultManager attributesOfFileSystemForPath:self.store.directory.path error:nil];
+    id fdCount = [PerfSystemMetrics fileDescriptorCount];
+    NSDictionary *interfaces = [PerfSystemMetrics networkInterfaces];
+    NSDictionary *http = [self.httpMetrics snapshotForPhase:self.phase];
+    NSURL *db = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"ZYFMDB.sqlite"];
+    id dbBytes = db ? [PerfSystemMetrics databaseBytesAtURL:db] : NSNull.null;
     NSDictionary *unavailable = @{@"status":@"unavailable", @"source":@"ios_public_api", @"reason":@"No per-process byte counter collected; HTTP workload bytes are separate"};
     NSMutableDictionary *row = [@{@"run_id":self.store.runID, @"scenario":self.scenario, @"phase":self.phase,
         @"time_ms":PerfWallTime(), @"elapsed_ms":@((now-self.started)*1000), @"sample_interval_ms":@(seconds*1000),
@@ -61,11 +71,33 @@
         @"memory_phys_footprint_bytes":memoryAvailable ? @(vm.phys_footprint) : NSNull.null,
         @"memory_resident_bytes":memoryAvailable ? @(vm.resident_size) : NSNull.null,
         @"thread_count":threadsAvailable ? @(threadCount) : NSNull.null,
+        @"fd_count":fdCount, @"disk_sdk_database_bytes":dbBytes,
         @"disk_run_dir_bytes":@(self.store.sizeBytes), @"disk_usable_bytes":disk[NSFileSystemFreeSize] ?: NSNull.null,
         @"network_process_rx_bytes":NSNull.null, @"network_process_tx_bytes":NSNull.null,
         @"thermal_state":@(NSProcessInfo.processInfo.thermalState), @"low_power_mode":@(NSProcessInfo.processInfo.lowPowerModeEnabled),
         @"metric_availability":@{@"network_process_rx_bytes":unavailable, @"network_process_tx_bytes":unavailable}
     } mutableCopy];
+    [row addEntriesFromDictionary:[PerfSystemMetrics networkRates:interfaces previous:self.previousInterfaces seconds:seconds]];
+    row[@"network_device_interfaces"] = interfaces ?: @{};
+    BOOL httpValid = http && self.previousHTTP && [http[@"tasks"] integerValue] == [http[@"completed_tasks"] integerValue] &&
+        [self.previousHTTP[@"tasks"] integerValue] == [self.previousHTTP[@"completed_tasks"] integerValue] &&
+        [http[@"missing_tasks"] integerValue] == [self.previousHTTP[@"missing_tasks"] integerValue];
+    for (NSString *direction in @[@"rx", @"tx"]) {
+        row[[NSString stringWithFormat:@"network_workload_%@_bytes", direction]] = http ? http[direction] : NSNull.null;
+        row[[NSString stringWithFormat:@"network_workload_%@_bytes_per_sec", direction]] = httpValid ? @(([http[direction] doubleValue]-[self.previousHTTP[direction] doubleValue])/seconds) : NSNull.null;
+    }
+    row[@"network_workload_bytes_per_sec"] = httpValid ? @([row[@"network_workload_rx_bytes_per_sec"] doubleValue]+[row[@"network_workload_tx_bytes_per_sec"] doubleValue]) : NSNull.null;
+    row[@"network_workload_metrics_task_count"] = http ? http[@"tasks"] : NSNull.null;
+    row[@"network_workload_completed_task_count"] = http ? http[@"completed_tasks"] : NSNull.null;
+    row[@"network_workload_missing_task_count"] = http ? http[@"missing_tasks"] : NSNull.null;
+    NSMutableDictionary *availability = [row[@"metric_availability"] mutableCopy];
+    availability[@"fd_count"] = @{@"status":fdCount == NSNull.null ? @"unavailable" : @"measured", @"source":@"dev_fd_or_fcntl", @"scope":@"process; non-atomic snapshot; observer directory FD excluded"};
+    availability[@"disk_sdk_database_bytes"] = @{@"status":dbBytes == NSNull.null ? @"unavailable" : @"measured", @"source":@"stat_pinned_sdk_database", @"scope":@"GuanceSDK 1.6.8-alpha.5 SQLite + WAL + SHM + journal; excludes Replay and in-memory queues"};
+    availability[@"network_device"] = @{@"status":[row[@"network_total_rx_bytes_per_sec"] isKindOfClass:NSNumber.class] && [row[@"network_total_tx_bytes_per_sec"] isKindOfClass:NSNumber.class] ? @"measured" : @"unavailable", @"source":@"getifaddrs_AF_LINK", @"scope":@"device en*/pdp_ip* interfaces, all apps; interface changes and counter resets invalidate interval"};
+    availability[@"network_workload"] = @{@"status":httpValid ? @"measured" : @"unavailable", @"source":@"NSURLSessionTaskMetrics", @"scope":@"completed workload transactions including redirects; headers + encoded body; excludes SDK uploads, socket/TLS overhead and in-flight bytes"};
+    row[@"metric_availability"] = availability;
+    row[@"collector_duration_ms"] = @((PerfNow()-now)*1000);
+    self.previousInterfaces = interfaces; self.previousHTTP = http;
     [self.store append:@"resource_samples.jsonl" object:row];
     if ([self.phase isEqual:@"measured"]) [self.measuredSamples addObject:row];
     double foregroundMs = 0; NSInteger slow = 0;
@@ -82,7 +114,7 @@
 - (NSDictionary *)stop {
     [self sample]; [self.timer invalidate]; [self.displayLink invalidate]; self.timer = nil; self.displayLink = nil;
     NSMutableDictionary *summary = [@{@"sample_count":@(self.measuredSamples.count)} mutableCopy];
-    for (NSString *key in @[@"cpu_process_pct_single_core", @"cpu_process_pct_total", @"memory_phys_footprint_bytes", @"memory_resident_bytes", @"thread_count"]) {
+    for (NSString *key in @[@"cpu_process_pct_single_core", @"cpu_process_pct_total", @"memory_phys_footprint_bytes", @"memory_resident_bytes", @"thread_count", @"fd_count", @"disk_sdk_database_bytes", @"network_workload_bytes_per_sec", @"network_workload_rx_bytes_per_sec", @"network_workload_tx_bytes_per_sec", @"network_total_rx_bytes_per_sec", @"network_total_tx_bytes_per_sec", @"collector_duration_ms"]) {
         double weighted = 0, coverage = 0, peak = 0;
         for (NSDictionary *row in self.measuredSamples) {
             if (![row[key] isKindOfClass:NSNumber.class]) continue;

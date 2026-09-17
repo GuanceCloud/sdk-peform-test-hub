@@ -63,6 +63,7 @@ class ReportTests(unittest.TestCase):
             self.assertNotIn('<script>alert(1)</script>', text)
             self.assertIn('&lt;script&gt;', text)
             self.assertIn('N/A', text)
+            self.assertIn('<h1>FT Perf Data Report</h1>', text)
             (root / 'stress.jsonl').write_text('{"run_id":"another-run"}\n')
             with self.assertRaises(ValueError):
                 load_run(root)

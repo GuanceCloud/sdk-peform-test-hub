@@ -1,0 +1,320 @@
+{
+  "stress": [
+    {
+      "title": "Stress Throughput: Target vs Actual",
+      "unit": "/s",
+      "series": [
+        {
+          "key": "rate",
+          "label": "Target sample/s",
+          "color": "#64748b",
+          "scale": 1
+        },
+        {
+          "key": "actual_rate",
+          "label": "Actual sample/s",
+          "color": "#2563eb",
+          "scale": 1
+        }
+      ],
+      "note": "Actual uses completed samples when recorded; historical runs fall back to generated attempts. Lower throughput alone does not identify SDK overhead."
+    },
+    {
+      "title": "Stress Completion Ratio",
+      "unit": "%",
+      "series": [
+        {
+          "key": "throughput_ratio",
+          "label": "Actual / target",
+          "color": "#0f766e",
+          "scale": 100
+        }
+      ],
+      "note": "Actual throughput divided by target. Inspect resource trends and SDK evidence to explain deviations."
+    },
+    {
+      "title": "API Tail Latency",
+      "unit": " ms",
+      "series": [
+        {
+          "key": "api_p95_ns",
+          "label": "P95",
+          "color": "#d97706",
+          "scale": 1e-06
+        },
+        {
+          "key": "api_p99_ns",
+          "label": "P99",
+          "color": "#dc2626",
+          "scale": 1e-06
+        }
+      ],
+      "note": "Medians of per-run API percentiles, not pooled percentiles. Recorded API duration excludes HTTP wait."
+    },
+    {
+      "title": "SDK Event Volume",
+      "unit": "",
+      "series": [
+        {
+          "key": "log_count",
+          "label": "Log",
+          "color": "#2563eb",
+          "scale": 1
+        },
+        {
+          "key": "rum_action_count",
+          "label": "RUM action",
+          "color": "#059669",
+          "scale": 1
+        },
+        {
+          "key": "rum_resource_count",
+          "label": "RUM resource",
+          "color": "#7c3aed",
+          "scale": 1
+        },
+        {
+          "key": "rum_error_count",
+          "label": "RUM error",
+          "color": "#be123c",
+          "scale": 1
+        }
+      ],
+      "note": "Median per-run generated counts. These are API/workload events, not server ingestion counts."
+    }
+  ],
+  "resources": [
+    {
+      "title": "Scenario CPU",
+      "unit": "%",
+      "series": [
+        {
+          "key": "cpu_total_pct",
+          "label": "CPU mean / all cores",
+          "color": "#2563eb",
+          "scale": 1
+        },
+        {
+          "key": "cpu_total_pct_peak",
+          "label": "CPU peak / all cores",
+          "color": "#dc2626",
+          "scale": 1
+        }
+      ],
+      "note": "Mean: median of per-run duration-weighted means. Peak: highest measured sample across completed runs. CPU is relative to all active cores."
+    },
+    {
+      "title": "Scenario Memory",
+      "unit": " MiB",
+      "series": [
+        {
+          "key": "footprint_bytes",
+          "label": "Footprint mean",
+          "color": "#059669",
+          "scale": 9.5367431640625e-07
+        },
+        {
+          "key": "footprint_peak_bytes",
+          "label": "Footprint peak",
+          "color": "#7c3aed",
+          "scale": 9.5367431640625e-07
+        }
+      ],
+      "note": "Mean: median of per-run duration-weighted means. Peak: highest measured sample across completed runs. iOS physical footprint is distinct from Android PSS."
+    },
+    {
+      "title": "Scenario Workload HTTP Network",
+      "unit": " B/s",
+      "series": [
+        {
+          "key": "network_rate_avg",
+          "label": "Workload HTTP mean",
+          "color": "#0891b2",
+          "scale": 1
+        },
+        {
+          "key": "network_rate_peak",
+          "label": "Workload HTTP peak",
+          "color": "#be123c",
+          "scale": 1
+        }
+      ],
+      "note": "Workload NSURLSession transaction headers + encoded body, counted on completion. Excludes SDK uploads, in-flight bytes and socket/TLS overhead; not process or Android UID traffic."
+    },
+    {
+      "title": "Threads and File Descriptors",
+      "unit": "",
+      "series": [
+        {
+          "key": "thread_peak",
+          "label": "Threads peak",
+          "color": "#1d4ed8",
+          "scale": 1
+        },
+        {
+          "key": "fd_peak",
+          "label": "FD peak",
+          "color": "#9333ea",
+          "scale": 1
+        }
+      ],
+      "note": "Thread counts are measured. File descriptor counts are N/A when not collected; missing values are never zero."
+    }
+  ],
+  "overhead": [
+    {
+      "title": "Estimated Overhead vs Baseline",
+      "unit": "",
+      "series": [
+        {
+          "key": "delta_cpu_total_pct",
+          "label": "CPU mean delta pp",
+          "color": "#dc2626",
+          "scale": 1
+        },
+        {
+          "key": "delta_footprint_bytes",
+          "label": "Footprint mean delta MiB",
+          "color": "#7c3aed",
+          "scale": 9.5367431640625e-07
+        }
+      ],
+      "note": "Each SDK run uses its linked baseline at the same load. CPU uses all active cores; CPU pp and memory MiB are separate units."
+    },
+    {
+      "title": "Runtime Handle Delta vs Baseline",
+      "unit": "",
+      "series": [
+        {
+          "key": "delta_thread_peak",
+          "label": "Threads peak delta",
+          "color": "#1d4ed8",
+          "scale": 1
+        },
+        {
+          "key": "delta_fd_peak",
+          "label": "FD peak delta",
+          "color": "#9333ea",
+          "scale": 1
+        }
+      ],
+      "note": "Medians of matched per-run peak differences. Missing FD measurements remain N/A."
+    }
+  ],
+  "timelines": [
+    {
+      "title": "CPU Usage",
+      "unit": "%",
+      "series": [
+        {
+          "key": "cpu_process_pct_total",
+          "label": "CPU / all cores",
+          "color": "#2563eb",
+          "scale": 1
+        },
+        {
+          "key": "cpu_process_pct_single_core",
+          "label": "CPU / one core",
+          "color": "#dc2626",
+          "scale": 1
+        }
+      ],
+      "note": "Two CPU denominators are shown separately; legend values are the last measured sample."
+    },
+    {
+      "title": "Memory",
+      "unit": " MiB",
+      "series": [
+        {
+          "key": "memory_phys_footprint_bytes",
+          "label": "Physical footprint",
+          "color": "#059669",
+          "scale": 9.5367431640625e-07
+        },
+        {
+          "key": "memory_resident_bytes",
+          "label": "Resident memory (RSS)",
+          "color": "#7c3aed",
+          "scale": 9.5367431640625e-07
+        }
+      ],
+      "note": "iOS footprint and RSS; Android PSS, Java heap and native heap are not substituted."
+    },
+    {
+      "title": "Workload HTTP Network",
+      "unit": " B/s",
+      "series": [
+        {
+          "key": "network_workload_rx_bytes_per_sec",
+          "label": "Workload HTTP RX/s",
+          "color": "#0891b2",
+          "scale": 1
+        },
+        {
+          "key": "network_workload_tx_bytes_per_sec",
+          "label": "Workload HTTP TX/s",
+          "color": "#be123c",
+          "scale": 1
+        }
+      ],
+      "note": "Completed workload transactions only, including redirects. SDK uploads and other process traffic are not observed. Missing transaction metrics invalidate the interval."
+    },
+    {
+      "title": "Device Network",
+      "unit": " B/s",
+      "series": [
+        {
+          "key": "network_total_rx_bytes_per_sec",
+          "label": "Device RX/s",
+          "color": "#0f766e",
+          "scale": 1
+        },
+        {
+          "key": "network_total_tx_bytes_per_sec",
+          "label": "Device TX/s",
+          "color": "#b45309",
+          "scale": 1
+        }
+      ],
+      "note": "Device-wide en*/pdp_ip* interface counters, including other apps. VPN/loopback/peer-to-peer interfaces are excluded to avoid double counting. Interface changes and counter resets create gaps."
+    },
+    {
+      "title": "Run Output Size",
+      "unit": " MiB",
+      "series": [
+        {
+          "key": "disk_run_dir_bytes",
+          "label": "Run directory",
+          "color": "#475569",
+          "scale": 9.5367431640625e-07
+        },
+        {
+          "key": "disk_sdk_database_bytes",
+          "label": "SDK SQLite + sidecars",
+          "color": "#d97706",
+          "scale": 9.5367431640625e-07
+        }
+      ],
+      "note": "Run directory and pinned SDK SQLite/WAL/SHM/journal logical sizes. SDK files persist between same-process runs; excludes Replay files and in-memory queues."
+    },
+    {
+      "title": "Threads and File Descriptors",
+      "unit": "",
+      "series": [
+        {
+          "key": "thread_count",
+          "label": "Threads",
+          "color": "#1d4ed8",
+          "scale": 1
+        },
+        {
+          "key": "fd_count",
+          "label": "FD",
+          "color": "#9333ea",
+          "scale": 1
+        }
+      ],
+      "note": "Thread counts are measured. File descriptor counts are N/A when not collected; missing values are never zero."
+    }
+  ]
+}

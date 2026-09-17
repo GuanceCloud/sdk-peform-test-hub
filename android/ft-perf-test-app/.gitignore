@@ -13,3 +13,4 @@ tools/perf/perf-metrics/
 *.ap_
 *.aab
 *.hprof
+/docs/

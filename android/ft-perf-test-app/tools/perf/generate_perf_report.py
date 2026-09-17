@@ -8,6 +8,10 @@ import sys
 from datetime import datetime
 
 
+# Shared with the host-side adapters and bundled into the iOS app.
+REPORT_STYLE = pathlib.Path(__file__).with_name("report.css").read_text(encoding="utf-8")
+
+
 RUN_MARKER_FILES = (
     "run.json",
     "summary.json",
@@ -1544,32 +1548,8 @@ def main(argv=None):
 <head>
   <meta charset="utf-8">
   <title>{html.escape(tr(lang, "report_title"))} {html.escape(run.get('run_id', ''))}</title>
-  <style>
-    body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; margin: 32px; color: #202124; background: #fbfcfe; }}
-    main {{ max-width: 1280px; margin: 0 auto; }}
-    h1 {{ margin-bottom: 4px; }}
-    h2 {{ margin-top: 34px; border-top: 1px solid #e5e7eb; padding-top: 22px; }}
-    h3 {{ margin-top: 24px; }}
-    table {{ border-collapse: collapse; width: 100%; margin: 16px 0 28px; }}
-    th, td {{ border: 1px solid #dadce0; padding: 8px; text-align: left; vertical-align: top; }}
-    th {{ background: #f7f8fa; }}
-    pre {{ background: #f7f8fa; padding: 12px; overflow: auto; }}
-    .data-note {{ border-left: 5px solid #2563eb; background: #eef5ff; padding: 14px 16px; margin: 18px 0; line-height: 1.6; }}
-    .metric-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin: 18px 0 28px; }}
-    .metric-card {{ border: 1px solid #dadce0; border-radius: 8px; padding: 14px; background: #fff; min-height: 92px; }}
-    .metric-label {{ color: #5f6368; font-size: 12px; font-weight: 700; text-transform: uppercase; }}
-    .metric-value {{ font-size: 22px; font-weight: 750; margin: 8px 0 4px; color: #111827; }}
-    .metric-detail {{ color: #5f6368; font-size: 12px; line-height: 1.45; }}
-    .chart-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); gap: 18px; margin: 16px 0 28px; }}
-    .chart-card {{ border: 1px solid #dadce0; border-radius: 8px; padding: 14px 14px 10px; background: #fff; overflow-x: auto; }}
-    .chart-card h4 {{ margin: 0 0 8px; font-size: 15px; }}
-    .chart-card svg {{ min-width: 640px; width: 100%; height: auto; display: block; }}
-    .legend {{ display: flex; flex-wrap: wrap; gap: 10px 16px; color: #3c4043; font-size: 12px; }}
-    .legend span {{ display: inline-flex; align-items: center; gap: 6px; }}
-    .legend i {{ display: inline-block; width: 10px; height: 10px; border-radius: 50%; }}
-    .chart-note {{ color: #5f6368; font-size: 12px; line-height: 1.5; margin: 10px 0 2px; }}
-    .muted {{ color: #5f6368; }}
-  </style>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>{REPORT_STYLE}</style>
 </head>
 <body>
 <main>
