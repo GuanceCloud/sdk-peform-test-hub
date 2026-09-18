@@ -226,7 +226,27 @@ prove that all SDK data was uploaded.
 
 Use a controlled HTTP fixture server for measurements. The default example.com
 request is suitable for a functional check only and includes external network wait.
-The overall rate is shared among producer threads; missed slots are skipped.
+The overall rate is shared among eight producer threads by default. HTTP runs
+asynchronously, so a slow response does not block the producer's next Log/Action.
+Slow producer calls resume immediately, without an extra pacing interval or a
+catch-up burst. Admission is bounded to 256 in-flight samples on both platforms;
+capacity rejection is recorded rather than silently queued. HTTP limits are
+configured consistently with admission. Warmup and measured phases wait for all
+in-flight samples before resetting counters or shutting down the SDK.
+
+`stress.jsonl` records `sample_target_count`, `sample_attempted_count`,
+`sample_completed_count`, `sample_failed_count`, `sample_not_started_count`,
+`sample_backpressure_count`, `sample_inflight_count`, `sample_inflight_peak`,
+`max_inflight_samples`, `production_duration_ms` and `issued_rate_per_second`.
+The target count describes the full planned window. Not-started samples include
+capacity rejection, producer/scheduler delay and early stop; capacity rejection
+is a subset, not an additional loss. Completed + failed + in-flight = attempted.
+Issued rate uses the production window; completed rate includes the final HTTP
+tail. A run can meet its issue target while having a lower completed rate due to
+failures or the tail. Neither rate proves SDK upload or backend ingestion.
+The scheduler identity and workload revision differ from older runs, preventing
+formal pairing with the old synchronous workload. Existing saved profiles retain
+their explicit thread count; choose the same count when comparing platforms.
 API latency excludes HTTP waiting and uses a bounded logarithmic histogram whose
 quantile upper-edge bin error is at most 5%.
 

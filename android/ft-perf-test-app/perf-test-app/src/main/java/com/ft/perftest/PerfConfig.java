@@ -32,7 +32,7 @@ class PerfConfig {
     int warmupSeconds = 0;
     int lightRatePerSecond = 20;
     int mediumRatePerSecond = 80;
-    int threadCount = 2;
+    int threadCount = 8;
     String scenario = "all";
 
     static PerfConfig load(Context context, Intent intent) {

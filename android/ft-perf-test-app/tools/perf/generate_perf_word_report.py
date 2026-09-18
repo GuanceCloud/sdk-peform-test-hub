@@ -218,7 +218,7 @@ def scenario_target(row):
 
 
 def scenario_actual(row):
-    return as_float(row.get("actual_rate_per_second"), 0.0) or 0.0
+    return as_float(row.get("completed_rate_per_second", row.get("actual_rate_per_second")), 0.0) or 0.0
 
 
 def scenario_ratio(row):

@@ -19,6 +19,9 @@ import com.ft.sdk.garble.bean.ErrorType;
 import com.ft.sdk.garble.utils.LogUtils;
 
 import okhttp3.OkHttpClient;
+import okhttp3.Call;
+import okhttp3.Callback;
+import okhttp3.Dispatcher;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
@@ -95,6 +98,8 @@ class PerfTestRunner {
 
     void stop() {
         stopRequested.set(true);
+        if (baselineHttpClient != null) baselineHttpClient.dispatcher().cancelAll();
+        if (sdkHttpClient != null) sdkHttpClient.dispatcher().cancelAll();
     }
 
     void shutdown() {
@@ -196,12 +201,12 @@ class PerfTestRunner {
                 .put("version", 1).put("collector_version", "android-p0-v1")
                 .put("cpu_total_denominator", "cpu_core_count")
                 .put("resource_phase", "measured").put("resource_aggregation", "duration_weighted")
-                .put("scheduler", "skip_missed_slots_wait_one_step")
+                .put("scheduler", LoadScheduler.IDENTITY)
                 .put("sample_unit", "producer_iteration_attempt")
                 .put("event_count_scope", "generated_calls_not_delivery")
                 .put("throughput_window", "measured_including_inflight_completion")
                 .put("warmup_seconds", config.warmupSeconds).put("drain_seconds", 0)
-                .put("workload_revision", "android-native-v1")
+                .put("workload_revision", "android-native-async-v2").put("max_inflight_samples", 256)
                 .put("http_fixture", "unverified"));
         run.put("cache_isolation", "same_process_preserved");
         run.put("comparison_eligibility", new JSONObject().put("eligible", false)
@@ -355,8 +360,6 @@ class PerfTestRunner {
         store.appendJsonLine("stress.jsonl", start);
 
         long started = SystemClock.elapsedRealtime();
-        long startedNs = SystemClock.elapsedRealtimeNanos();
-        long deadlineNs = startedNs + TimeUnit.SECONDS.toNanos(seconds);
         AtomicInteger generated = new AtomicInteger();
         AtomicInteger errors = new AtomicInteger();
         AtomicInteger logGenerated = new AtomicInteger();
@@ -367,54 +370,28 @@ class PerfTestRunner {
         DurationStats sampleDuration = new DurationStats();
         DurationStats sdkDuration = new DurationStats();
         DurationStats httpDuration = new DurationStats();
-        ExecutorService producers = Executors.newFixedThreadPool(threadCount);
-        List<Future<?>> futures = new ArrayList<>();
-        long intervalNs = Math.max(1L, Math.round(TimeUnit.SECONDS.toNanos(1) * (double) threadCount / ratePerSecond));
-        for (int i = 0; i < threadCount; i++) {
-            final int producerIndex = i;
-            futures.add(producers.submit(() -> {
-                long nextProduceNs = startedNs + Math.round(intervalNs * (double) producerIndex / threadCount);
-                while (!stopRequested.get()) {
-                    long nowNs = SystemClock.elapsedRealtimeNanos();
-                    if (nowNs >= deadlineNs) {
-                        break;
-                    }
-                    if (nowNs < nextProduceNs) {
-                        sleepUntil(Math.min(nextProduceNs, deadlineNs));
-                        continue;
-                    }
-                    long before = System.nanoTime();
-                    ProducedCounters produced = new ProducedCounters();
-                    try {
-                        int index = generated.incrementAndGet();
-                        if (useSdk) {
-                            produceSdkEvent(scenario, producerIndex, index, sdkDuration, httpDuration, produced);
-                        } else {
-                            produceBaselineEvent(scenario, producerIndex, index, httpDuration);
-                        }
-                    } catch (Throwable throwable) {
-                        errors.incrementAndGet();
-                    } finally {
-                        sampleDuration.add(System.nanoTime() - before);
-                        logGenerated.addAndGet(produced.logCount);
-                        rumActionGenerated.addAndGet(produced.rumActionCount);
-                        rumResourceGenerated.addAndGet(produced.rumResourceCount);
-                        rumErrorGenerated.addAndGet(produced.rumErrorCount);
-                    }
-                    maybeWriteStressSample(store, scenario, ratePerSecond, threadCount, generated.get(), errors.get(),
-                            logGenerated.get(), rumActionGenerated.get(), rumResourceGenerated.get(), rumErrorGenerated.get(), lastSample, measurementPhase);
-                    nextProduceNs += intervalNs;
-                    long afterNs = SystemClock.elapsedRealtimeNanos();
-                    if (nextProduceNs < afterNs) {
-                        nextProduceNs = afterNs + intervalNs;
-                    }
-                }
-            }));
-        }
-        for (Future<?> future : futures) {
-            future.get();
-        }
-        producers.shutdownNow();
+        AtomicInteger httpSuccess = new AtomicInteger(), httpFailures = new AtomicInteger();
+        AtomicLong httpBytes = new AtomicLong();
+        LoadScheduler load = new LoadScheduler(256);
+        load.run(seconds, ratePerSecond, threadCount, stopRequested::get, (index, producerIndex, done) -> {
+            generated.incrementAndGet();
+            long before = System.nanoTime();
+            ProducedCounters produced = new ProducedCounters();
+            LoadScheduler.Completion complete = success -> {
+                sampleDuration.add(System.nanoTime()-before);
+                logGenerated.addAndGet(produced.logCount);
+                rumActionGenerated.addAndGet(produced.rumActionCount);
+                rumResourceGenerated.addAndGet(produced.rumResourceCount);
+                rumErrorGenerated.addAndGet(produced.rumErrorCount);
+                done.done(success);
+            };
+            try {
+                produceStressSample(scenario, producerIndex, index, useSdk, sdkDuration, httpDuration,
+                        produced, httpSuccess, httpFailures, httpBytes, errors, complete);
+            } catch (Throwable throwable) { errors.incrementAndGet(); complete.done(false); }
+        }, () -> maybeWriteStressSample(store, scenario, ratePerSecond, threadCount, generated.get(), errors.get(),
+                logGenerated.get(), rumActionGenerated.get(), rumResourceGenerated.get(), rumErrorGenerated.get(),
+                lastSample, measurementPhase, load));
         long elapsedMs = Math.max(1, SystemClock.elapsedRealtime() - started);
         resourceSampler.setPhase("drain");
         int count = generated.get();
@@ -429,8 +406,12 @@ class PerfTestRunner {
         complete.put("rum_error_count", rumErrorGenerated.get());
         complete.put("measurement_phase", measurementPhase);
         complete.put("measurement_contract_version", 1);
-        complete.put("scheduler", "skip_missed_slots_wait_one_step");
+        complete.put("scheduler", LoadScheduler.IDENTITY);
         complete.put("sample_count", count);
+        for (java.util.Map.Entry<String, Object> entry : load.snapshot().entrySet()) complete.put(entry.getKey(), entry.getValue());
+        complete.put("http_success_count", httpSuccess.get());
+        complete.put("http_failure_count", httpFailures.get());
+        complete.put("http_response_body_bytes", httpBytes.get());
         complete.put("uploaded_count", JSONObject.NULL);
         complete.put("accepted_count", JSONObject.NULL);
         complete.put("event_count_scope", "generated_calls_not_delivery");
@@ -444,18 +425,9 @@ class PerfTestRunner {
         return count;
     }
 
-    private static void sleepUntil(long targetNs) {
-        long remainingNs = targetNs - SystemClock.elapsedRealtimeNanos();
-        if (remainingNs <= 0) {
-            return;
-        }
-        long sleepMs = Math.min(100L, Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNs)));
-        SystemClock.sleep(sleepMs);
-    }
-
     private void maybeWriteStressSample(RunStore store, String scenario, int ratePerSecond, int threadCount, int generated, int errors,
                                         int logGenerated, int rumActionGenerated, int rumResourceGenerated, int rumErrorGenerated,
-                                        AtomicLong lastSample, String measurementPhase) {
+                                        AtomicLong lastSample, String measurementPhase, LoadScheduler load) {
         long now = SystemClock.elapsedRealtime();
         long previous = lastSample.get();
         if (now - previous < 1000 || !lastSample.compareAndSet(previous, now)) {
@@ -464,6 +436,7 @@ class PerfTestRunner {
         try {
             JSONObject sample = stressEvent(store.getRunId(), scenario, "produce", "scenario.sample.generated", generated);
             sample.put("measurement_phase", measurementPhase);
+            for (java.util.Map.Entry<String, Object> entry : load.snapshot().entrySet()) sample.put(entry.getKey(), entry.getValue());
             sample.put("error_count", errors);
             sample.put("log_count", logGenerated);
             sample.put("rum_action_count", rumActionGenerated);
@@ -475,38 +448,54 @@ class PerfTestRunner {
         }
     }
 
-    private void produceSdkEvent(String scenario, int producerIndex, int index, DurationStats sdkDuration, DurationStats httpDuration, ProducedCounters counters) throws IOException {
+    private void produceStressSample(String scenario, int producer, int index, boolean useSdk,
+                                     DurationStats sdkDuration, DurationStats httpDuration, ProducedCounters counters,
+                                     AtomicInteger httpSuccess, AtomicInteger httpFailures, AtomicLong httpBytes, AtomicInteger errors,
+                                     LoadScheduler.Completion done) {
         HashMap<String, Object> tags = new HashMap<>();
-        tags.put("scenario", scenario);
-        tags.put("producer", String.valueOf(producerIndex));
-        tags.put("index", String.valueOf(index));
+        tags.put("scenario", scenario); tags.put("producer", String.valueOf(producer)); tags.put("index", String.valueOf(index));
         if (config.enableLog) {
-            sdkDuration.record(() -> Log.i(TAG, "perf " + scenario + " log " + index + " producer=" + producerIndex));
-            counters.logCount = 1;
+            if (useSdk) {
+                sdkDuration.record(() -> Log.i(TAG, "perf " + scenario + " log " + index + " producer=" + producer));
+                counters.logCount = 1;
+            } else Log.i(TAG, "perf " + scenario + " log " + index + " producer=" + producer);
         }
-        if (config.enableRum) {
+        if (!config.enableRum) { done.done(true); return; }
+        if (useSdk) {
             sdkDuration.record(() -> FTRUMGlobalManager.get().addAction("PerfStressAction", "stress", 0, tags));
             counters.rumActionCount = 1;
-            performHttpRequest("stress-" + scenario + "-" + producerIndex + "-" + index, true, httpDuration);
-            counters.rumResourceCount = 1;
-            if (index % 50 == 0) {
-                sdkDuration.record(() -> FTRUMGlobalManager.get().addError("PerfStressError", "Synthetic mixed error", ErrorType.JAVA, AppState.RUN, tags));
-                counters.rumErrorCount = 1;
+        }
+        Request request = new Request.Builder().url(config.httpRequestUrl).get()
+                .header("x-ft-perf", "true").header("x-ft-perf-request-id", scenario+"-"+producer+"-"+index).build();
+        long before = System.nanoTime();
+        Call call = httpClient(useSdk).newCall(request);
+        // stop() can race creation after cancelAll(); cancel this newly admitted call too.
+        if (stopRequested.get()) call.cancel();
+        call.enqueue(new Callback() {
+            @Override public void onFailure(Call call, IOException error) {
+                httpDuration.add(System.nanoTime()-before); httpFailures.incrementAndGet(); done.done(false);
             }
-        }
-    }
-
-    private void produceBaselineEvent(String scenario, int producerIndex, int index, DurationStats httpDuration) throws IOException {
-        String value = scenario + "-" + producerIndex + "-" + index + "-" + UUID.randomUUID();
-        if (value.length() == 0) {
-            throw new IllegalStateException("Impossible baseline value");
-        }
-        if (config.enableLog) {
-            Log.i(TAG, "perf " + scenario + " log " + index + " producer=" + producerIndex);
-        }
-        if (config.enableRum) {
-            performHttpRequest("baseline-" + scenario + "-" + producerIndex + "-" + index, false, httpDuration);
-        }
+            @Override public void onResponse(Call call, Response response) {
+                boolean success = false;
+                try (Response body = response) {
+                    httpBytes.addAndGet(drainResponse(body.body()));
+                    success = body.code() >= 200 && body.code() < 400;
+                } catch (Throwable failure) { errors.incrementAndGet(); success = false; }
+                finally { httpDuration.add(System.nanoTime()-before); }
+                if (success) httpSuccess.incrementAndGet(); else httpFailures.incrementAndGet();
+                try {
+                    if (useSdk) {
+                        counters.rumResourceCount = 1;
+                        if (index % 50 == 0) {
+                            sdkDuration.record(() -> FTRUMGlobalManager.get().addError("PerfStressError", "Synthetic mixed error", ErrorType.JAVA, AppState.RUN, tags));
+                            counters.rumErrorCount = 1;
+                        }
+                    }
+                } catch (Throwable failure) { errors.incrementAndGet(); success = false; }
+                finally { done.done(success); }
+            }
+        });
+        if (stopRequested.get()) call.cancel();
     }
 
     private void installSdk(RunStore store) throws Exception {
@@ -673,7 +662,9 @@ class PerfTestRunner {
         synchronized (this) {
             client = useSdkClient ? sdkHttpClient : baselineHttpClient;
             if (client == null) {
-                client = new OkHttpClient.Builder()
+                Dispatcher dispatcher = new Dispatcher();
+                dispatcher.setMaxRequests(256); dispatcher.setMaxRequestsPerHost(256);
+                client = new OkHttpClient.Builder().dispatcher(dispatcher)
                         .connectTimeout(HTTP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                         .readTimeout(HTTP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                         .writeTimeout(HTTP_TIMEOUT_SECONDS, TimeUnit.SECONDS)

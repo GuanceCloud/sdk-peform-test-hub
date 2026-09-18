@@ -44,6 +44,8 @@
         @"evidence_kind":@"synthetic_report_fixture",@"config":@{@"rate_per_second":@20,@"duration_seconds":@4}}];
     [run write:@"summary.json" object:@{@"run_id":@"fixture",@"status":@"completed", @"stress_generated_count":@80, @"resource_summary":resource}];
     [run append:@"stress.jsonl" object:@{@"run_id":@"fixture",@"scenario":@"baseline",@"phase":@"complete",@"value":@80,@"duration_ms":@4000,
+        @"sample_target_count":@80,@"sample_attempted_count":@80,@"sample_completed_count":@80,@"sample_failed_count":@0,
+        @"issued_rate_per_second":@20,@"sample_not_started_count":@0,@"sample_backpressure_count":@0,@"sample_inflight_peak":@16,
         @"measurement_contract_version":@1,@"sdk_api_duration_p95_ns":@2000000,@"sdk_api_duration_p99_ns":@3000000,@"sdk_api_duration_scope":@"adapter_groups",
         @"sample_duration_p95_ns":@10000000,@"sample_duration_p99_ns":@15000000,@"sample_duration_scope":@"producer_iteration_including_http",
         @"http_duration_p95_ns":@8000000,@"http_duration_p99_ns":@9000000,@"http_duration_scope":@"request_execution_through_response_body",
@@ -56,6 +58,8 @@
     XCTAssertTrue([PerfComparison writeReportAtURL:comparison.directory error:&error], @"%@", error);
     NSDictionary *report = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:[comparison.directory URLByAppendingPathComponent:@"comparison_summary.json"]] options:0 error:&error];
     XCTAssertEqualObjects(report[@"cases"][0][@"cpu_pct"], @25);
+    XCTAssertEqualObjects(report[@"groups"][0][@"issued_rate_per_second"], @20);
+    XCTAssertEqualObjects(report[@"groups"][0][@"sample_inflight_peak"], @16);
     XCTAssertEqualObjects(report[@"cases"][0][@"api_p95_ns"], @2000000);
     NSString *html = [NSString stringWithContentsOfURL:[comparison.directory URLByAppendingPathComponent:@"report.html"] encoding:NSUTF8StringEncoding error:&error];
     XCTAssertTrue([html containsString:@"CPU % / all active cores"]);

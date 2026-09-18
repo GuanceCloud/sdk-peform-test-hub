@@ -719,7 +719,21 @@ def stress_target(row):
 
 
 def stress_actual(row):
-    return as_float(row.get("actual_rate_per_second"), 0.0) or 0.0
+    return as_float(row.get("completed_rate_per_second", row.get("actual_rate_per_second")), 0.0) or 0.0
+
+
+def load_evidence_table(stress_rows, lang):
+    fields = [('sample_target_count', 'Planned'), ('sample_attempted_count', 'Issued'), ('sample_completed_count', 'Completed'), ('sample_failed_count', 'Failed'), ('sample_not_started_count', 'Not started'), ('sample_backpressure_count', 'Capacity rejected'), ('sample_inflight_count', 'In flight'), ('sample_inflight_peak', 'Peak in flight'), ('max_inflight_samples', 'In-flight limit'), ('issued_rate_per_second', 'Issued sample/s'), ('production_duration_ms', 'Production ms')]
+    rows = list(completed_stress_rows(stress_rows).values())
+    if not any('sample_target_count' in r for r in rows):
+        return ''
+    headers = ['Scenario'] + [label for _, label in fields]
+    body = ''.join('<tr><td>' + html.escape(str(r.get('scenario', ''))) + '</td>' +
+                   ''.join('<td>' + html.escape(fmt_float(r.get(key))) + '</td>' for key, _ in fields) + '</tr>' for r in rows)
+    note = local_text(lang,
+        'Issued rate uses the production window; completed rate includes in-flight completion. Not started includes capacity rejection, scheduler delay and early stop. These are not ingestion counts.',
+        '发起速率按发压窗口计算；完成速率包含在途样本收尾时间。未发起量包含容量拒绝、调度延迟和提前停止，均不代表服务端入库量。')
+    return '<p>' + html.escape(note) + '</p><div class="scroll"><table>' + th_row(headers) + body + '</table></div>'
 
 
 def stress_ratio(row):
@@ -1457,7 +1471,7 @@ def main(argv=None):
         f"<td>{html.escape(fmt_count(row.get('rum_resource_count')))}</td>"
         f"<td>{html.escape(fmt_count(row.get('rum_error_count')))}</td>"
         f"<td>{html.escape(fmt_count(row.get('error_count')))}</td>"
-        f"<td>{html.escape(fmt_float(row.get('actual_rate_per_second')))}</td>"
+        f"<td>{html.escape(fmt_float(stress_actual(row)))}</td>"
         f"<td>{html.escape(fmt_count(row.get('api_call_p95_ns')))}</td>"
         f"<td>{html.escape(fmt_count(row.get('api_call_p99_ns')))}</td>"
         "</tr>"
@@ -1573,6 +1587,7 @@ def main(argv=None):
   <details><summary>Measurement contract / 指标口径</summary><pre>{html.escape(json.dumps(measurement, ensure_ascii=False, indent=2))}</pre></details>
   <h2>{html.escape(tr(lang, "stress_evidence"))}</h2>
   {stress_charts}
+  {load_evidence_table(stress, lang)}
   {resource_html}
   <h2>{html.escape(tr(lang, "compatibility"))}</h2>
   <table>{th_row([tr(lang, "case"), tr(lang, "status"), tr(lang, "reason")])}{compat_rows}</table>

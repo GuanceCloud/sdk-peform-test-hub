@@ -374,3 +374,33 @@ Legacy or mismatched runs remain readable but cannot establish isolated SDK over
 Android accepts the persisted intent extra warmup_seconds (default 0).
 
 Detailed local guidance: [measurement contract](../docs/en/measurement-contract-p0.md).
+
+### Parallel load scheduling
+
+New configurations default to eight producer threads; saved configurations keep
+an explicitly stored thread count. `light_rate_per_second` and
+`medium_rate_per_second` remain separate. `rate_per_second` overrides both, so a
+25/25 run is a fixed-load comparison, not a ramp from light to medium.
+
+Android and iOS use `parallel_async_bounded_no_extra_wait_v1`: parallel producers
+issue HTTP asynchronously and continue producing Log/Action calls without waiting
+for responses. A slow producer call resumes immediately without an extra interval.
+At most 256 samples may be in flight, including queued HTTP work. Capacity
+rejections are recorded; there is no unbounded backlog. Stop cancels workload
+requests and phase transitions wait for completions before SDK shutdown/reset.
+
+The HTML report distinguishes issued rate (production window) from completed rate
+(window including in-flight completion). New records include planned, attempted,
+completed, failed, not-started, capacity-rejected and in-flight counts, peak
+concurrency and its limit. `sample_not_started_count` includes capacity rejection,
+scheduler/producer delay and early stop; it is not an upload-loss count.
+Completed + failed + in-flight = attempted. HTTP errors and SDK exceptions count
+as failed samples; HTTP success does not establish SDK ingestion. Older reports
+without completion counts retain their historical attempt-rate fallback.
+
+Use a fixed-response HTTP fixture and inspect `issued_rate_per_second`,
+`sample_not_started_count` and `sample_backpressure_count` before attributing
+resource behavior to a requested load. This revision changes scheduling and
+workload semantics and must not be formally paired with historical synchronous
+runs. Production counts remain bounded when a device or endpoint cannot sustain
+the requested load; a configured target alone does not establish delivered load.

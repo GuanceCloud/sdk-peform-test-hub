@@ -295,10 +295,11 @@
 @end
 @interface PerfComparisonFixture : PerfComparison
 @property BOOL failNext, initialized;
+@property PerfRunner *lastRunner;
 @end
 @implementation PerfComparisonFixture
 - (BOOL)sdkHasInitialized { return self.initialized; }
-- (PerfRunner *)newRunner { PerfComparisonFixtureRunner *runner = [PerfComparisonFixtureRunner new]; runner.fail = self.failNext; return runner; }
+- (PerfRunner *)newRunner { PerfComparisonFixtureRunner *runner = [PerfComparisonFixtureRunner new]; runner.fail = self.failNext; self.lastRunner = runner; return runner; }
 @end
 @interface PerfComparisonTests : XCTestCase
 @property NSMutableArray<NSURL *> *created;
@@ -341,6 +342,18 @@
         XCTAssertTrue([html containsString:section]);
     XCTAssertTrue([html containsString:@"<svg"]); XCTAssertTrue([html containsString:@"N/A"]);
     XCTAssertFalse([html containsString:@"private-fixture-value"]);
+}
+- (void)testDelayedPreviousRunnerProgressDoesNotFailTheNextCase {
+    PerfComparisonFixture *comparison = [self startFixture];
+    PerfRunner *previous = comparison.lastRunner;
+    previous.progress(@"completed · delayed notification");
+    XCTAssertTrue(comparison.running);
+    [comparison tick];
+    previous.progress(@"stale previous case");
+    XCTAssertTrue(comparison.running);
+    for (int i=0;i<5 && comparison.running;i++) [comparison tick];
+    NSDictionary *summary = [self json:[comparison.store.directory URLByAppendingPathComponent:@"summary.json"]];
+    XCTAssertEqualObjects(summary[@"status"], @"completed");
 }
 - (void)testStopDuringCooldownKeepsPartialReportAndDoesNotLaunchNextCase {
     PerfComparisonFixture *comparison = [self startFixture]; [comparison stop]; [comparison tick];

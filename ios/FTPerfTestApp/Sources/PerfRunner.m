@@ -2,6 +2,7 @@
 #import "SDKAdapter.h"
 #import "PerfMetrics.h"
 #import "PerfDurationStats.h"
+#import "PerfLoadScheduler.h"
 #import <sys/utsname.h>
 #import <TargetConditionals.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -31,6 +32,7 @@ static id PerfBuildIdentity(void) {
 @property PerfMetrics *metrics;
 @property NSURLSession *session;
 @property PerfHTTPMetrics *httpMetrics;
+@property PerfLoadScheduler *loadScheduler;
 @property NSString *scenario;
 @property NSMutableDictionary *metadata;
 @property PerfDurationStats *sampleDuration, *sdkDuration, *httpDuration;
@@ -100,11 +102,11 @@ static id PerfBuildIdentity(void) {
     self.metadata[@"measurement_contract"] = @{
         @"version":@1, @"collector_version":@"ios-p0-v1",
         @"cpu_total_denominator":@"cpu_core_count", @"resource_phase":@"measured",
-        @"resource_aggregation":@"duration_weighted", @"scheduler":@"skip_missed_slots_wait_one_step",
+        @"resource_aggregation":@"duration_weighted", @"scheduler":PerfLoadScheduler.identity,
         @"sample_unit":@"producer_iteration_attempt", @"event_count_scope":@"generated_calls_not_delivery",
         @"throughput_window":@"measured_including_inflight_completion",
         @"warmup_seconds":config.workload[@"warmup_seconds"], @"drain_seconds":@3,
-        @"workload_revision":@"ios-native-v1", @"http_fixture":workloadID ?: @"unverified"};
+        @"workload_revision":@"ios-native-async-v2", @"max_inflight_samples":@256, @"http_fixture":workloadID ?: @"unverified"};
     if (self.comparisonID) {
         self.metadata[@"comparison_id"] = self.comparisonID;
         self.metadata[@"matrix_case_id"] = self.comparisonCaseID;
@@ -136,8 +138,9 @@ static id PerfBuildIdentity(void) {
     [self.metrics start];
     NSURLSessionConfiguration *sessionConfig = NSURLSessionConfiguration.ephemeralSessionConfiguration;
     sessionConfig.timeoutIntervalForRequest = 5; sessionConfig.timeoutIntervalForResource = 5;
+    sessionConfig.HTTPMaximumConnectionsPerHost = 256;
     sessionConfig.URLCache = nil; sessionConfig.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-    NSOperationQueue *delegateQueue = [NSOperationQueue new]; delegateQueue.maxConcurrentOperationCount = 1;
+    NSOperationQueue *delegateQueue = [NSOperationQueue new]; delegateQueue.maxConcurrentOperationCount = [config.workload[@"thread_count"] integerValue];
     self.session = [NSURLSession sessionWithConfiguration:sessionConfig delegate:self.httpMetrics delegateQueue:delegateQueue];
     [self notify:[NSString stringWithFormat:@"Warmup · %@ · %@", scenario, runID]];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -169,10 +172,14 @@ static id PerfBuildIdentity(void) {
         self.completedSamples = self.failedSamples = 0; self.sampleDuration = [PerfDurationStats new]; self.sdkDuration = [PerfDurationStats new]; self.httpDuration = [PerfDurationStats new]; }
 }
 - (NSDictionary *)event:(NSString *)phase rate:(NSInteger)rate elapsed:(double)elapsed {
+    NSDictionary *load = self.loadScheduler.snapshot;
     @synchronized (self) {
+        self.generated = [load[@"sample_attempted_count"] unsignedIntegerValue];
+        self.completedSamples = [load[@"sample_completed_count"] unsignedIntegerValue];
+        self.failedSamples = [load[@"sample_failed_count"] unsignedIntegerValue];
         NSMutableDictionary *event = [@{@"run_id":self.store.runID, @"scenario":self.scenario, @"phase":phase, @"time_ms":PerfWallTime(),
                  @"measurement_phase":@"measured", @"measurement_contract_version":@1,
-                 @"scheduler":@"skip_missed_slots_wait_one_step", @"sample_count":@(self.generated),
+                 @"scheduler":PerfLoadScheduler.identity, @"sample_count":@(self.generated),
                  @"event_count_scope":@"generated_calls_not_delivery",
                  @"metric":@"sample.generated", @"value":@(self.generated), @"duration_ms":@(elapsed*1000),
                  @"sample_attempted_count":@(self.generated), @"sample_completed_count":@(self.completedSamples), @"sample_failed_count":@(self.failedSamples),
@@ -187,6 +194,7 @@ static id PerfBuildIdentity(void) {
         [event addEntriesFromDictionary:[self.sampleDuration fields:@"sample_duration" scope:@"producer_iteration_including_http"]];
         [event addEntriesFromDictionary:[self.sdkDuration fields:@"sdk_api_duration" scope:@"ios_adapter_call_groups_excluding_http_wait"]];
         [event addEntriesFromDictionary:[self.httpDuration fields:@"http_duration" scope:@"request_execution_through_response_body"]];
+        [event addEntriesFromDictionary:load ?: @{}];
         // Deprecated alias keeps the historical iOS adapter-group scope.
         [event addEntriesFromDictionary:[self.sdkDuration fields:@"api_call" scope:@"ios_adapter_call_groups_excluding_http_wait"]];
         event[@"api_quantile_method"] = @"log histogram upper edge, <=5% bin width; excludes HTTP wait";
@@ -196,41 +204,31 @@ static id PerfBuildIdentity(void) {
 - (void)producePhase:(NSString *)phase seconds:(double)seconds rate:(NSInteger)rate sdk:(BOOL)sdk {
     if (seconds <= 0 || self.stopRequested) return;
     [self notify:[NSString stringWithFormat:@"%@ · %@ · %ld sample/s", self.scenario, phase, (long)rate]];
-    double start = PerfNow(), deadline = start+seconds; NSInteger threads = [self.config.workload[@"thread_count"] integerValue];
+    double start = PerfNow();
     BOOL measured = [phase isEqual:@"measured"];
+    self.loadScheduler = [[PerfLoadScheduler alloc] initWithLimit:256];
     if (measured) [self.store append:@"stress.jsonl" object:[self event:@"start" rate:rate elapsed:0]];
-    dispatch_group_t group = dispatch_group_create();
-    for (NSInteger producer = 0; producer < threads; producer++) {
-        dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            double step = (double)threads/rate, next = start+(double)producer/rate;
-            while (!self.stopRequested && PerfNow() < deadline) {
-                @autoreleasepool {
-                    double now = PerfNow();
-                    if (now < next) { [NSThread sleepForTimeInterval:MIN(0.02, MIN(deadline,next)-now)]; continue; }
-                    NSUInteger index; @synchronized (self) { index = ++self.generated; }
-                    double sampleStarted = PerfNow();
-                    @try { BOOL success = [self produceSample:index producer:producer sdk:sdk]; @synchronized (self) { if (success) self.completedSamples++; else self.failedSamples++; } }
-                    @catch (NSException *exception) { @synchronized (self) { self.errors++; self.failedSamples++; } }
-                    @finally { [self.sampleDuration addNanoseconds:(PerfNow()-sampleStarted)*1e9]; }
-                    next += step;
-                    double after = PerfNow();
-                    if (next < after) next = after+step; // Skip missed slots; do not create catch-up bursts.
-                }
-            }
-        });
-    }
-    while (dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) != 0) {
-        if (measured) [self.store append:@"stress.jsonl" object:[self event:@"sample" rate:rate elapsed:PerfNow()-start]];
-    }
+    [self.loadScheduler runSeconds:seconds rate:rate threads:[self.config.workload[@"thread_count"] unsignedIntegerValue]
+        cancelled:^BOOL { return self.stopRequested; }
+        work:^(NSUInteger index, NSUInteger producer, void (^done)(BOOL)) {
+            double sampleStarted = PerfNow();
+            void (^complete)(BOOL) = ^(BOOL success) {
+                [self.sampleDuration addNanoseconds:(PerfNow()-sampleStarted)*1e9]; done(success);
+            };
+            @try { [self produceSample:index producer:producer sdk:sdk completion:complete]; }
+            @catch (NSException *exception) { @synchronized (self) { self.errors++; } complete(NO); }
+        } tick:^{
+            if (measured) [self.store append:@"stress.jsonl" object:[self event:@"sample" rate:rate elapsed:PerfNow()-start]];
+        }];
     if (measured) [self.store append:@"stress.jsonl" object:[self event:@"complete" rate:rate elapsed:PerfNow()-start]];
 }
-- (BOOL)produceSample:(NSUInteger)index producer:(NSInteger)producer sdk:(BOOL)sdk {
+- (void)produceSample:(NSUInteger)index producer:(NSInteger)producer sdk:(BOOL)sdk completion:(void (^)(BOOL))complete {
     NSDictionary *tags = @{@"run_id":self.store.runID, @"producer":@(producer), @"index":@(index), @"perf_phase":self.phase};
     if ([self.config.modules[@"log"] boolValue]) {
         if (sdk) { [self recordAPI:^{ [self.adapter log:tags]; }]; @synchronized (self) { self.logs++; } }
         else { __unused NSString *payload = [NSString stringWithFormat:@"Synthetic performance event %@", tags]; }
     }
-    if (![self.config.modules[@"rum"] boolValue]) return YES;
+    if (![self.config.modules[@"rum"] boolValue]) { complete(YES); return; }
     NSString *key = NSUUID.UUID.UUIDString;
     NSURL *url = [NSURL URLWithString:self.config.requestURL];
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:5];
@@ -246,26 +244,27 @@ static id PerfBuildIdentity(void) {
     }
     double httpStarted = PerfNow();
     double started = NSDate.date.timeIntervalSince1970;
-    dispatch_semaphore_t done = dispatch_semaphore_create(0);
     NSString *taskPhase = self.phase;
-    __block NSData *responseData; __block NSURLResponse *response; __block NSError *requestError;
-    NSURLSessionDataTask *task = [self.session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *result, NSError *error) {
-        [self.httpMetrics recordCompletionForPhase:taskPhase];
-        responseData = data; response = result; requestError = error; dispatch_semaphore_signal(done);
+    NSURLSessionDataTask *task = [self.session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *requestError) {
+        BOOL success = NO;
+        @try {
+            [self.httpMetrics recordCompletionForPhase:taskPhase];
+            [self.httpDuration addNanoseconds:(PerfNow()-httpStarted)*1e9];
+            NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? [(NSHTTPURLResponse *)response statusCode] : 0;
+            success = !requestError && status >= 200 && status < 400;
+            @synchronized (self) { if (success) self.httpSuccess++; else self.httpFailures++; self.httpBytes += data.length; }
+            if (sdk) {
+                [self recordAPI:^{ [self.adapter finishResource:key request:request response:response data:data error:requestError start:started end:NSDate.date.timeIntervalSince1970]; }];
+                @synchronized (self) { self.resources++; }
+                if (index%50 == 0) { [self recordAPI:^{ [self.adapter error:tags]; }]; @synchronized (self) { self.rumErrors++; } }
+            }
+        } @catch (NSException *exception) { @synchronized (self) { self.errors++; } success = NO; }
+        @finally { complete(success); }
     }];
     task.taskDescription = taskPhase;
     [task resume];
-    dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER); // NSURLSession resource timeout is 5s; stop cancels the session.
-    [self.httpDuration addNanoseconds:(PerfNow()-httpStarted)*1e9];
-    NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? [(NSHTTPURLResponse *)response statusCode] : 0;
-    @synchronized (self) { if (!requestError && status >= 200 && status < 400) self.httpSuccess++; else self.httpFailures++; self.httpBytes += responseData.length; }
-    if (sdk) {
-        [self recordAPI:^{ [self.adapter finishResource:key request:request response:response data:responseData error:requestError start:started end:NSDate.date.timeIntervalSince1970]; }];
-        @synchronized (self) { self.resources++; }
-        if (index%50 == 0) { [self recordAPI:^{ [self.adapter error:tags]; }]; @synchronized (self) { self.rumErrors++; } }
-    }
-    return !requestError && status >= 200 && status < 400;
 }
+
 - (void)stop { if (self.running) { self.stopRequested = YES; [self.session invalidateAndCancel]; [self notify:@"Stopping; waiting for producers to finish…"]; } }
 - (void)finish:(NSString *)status {
     NSDictionary *resources = self.metrics ? [self.metrics stop] : @{};

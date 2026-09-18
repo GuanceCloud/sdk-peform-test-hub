@@ -1,4 +1,5 @@
 #import "PerfReportPresentation.h"
+#import "PerfReport.h"
 #import <math.h>
 
 BOOL PerfReportNumber(id value) {
@@ -36,28 +37,8 @@ NSString *PerfReportTable(NSArray<NSDictionary *> *rows, NSArray<NSArray *> *col
     [html appendString:@"</tbody></table></div>"];
     return html;
 }
-NSString *PerfReportBars(NSString *title, NSArray<NSDictionary *> *rows, NSArray<NSArray *> *columns) {
-    if (!rows.count) return @"";
-    NSArray *colors = @[@"#2563eb",@"#f97316",@"#059669",@"#7c3aed"];
-    double maximum = 0;
-    for (NSDictionary *row in rows) for (NSArray *column in columns)
-        if (PerfReportNumber(row[column[0]])) maximum = MAX(maximum,[row[column[0]] doubleValue]/[column[2] doubleValue]);
-    double height = 40 + rows.count * (24 + columns.count*20);
-    NSMutableString *html = [NSMutableString stringWithFormat:@"<div class='chart-card'><h4>%@</h4><svg role='img' aria-label='%@' viewBox='0 0 640 %.0f'>",PerfReportEscape(title),PerfReportEscape(title),height];
-    double y = 22;
-    for (NSDictionary *row in rows) {
-        [html appendFormat:@"<text x='8' y='%.0f' font-size='12' fill='#334155'>%@</text>",y,PerfReportEscape(row[@"label"])];
-        y += 8;
-        for (NSUInteger i=0;i<columns.count;i++) {
-            NSArray *column = columns[i]; id raw = row[column[0]];
-            double value = PerfReportNumber(raw) ? [raw doubleValue]/[column[2] doubleValue] : 0;
-            double width = maximum > 0 ? MAX(0,value)/maximum * 320 : 0;
-            [html appendFormat:@"<text x='8' y='%.0f' font-size='11' fill='#64748b'>%@</text><rect x='175' y='%.0f' width='%.2f' height='12' rx='2' fill='%@'/><text x='510' y='%.0f' font-size='11'>%@</text>",y+13,PerfReportEscape(column[1]),y+2,width,colors[i%colors.count],y+13,Number(raw,[column[2] doubleValue])];
-            y += 20;
-        }
-        y += 16;
-    }
-    [html appendString:@"</svg></div>"]; return html;
+NSString *PerfReportBars(NSString *title, NSArray<NSDictionary *> *rows, NSArray<NSArray *> *columns, NSString *unit) {
+    return [PerfReport groupedBars:title rows:rows columns:columns unit:unit];
 }
 NSString *PerfReportTrend(NSString *title, NSArray<NSDictionary *> *rows, NSString *key, double divisor) {
     NSMutableArray *measured = [NSMutableArray new];

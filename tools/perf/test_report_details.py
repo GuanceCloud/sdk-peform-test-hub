@@ -47,6 +47,33 @@ def write_fixture(root, identifier, scenario='baseline', rate=20, cpu_offset=0):
 
 
 class ReportDetailTests(unittest.TestCase):
+    def test_async_load_evidence_keeps_issued_completed_and_rejected_separate(self):
+        from report_presentation import _android
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = write_fixture(Path(temporary), 'async')
+            path = directory / 'stress.jsonl'
+            event = json.loads(path.read_text())
+            event.update(sample_target_count=20, sample_attempted_count=18, value=18,
+                         sample_completed_count=16, sample_failed_count=2,
+                         sample_not_started_count=2, sample_backpressure_count=1,
+                         sample_inflight_count=0, sample_inflight_peak=4, max_inflight_samples=4,
+                         production_duration_ms=1000, issued_rate_per_second=18,
+                         completed_rate_per_second=8, actual_rate_per_second=9, duration_ms=2000,
+                         metric='scenario.completed', tags={'rate_per_sec':'20'})
+            path.write_text(json.dumps(event)+'\n')
+            generate(directory)
+            html = (directory / 'report.html').read_text()
+            for label in ('Issued sample/s', 'Capacity rejected', 'Not started', 'Peak in flight'):
+                self.assertIn(label, html)
+            summary = summarize([directory])
+            metrics = summary['groups'][0]['metrics']
+            self.assertEqual(metrics['actual_rate_per_second']['median'], 8)
+            self.assertEqual(metrics['issued_rate_per_second']['median'], 18)
+            self.assertEqual(metrics['sample_backpressure_count']['median'], 1)
+            self.assertEqual(_android.stress_actual(event), 8)
+            self.assertEqual(_android.stress_actual({'actual_rate_per_second':9}),9)
+            self.assertIn('Capacity rejected', _android.load_evidence_table([event], 'zh'))
+
     def test_disk_observation_boundaries_and_missing_endpoint(self):
         rows = [{'phase': 'warmup', 'elapsed_ms': 0, 'disk_run_dir_bytes': 999},
                 {'phase': 'measured', 'elapsed_ms': 100, 'disk_run_dir_bytes': 20, 'disk_usable_bytes': 100},

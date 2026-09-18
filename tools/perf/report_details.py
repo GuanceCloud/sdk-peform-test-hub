@@ -4,7 +4,8 @@ from measurement_contract import finite, duration_metrics, duration_statistics
 
 EVENT_FIELDS = ('log_count', 'rum_action_count', 'rum_resource_count', 'rum_error_count',
                 'http_success_count', 'http_failure_count', 'http_response_body_bytes',
-                'uploaded_count', 'accepted_count')
+                'uploaded_count', 'accepted_count',
+                'sample_target_count', 'sample_attempted_count', 'sample_completed_count', 'sample_failed_count', 'sample_not_started_count', 'sample_backpressure_count', 'sample_inflight_count', 'sample_inflight_peak', 'max_inflight_samples', 'issued_rate_per_second', 'production_duration_ms')
 
 
 def observation_summary(rows):
@@ -104,8 +105,10 @@ def timing_table(rows):
 
 
 def events_table(rows):
-    return '<p class="muted">Generated calls, not delivered events. Repetitions show per-run medians, not sums.</p>' + grid(rows, [
-        ('label', 'Scenario / load'), ('sample_count', 'Samples', 1), ('log_count', 'Log', 1),
+    return '<p class="muted">Issued rate uses the production window; completed rate includes in-flight completion. Not started includes capacity rejection, scheduler delay and early stop. Counts are not server ingestion. Repetitions show per-run medians, not sums.</p>' + grid(rows, [
+        ('label', 'Scenario / load'), ('sample_count', 'Samples', 1),
+        ('sample_target_count', 'Planned', 1), ('sample_attempted_count', 'Issued', 1), ('sample_completed_count', 'Completed', 1), ('sample_failed_count', 'Failed', 1), ('sample_not_started_count', 'Not started', 1), ('sample_backpressure_count', 'Capacity rejected', 1), ('sample_inflight_count', 'In flight', 1), ('sample_inflight_peak', 'Peak in flight', 1), ('max_inflight_samples', 'In-flight limit', 1), ('issued_rate_per_second', 'Issued sample/s', 1), ('production_duration_ms', 'Production ms', 1),
+        ('log_count', 'Log', 1),
         ('rum_action_count', 'RUM action', 1), ('rum_resource_count', 'RUM resource', 1), ('rum_error_count', 'RUM error', 1)])
 
 

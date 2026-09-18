@@ -88,8 +88,10 @@ static NSString *Chart(NSDictionary *spec, NSArray *rows, BOOL timeline) {
         [html appendFormat:@"<line x1='%.1f' y1='%.1f' x2='1016' y2='%.1f' stroke='#edf0f3'/><text x='%.1f' y='%.1f' text-anchor='end' font-size='11' fill='#5f6368'>%@</text>",left,y,y,left-8,y+4,Escape(Axis(value,unit))];
     }
     [html appendFormat:@"<line x1='%.1f' y1='%.1f' x2='1016' y2='%.1f' stroke='#c9ced6'/><line x1='%.1f' y1='%.1f' x2='%.1f' y2='%.1f' stroke='#c9ced6'/>",left,ypos(0),ypos(0),left,top,left,top+height];
-    double slot=width/MAX(1,rows.count), barWidth=MAX(5,MIN(30,(slot-18)/MAX(1,series.count)-6));
-    double totalWidth=series.count*barWidth+(series.count-1)*6;
+    BOOL showValues = [spec[@"show_values"] boolValue];
+    double gap = showValues ? 14 : 6;
+    double slot=width/MAX(1,rows.count), barWidth=MAX(5,MIN(showValues ? 40 : 30,(slot-18)/MAX(1,series.count)-gap));
+    double totalWidth=series.count*barWidth+(series.count-1)*gap;
     for (NSUInteger s=0;s<series.count;s++) {
         NSDictionary *item=series[s]; NSMutableString *points=[NSMutableString new]; NSString *previous=nil;
         for (NSUInteger i=0;i<rows.count;i++) {
@@ -98,19 +100,25 @@ static NSString *Chart(NSDictionary *spec, NSArray *rows, BOOL timeline) {
             BOOL boundary=timeline && previous && ![previous isEqual:row[@"segment_id"]];
             if (timeline && (!valid || boundary) && points.length) { [html appendFormat:@"<polyline points='%@' fill='none' stroke='%@' stroke-width='2.3'/>",points,item[@"color"]]; [points setString:@""]; }
             previous=row[@"segment_id"];
-            double x=timeline ? left+[row[@"elapsed_ms"] doubleValue]/maxTime*width : left+slot*i+(slot-totalWidth)/2+s*(barWidth+6);
+            double x=timeline ? left+[row[@"elapsed_ms"] doubleValue]/maxTime*width : left+slot*i+(slot-totalWidth)/2+s*(barWidth+gap);
             if (!valid) { if (!timeline) [html appendFormat:@"<text x='%.1f' y='%.1f' text-anchor='middle' font-size='10' fill='#5f6368'>N/A</text>",x+barWidth/2,ypos(0)-5]; continue; }
             double value=[row[item[@"key"]] doubleValue]*[item[@"scale"] doubleValue], y=ypos(value);
             if (timeline) {
                 [points appendFormat:@"%.1f,%.1f ",x,y];
                 [html appendFormat:@"<circle cx='%.1f' cy='%.1f' r='1.5' fill='%@'><title>%.2f%@</title></circle>",x,y,item[@"color"],value,Escape(unit)];
-            } else [html appendFormat:@"<rect x='%.1f' y='%.1f' width='%.1f' height='%.1f' rx='2' fill='%@'><title>%@: %.2f%@</title></rect>",x,MIN(y,ypos(0)),barWidth,MAX(1,fabs(y-ypos(0))),item[@"color"],Escape(row[@"chart_id"]),value,Escape(unit)];
+            } else {
+                [html appendFormat:@"<rect x='%.1f' y='%.1f' width='%.1f' height='%.1f' rx='2' fill='%@'><title>%@: %.2f%@</title></rect>",x,MIN(y,ypos(0)),barWidth,MAX(1,fabs(y-ypos(0))),item[@"color"],Escape(row[@"chart_id"]),value,Escape(unit)];
+                if (showValues) [html appendFormat:@"<text x='%.1f' y='%.1f' text-anchor='middle' font-size='11' fill='#3c4043'>%.2f</text>",x+barWidth/2,value >= 0 ? y-7 : y+15,value];
+            }
         }
         if (timeline && points.length) [html appendFormat:@"<polyline points='%@' fill='none' stroke='%@' stroke-width='2.3'/>",points,item[@"color"]];
     }
     if (timeline) {
         for (int tick=0;tick<5;tick++) [html appendFormat:@"<text x='%.1f' y='%.1f' text-anchor='middle' font-size='11' fill='#5f6368'>%.1fs</text>",left+width*tick/4,top+height+24,maxTime*tick/4000];
-    } else for (NSUInteger i=0;i<rows.count;i++) [html appendFormat:@"<text x='%.1f' y='%.1f' text-anchor='middle' font-size='10' fill='#3c4043'>%@</text>",left+slot*(i+.5),top+height+27,Escape(rows[i][@"chart_id"])];
+    } else for (NSUInteger i=0;i<rows.count;i++) {
+        [html appendFormat:@"<text x='%.1f' y='%.1f' text-anchor='middle' font-size='11' fill='#3c4043'>%@</text>",left+slot*(i+.5),top+height+27,Escape(rows[i][@"chart_id"])];
+        if (rows[i][@"chart_detail"]) [html appendFormat:@"<text x='%.1f' y='%.1f' text-anchor='middle' font-size='10' fill='#5f6368'>%@</text>",left+slot*(i+.5),top+height+44,Escape(rows[i][@"chart_detail"])];
+    }
     [html appendString:@"</svg><div class='legend'>"];
     for (NSDictionary *item in series) {
         id last=nil; for (NSDictionary *row in rows) if (Numeric(row[item[@"key"]])) last=row[item[@"key"]];
@@ -138,6 +146,24 @@ static NSArray *ReadRows(NSURL *directory, NSDictionary *entry, NSString *name) 
 }
 
 @implementation PerfReport
++ (NSString *)groupedBars:(NSString *)title rows:(NSArray *)rows columns:(NSArray *)columns unit:(NSString *)unit {
+    if (!rows.count || !columns.count) return @"";
+    NSArray *colors = @[@"#2563eb",@"#f97316",@"#059669",@"#7c3aed"];
+    NSMutableArray *series = [NSMutableArray new], *labels = [NSMutableArray new];
+    for (NSUInteger i=0; i<columns.count; i++) {
+        NSArray *column = columns[i];
+        NSString *color = [column[0] isEqual:@"rate"] ? @"#64748b" : [column[0] isEqual:@"actual_rate"] ? @"#2563eb" : colors[i%colors.count];
+        [series addObject:@{@"key":column[0],@"label":column[1],@"scale":@(1/[column[2] doubleValue]),@"color":color}];
+    }
+    for (NSDictionary *row in rows) {
+        NSMutableDictionary *label = row.mutableCopy;
+        label[@"chart_id"] = row[@"scenario"] ?: row[@"label"] ?: @"N/A";
+        if (Numeric(row[@"rate"])) label[@"chart_detail"] = [NSString stringWithFormat:@"%@ · %@ sample/s",row[@"tier"] ?: @"load",row[@"rate"]];
+        [labels addObject:label];
+    }
+    return Chart(@{@"title":title,@"unit":unit,@"series":series,@"show_values":@YES,
+        @"note":@"Each group keeps its scenario and target load. Missing values are N/A."},labels,NO);
+}
 + (NSString *)scenarioCharts:(NSString *)section result:(NSDictionary *)result charts:(NSDictionary *)charts {
     NSMutableArray *scenarios = [NSMutableArray new];
     for (NSString *name in @[@"baseline",@"sdk_light",@"sdk_medium"]) {
@@ -208,6 +234,7 @@ static NSArray *ReadRows(NSURL *directory, NSDictionary *entry, NSString *name) 
     [html appendString:@"<p class='muted'>All main charts compare baseline → sdk_light → sdk_medium. Baseline uses the light-load SDK-off runs; the medium-load SDK-off control remains in the detail tables and matched-pair deltas.</p>"];
     [html appendString:@"<h2 id='stress'>Stress Evidence</h2>"];
     [html appendString:ChartGrid(charts[@"stress"],scenarios,NO)];
+    [html appendString:Table(groups,@[@[@"chart_id",@"Chart ID"],@[@"sample_target_count",@"Planned",@1],@[@"sample_attempted_count",@"Issued",@1],@[@"sample_completed_count",@"Completed",@1],@[@"sample_failed_count",@"Failed",@1],@[@"sample_not_started_count",@"Not started",@1],@[@"sample_backpressure_count",@"Capacity rejected",@1],@[@"sample_inflight_count",@"In flight",@1],@[@"sample_inflight_peak",@"Peak in flight",@1],@[@"max_inflight_samples",@"In-flight limit",@1],@[@"issued_rate_per_second",@"Issued sample/s",@1],@[@"production_duration_ms",@"Production ms",@1]])];
     [html appendString:@"<h2 id='resources'>Resource Evidence</h2><h3>Scenario Comparison</h3>"];
     [html appendString:ChartGrid(charts[@"resources"],scenarios,NO)];
     [html appendString:@"<h3>Estimated Overhead vs Baseline</h3><p class='muted'>Exploratory same-process deltas only. Each SDK run is matched to its recorded SDK-off case at the same load. CPU uses all active cores. Fresh-install performance eligibility is not established.</p>"];
