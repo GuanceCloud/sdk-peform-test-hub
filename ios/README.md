@@ -246,6 +246,10 @@ Run `pod install` after changing the Podfile to regenerate these build settings.
 
 Select `baseline`, `sdk_light`, or `sdk_medium` through the host runner and supply
 the JSON profile. The scene animation and HTTP workload run in all three cases.
+The animation stays in a fixed panel above the bottom safe area while setup and
+results scroll independently, keeping the animated view visible for Replay
+capture throughout a run on the test screen. Its size and motion are the same
+with the SDK enabled or disabled.
 Stop waits for producers and records the workload as stopped; backgrounding also
 stops production. A three-second drain observation does not authorize SDK shutdown:
 unverified SDK delivery remains `upload_pending` and blocks another case.

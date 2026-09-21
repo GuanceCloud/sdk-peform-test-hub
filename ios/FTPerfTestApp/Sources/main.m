@@ -69,9 +69,15 @@
     NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"FTPerfUIProfile"];
     self.config = [PerfConfig fromDictionary:saved ?: PerfConfig.defaultProfile error:nil] ?: [PerfConfig fromDictionary:PerfConfig.defaultProfile error:nil];
     UIScrollView *scroll = [UIScrollView new]; scroll.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:scroll];
+    // Keep the same visible Replay workload while configuration and results scroll.
+    UIStackView *animationPanel = [UIStackView new]; animationPanel.axis = UILayoutConstraintAxisVertical; animationPanel.spacing = 8;
+    animationPanel.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:animationPanel];
     UIStackView *stack = [UIStackView new]; stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 16; stack.translatesAutoresizingMaskIntoConstraints = NO; [scroll addSubview:stack];
     [NSLayoutConstraint activateConstraints:@[[scroll.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor], [scroll.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor],
-        [scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor], [scroll.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor],
+        [scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor], [scroll.bottomAnchor constraintEqualToAnchor:animationPanel.topAnchor constant:-12],
+        [animationPanel.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor constant:16],
+        [animationPanel.trailingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.trailingAnchor constant:-16],
+        [animationPanel.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor constant:-12],
         [stack.leadingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.leadingAnchor constant:16], [stack.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-16],
         [stack.topAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.topAnchor constant:16], [stack.bottomAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.bottomAnchor constant:-24],
         [stack.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-32]]];
@@ -105,8 +111,8 @@
     UIStackView *extras = [self card:stack];
     self.specialButton = [self button:@"UI and network checks" action:@selector(specialTests) filled:NO]; [extras addArrangedSubview:self.specialButton];
     UILabel *note = [self label:@"Open Test settings to adjust parameters or import a custom JSON profile." style:UIFontTextStyleFootnote]; note.textColor = UIColor.secondaryLabelColor; [extras addArrangedSubview:note];
-    self.sceneTitle = [self label:@"Same animation for baseline and SDK runs" style:UIFontTextStyleCaption1]; self.sceneTitle.textColor = UIColor.secondaryLabelColor; [stack addArrangedSubview:self.sceneTitle];
-    UIView *scene = [UIView new]; scene.backgroundColor = UIColor.tertiarySystemFillColor; scene.layer.cornerRadius = 16; [scene.heightAnchor constraintEqualToConstant:64].active = YES; [stack addArrangedSubview:scene];
+    self.sceneTitle = [self label:@"Same animation for baseline and SDK runs" style:UIFontTextStyleCaption1]; self.sceneTitle.textColor = UIColor.secondaryLabelColor; [animationPanel addArrangedSubview:self.sceneTitle];
+    UIView *scene = [UIView new]; scene.backgroundColor = UIColor.tertiarySystemFillColor; scene.layer.cornerRadius = 16; [scene.heightAnchor constraintEqualToConstant:64].active = YES; [animationPanel addArrangedSubview:scene];
     self.movingView = [[UIView alloc] initWithFrame:CGRectMake(12, 16, 32, 32)]; self.movingView.backgroundColor = UIColor.systemBlueColor; self.movingView.layer.cornerRadius = 9; [scene addSubview:self.movingView];
     self.animation = [CADisplayLink displayLinkWithTarget:self selector:@selector(animate:)]; self.animation.preferredFramesPerSecond = 60; [self.animation addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     [self loadLaunchConfiguration]; [self refreshConfig];
