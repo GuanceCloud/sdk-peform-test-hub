@@ -26,16 +26,14 @@ authorization prompt are handled, or the emulator is already running.
 
 ### 1.2 Enter The Android Project
 
-Repository root:
-
-```bash
-/path/to/ft-sdk-perform-test-hub
-```
+The examples use `/path/to/ft-sdk-perform-test-hub` as the repository root.
+Replace it with the absolute path to your local checkout, keeping the quotes
+in shell commands so paths containing spaces work.
 
 Android Gradle project:
 
 ```bash
-cd /path/to/ft-sdk-perform-test-hub/android/ft-perf-test-app
+cd "/path/to/ft-sdk-perform-test-hub/android/ft-perf-test-app"
 ```
 
 All commands below assume this directory unless stated otherwise.
@@ -396,7 +394,7 @@ adb pull /sdcard/Android/data/com.ft.perftest/files/ft-perf/<run_id>.zip ./perf-
 ## 12. Recommended Full Flow
 
 ```bash
-cd /path/to/ft-sdk-perform-test-hub/android/ft-perf-test-app
+cd "/path/to/ft-sdk-perform-test-hub/android/ft-perf-test-app"
 
 ./gradlew :perf-test-app:assembleDebug
 
@@ -418,7 +416,7 @@ python3 tools/perf/generate_perf_report.py --lang en
 During the run, external metrics can be collected from another terminal:
 
 ```bash
-cd /path/to/ft-sdk-perform-test-hub/android/ft-perf-test-app
+cd "/path/to/ft-sdk-perform-test-hub/android/ft-perf-test-app"
 DURATION_SECONDS=120 tools/perf/collect_android_metrics.sh <run_id>
 ```
 
