@@ -128,6 +128,15 @@ def verify_result(case,profile,launch,path,baseline_id):
     if Path(launch.get('run_dir','')).resolve()!=directory.resolve():
         raise device.DeviceError('Run directory differs from the original launch')
     data=load_run(directory);run=data['run'];summary=data['summary']
+    try:device.require_disposable_storage(run,summary)
+    except RuntimeError as error:raise device.DeviceError(str(error)) from error
+    isolation=run.get('isolation_evidence',{})
+    if (isolation.get('version')!=1 or isolation.get('launch_id')!=case['launch_id']
+            or isolation.get('sdk_initialized_before_run') is not False
+            or isolation.get('sdk_database_bytes_before_init')!=0
+            or isolation.get('replay_cache_present_before_init') is not False
+            or isolation.get('performance_runs_in_process')!=1):
+        raise device.DeviceError('Missing clean-start isolation evidence; rebuild the iOS app')
     if (run.get('platform')!='ios' or run.get('device',{}).get('simulator') is not False
             or run.get('build_type')!='release' or run.get('cache_isolation')!='fresh_install'
             or run.get('run_id')!=run_id or summary.get('status')!='completed'

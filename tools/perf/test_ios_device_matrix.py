@@ -41,6 +41,8 @@ class FakeRuns:
         case_id=env['FT_PERF_MATRIX_CASE_ID'];tier='medium' if 'medium' in case_id else 'light'
         run={'run_id':run_id,'platform':'ios','native_platform':'ios','device':{'simulator':False},
              'evidence_kind':'synthetic_report_fixture','build_type':'release','cache_isolation':'fresh_install',
+             'isolation_evidence':{'version':1,'launch_id':launch['launch_id'],'sdk_initialized_before_run':False,
+                                   'sdk_database_bytes_before_init':0,'replay_cache_present_before_init':False,'performance_runs_in_process':1},
              'matrix_case_id':case_id,'baseline_run_id':env.get('FT_PERF_BASELINE_RUN_ID'),
              'scenario':launch['scenario'],'sdk_version':profile['sdk_reference_version'],'requested_config':profile,
              'config':{'rate_per_second':profile['workload'][tier+'_rate_per_second']}}
@@ -60,6 +62,9 @@ class DeviceMatrixTests(unittest.TestCase):
         self.path=scheduler.plan(self.profile,'core',self.root/'matrix')
         self.app=self.root/'Host.app';self.app.mkdir();(self.app/'binary').write_bytes(b'signed-build-fixture')
         self.fake=FakeRuns();self.core=object();self.identifier=str(uuid.uuid4())
+        # Scheduler recovery fixtures model an external delivery gate. The real
+        # fail-closed gate is tested separately; no fixture claims SDK delivery.
+        self.enterContext(patch.object(device,'require_disposable_storage'))
         self.start=self.enterContext(patch.object(device,'start',side_effect=self.fake.start))
         self.collect=self.enterContext(patch.object(device,'collect',side_effect=self.fake.collect))
         self.enterContext(patch.object(device,'select_device'))
@@ -92,6 +97,12 @@ class DeviceMatrixTests(unittest.TestCase):
         self.assertFalse(self.start.called);self.assertFalse(self.core.call.called)
         device.save(profile_path,self.profile);matrix=scheduler.read(self.path);matrix['cases'][0]['rate']=21;device.save(self.path,matrix)
         with self.assertRaisesRegex(device.DeviceError,'changed'):self.execute()
+
+    def test_dirty_start_stops_before_next_case(self):
+        self.fake.mutate=lambda run, summary: run['isolation_evidence'].update(sdk_database_bytes_before_init=8757248)
+        with self.assertRaisesRegex(device.DeviceError,'isolation'):self.execute()
+        self.assertEqual(len(self.fake.starts),1)
+        self.assertFalse(self.report.called)
 
     def test_timeout_resume_collects_original_before_launching_next_pair(self):
         self.fake.timeout_once=True
@@ -143,6 +154,15 @@ class DeviceMatrixTests(unittest.TestCase):
         with self.assertRaisesRegex(device.DeviceError,'successfully'):self.execute()
         with self.assertRaisesRegex(device.DeviceError,'successfully'):self.execute()
         self.assertEqual(len(self.fake.starts),1)
+
+    def test_pending_upload_blocks_next_case_and_resume_never_relaunches(self):
+        def pending(run,summary):
+            if run['scenario']!='baseline':summary.update(status='upload_pending',workload_status='completed')
+        self.fake.mutate=pending
+        with self.assertRaisesRegex(device.DeviceError,'successfully'):self.execute()
+        with self.assertRaisesRegex(device.DeviceError,'successfully'):self.execute()
+        self.assertEqual(len(self.fake.starts),2)
+        self.assertEqual(scheduler.read(self.path)['cases'][2]['status'],'pending')
 
     def test_wrong_baseline_metadata_stops_before_following_pair(self):
         def mutate(run,summary):

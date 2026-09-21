@@ -6,16 +6,80 @@ physical-device performance gate. Profiles and private credentials are not copie
 to exported run artifacts.
 """
 import argparse
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import sys
 import time
+import uuid
+from upload_boundary import require_disposable_storage
 
 ROOT = Path(__file__).resolve().parents[2]
 BUNDLE = 'com.ft.perftest.ios'
+
+
+def resolve_device(identifier):
+    inventory = json.loads(command('xcrun', 'simctl', 'list', 'devices', 'booted', '--json'))
+    matches = [d['udid'] for devices in inventory['devices'].values() for d in devices
+               if d.get('state') == 'Booted' and (identifier == 'booted' or d.get('udid') == identifier)]
+    if len(matches) != 1:
+        raise RuntimeError('Select exactly one booted simulator by UDID')
+    return matches[0]
+
+
+def backup_history(root, destination):
+    if not root.exists():
+        return
+    # Never uninstall an active run or follow a link outside this app's history.
+    for path in [root, *root.rglob('*')]:
+        if path.is_symlink():
+            raise RuntimeError('Run history contains a symbolic link; refusing to uninstall')
+        if path.is_dir() and (path == root or (path / 'run.json').exists()):
+            if path == root:
+                continue
+            summary = path / 'summary.json'
+            if not summary.exists() or json.loads(summary.read_text()).get('status') not in ('completed', 'failed', 'stopped', 'interrupted'):
+                raise RuntimeError('Existing run is active or incomplete; finish/recover it before reinstalling')
+            require_disposable_storage(json.loads((path / 'run.json').read_text()), json.loads(summary.read_text()))
+    shutil.copytree(root, destination)
+    for source in root.rglob('*'):
+        if source.is_file() and source.read_bytes() != (destination / source.relative_to(root)).read_bytes():
+            raise RuntimeError('History backup verification failed; refusing to uninstall')
+
+
+def launch_environment(source, launch_id, fresh):
+    from run_device import launch_environment as device_environment
+    return {key.replace('DEVICECTL_CHILD_', 'SIMCTL_CHILD_', 1): value
+            for key, value in device_environment(source, launch_id, fresh).items()}
+
+
+def installed_apps(device):
+    # simctl listapps emits an OpenStep property list, not JSON.
+    raw = command('xcrun', 'simctl', 'listapps', device)
+    result = subprocess.run(['plutil', '-convert', 'json', '-o', '-', '--', '-'],
+                            input=raw, text=True, capture_output=True, timeout=10)
+    if result.returncode:
+        raise RuntimeError('Unsupported app inventory; refusing to reinstall')
+    apps = json.loads(result.stdout)
+    if not isinstance(apps, dict):
+        raise RuntimeError('Unsupported app inventory; refusing to reinstall')
+    return apps
+
+
+def require_empty_sdk_storage(container):
+    # History may have been deleted independently. Never let a missing report
+    # turn existing SDK storage into disposable data. File presence is a veto,
+    # not proof that any particular record is pending or delivered.
+    files = [container / 'Documents' / ('ZYFMDB.sqlite' + suffix)
+             for suffix in ('', '-wal', '-shm', '-journal')]
+    files.append(container / 'Library/Caches/com.ft')
+    if any(path.exists() or path.is_symlink() for path in files):
+        raise RuntimeError('Existing SDK storage has no complete delivery acknowledgement; refusing to uninstall')
 
 
 def command(*args, env=None):
@@ -32,7 +96,7 @@ def main():
     parser.add_argument('--profile', type=Path, default=ROOT / 'ios/configs/native-default.json')
     parser.add_argument('--scenario', choices=['baseline', 'sdk_light', 'sdk_medium'], default='sdk_light')
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--full-comparison', action='store_true', help='Run SDK off/light/medium in-app and export one comparison report (same-process isolation)')
+    mode.add_argument('--full-comparison', action='store_true', help='Run the host matrix with a fresh installation and process for every case')
     mode.add_argument('--compatibility', action='store_true', help='Run UIKit/WKWebView functional evidence instead of a performance workload')
     mode.add_argument('--network-probe', action='store_true', help='Run a Log-only or RUM+Trace transport probe; requires the matching profile and collector')
     parser.add_argument('--baseline-rate', type=int, default=20)
@@ -41,20 +105,44 @@ def main():
     parser.add_argument('--output', type=Path, default=ROOT / 'perf-results/ios-simulator')
     parser.add_argument('--stop-after', type=float, help='Terminate mid-run to verify interrupted recovery')
     args = parser.parse_args()
+    if args.full_comparison:
+        if args.stop_after is not None:
+            parser.error('--stop-after applies to a single run, not an isolated comparison')
+        matrix_command = [sys.executable, str(ROOT / 'ios/tools/run_simulator_matrix.py'),
+                          '--device', args.device, '--app', str(args.app), '--profile', str(args.profile),
+                          '--output', str(args.output)]
+        if args.seconds is not None:
+            matrix_command += ['--seconds', str(args.seconds)]
+        return subprocess.call(matrix_command)
     profile = json.loads(args.profile.read_text())
     if args.seconds:
         profile['workload']['duration_seconds'] = args.seconds
         profile['workload']['warmup_seconds'] = 1
+    # Performance runs must never inherit the preceding case's SDK storage.
+    args.fresh_install = args.fresh_install or not (args.compatibility or args.network_probe)
+    info = plistlib.loads((args.app / 'Info.plist').read_bytes())
+    if info.get('CFBundleIdentifier') != BUNDLE or info.get('DTPlatformName') != 'iphonesimulator':
+        raise RuntimeError('Expected the built iOS simulator performance app')
+    args.device = resolve_device(args.device)
+    lock_root = ROOT / 'perf-results/ios-simulator-locks'
+    lock_root.mkdir(parents=True, exist_ok=True)
+    with (lock_root / (hashlib.sha256(args.device.encode()).hexdigest() + '.lock')).open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError('Another test is using this simulator; refusing to replace its app') from error
+        return run_case(args, profile)
+
+
+def run_case(args, profile):
+    launch_id = str(uuid.uuid4())
     if args.fresh_install:
-        lookup = subprocess.run(['xcrun', 'simctl', 'get_app_container', args.device, BUNDLE, 'data'], capture_output=True, text=True, timeout=60)
-        if lookup.returncode == 0:
-            old_runs = Path(lookup.stdout.strip()) / 'Library/Application Support/ft-perf'
-            if old_runs.exists():
-                args.output.mkdir(parents=True, exist_ok=True)
-                for old in old_runs.iterdir():
-                    destination = args.output / old.name
-                    if not destination.exists():
-                        shutil.copytree(old, destination)
+        apps = installed_apps(args.device)
+        if BUNDLE in apps:
+            container = Path(command('xcrun', 'simctl', 'get_app_container', args.device, BUNDLE, 'data'))
+            require_empty_sdk_storage(container)
+            backup_history(container / 'Library/Application Support/ft-perf',
+                           args.output / 'history-before-reinstall' / launch_id)
             command('xcrun', 'simctl', 'uninstall', args.device, BUNDLE)
     command('xcrun', 'simctl', 'install', args.device, str(args.app))
     container = Path(command('xcrun', 'simctl', 'get_app_container', args.device, BUNDLE, 'data'))
@@ -62,31 +150,26 @@ def main():
     profile_path.parent.mkdir(parents=True, exist_ok=True)
     profile_path.write_text(json.dumps(profile))
     run_root = container / 'Library/Application Support/ft-perf'
-    previous = set(run_root.iterdir()) if run_root.exists() else set()
-    environment = os.environ.copy()
-    for key, value in os.environ.items():
-        if key.startswith('FT_PERF_'):
-            environment['SIMCTL_CHILD_' + key] = value
-    environment['SIMCTL_CHILD_FT_PERF_CACHE_ISOLATION'] = 'fresh_install' if args.fresh_install else 'preserved'
-    mode_args = ['--full-comparison'] if args.full_comparison else ['--network-probe'] if args.network_probe else ['--compatibility'] if args.compatibility else []
+    environment = launch_environment(os.environ, launch_id, args.fresh_install)
+    status_path = container / 'Documents' / ('ft-perf-launch-' + launch_id + '.json')
+    mode_args = ['--network-probe'] if args.network_probe else ['--compatibility'] if args.compatibility else []
     command('xcrun', 'simctl', 'launch', '--terminate-running-process', args.device, BUNDLE,
             '--config', str(profile_path), '--scenario', args.scenario, '--baseline-rate', str(args.baseline_rate), '--autostart', *mode_args, env=environment)
     budget = profile['workload']['duration_seconds'] + profile['workload']['warmup_seconds'] + 35
-    if args.full_comparison:
-        cases = 4 * profile['workload']['repetitions']
-        budget = cases * budget + (cases - 1) * profile['workload']['cooldown_seconds']
     deadline = time.monotonic() + (55 if args.compatibility or args.network_probe else budget)
     started = time.monotonic(); directory = None; summary = None
     while time.monotonic() < deadline:
-        if run_root.exists():
-            fresh = set(run_root.iterdir()) - previous
-            if fresh:
-                directory = sorted(fresh)[-1]
-                summary_path = directory / 'summary.json'
-                if summary_path.exists():
-                    summary = json.loads(summary_path.read_text())
-                    if summary.get('status') != 'running':
-                        break
+        if status_path.exists():
+            from run_device import check_status
+            status = check_status(json.loads(status_path.read_text()), launch_id)
+            directory = run_root / status['run_id']
+            summary_path = directory / 'summary.json'
+            if summary_path.exists():
+                summary = json.loads(summary_path.read_text())
+                if summary.get('run_id') != status['run_id']:
+                    raise RuntimeError('Summary belongs to another launch')
+                if summary.get('status') != 'running':
+                    break
         if args.stop_after and directory and time.monotonic()-started >= args.stop_after:
             command('xcrun', 'simctl', 'terminate', args.device, BUNDLE)
             command('xcrun', 'simctl', 'launch', args.device, BUNDLE)
@@ -94,15 +177,25 @@ def main():
         time.sleep(.25)
     else:
         raise RuntimeError('Run did not finalize before timeout; inspect app status (invalid configuration or runtime failure)')
+    # Pending uploads keep their process and original container. Export only the
+    # run evidence; never treat its successful copy as permission to uninstall.
+    run = json.loads((directory / 'run.json').read_text())
+    try:
+        require_disposable_storage(run, summary)
+        disposable = summary['status'] != 'upload_pending'
+    except RuntimeError:
+        disposable = False
+    if disposable:
+        command('xcrun', 'simctl', 'terminate', args.device, BUNDLE)
     args.output.mkdir(parents=True, exist_ok=True)
     destination = args.output / directory.name
     shutil.copytree(directory, destination)
-    if args.full_comparison:
-        report = str(destination / 'report.html') if (destination / 'report.html').exists() else 'Unavailable after interruption; open this comparison in app History to rebuild.'
-    else:
-        report = command(sys.executable, str(ROOT / 'tools/perf/generate_report.py'), str(destination))
-    print(json.dumps({'run_dir': str(destination), 'status': summary['status'], 'report': report}, indent=2))
-    return 0 if summary['status'] in ('completed', 'interrupted') else 1
+    report = command(sys.executable, str(ROOT / 'tools/perf/generate_report.py'), str(destination))
+    print(json.dumps({'run_dir': str(destination), 'status': summary['status'], 'report': report,
+                      'workload_status': summary.get('workload_status', summary['status']),
+                      'upload_completion': summary.get('upload_completion'),
+                      'sdk_storage_retained': not disposable}, indent=2))
+    return 0 if disposable and summary['status'] in ('completed', 'interrupted') else 1
 
 
 if __name__ == '__main__':

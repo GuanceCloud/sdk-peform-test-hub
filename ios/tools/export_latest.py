@@ -15,7 +15,7 @@ from run_device import BUNDLE, ROOT, CoreDevice, DeviceError, select_device
 
 HISTORY = 'Library/Application Support/ft-perf'
 RUN_ID = re.compile(r'\d{13}-(?:comparison-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
-TERMINAL = {'completed', 'stopped', 'failed', 'interrupted'}
+TERMINAL = {'completed', 'stopped', 'failed', 'interrupted', 'upload_pending'}
 
 
 def read_object(path):

@@ -3,6 +3,42 @@
 #import "PerfMetrics.h"
 #import "PerfComparison.h"
 #import "RunStore.h"
+#import "SDKAdapter.h"
+
+@interface PerfRunner (UploadBoundaryTests)
+- (void)finish:(NSString *)status;
+@end
+@interface PerfUploadFixtureAdapter : SDKAdapter
+@property BOOL shutDownCalled, flushed;
+@end
+@implementation PerfUploadFixtureAdapter
+- (BOOL)started { return YES; }
+- (void)flush { self.flushed = YES; }
+- (void)shutdown { self.shutDownCalled = YES; }
+@end
+
+@interface PerfUploadBoundaryTests : XCTestCase
+@end
+@implementation PerfUploadBoundaryTests
+- (void)testCompletedWorkloadRetainsUploaderAndNeverClaimsDelivery {
+    NSURL *parent = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+    RunStore *store = [[RunStore alloc] initWithRunID:@"fixture" parentDirectory:parent];
+    PerfRunner *runner = [PerfRunner new];
+    PerfUploadFixtureAdapter *adapter = [PerfUploadFixtureAdapter new];
+    [runner setValue:store forKey:@"store"]; [runner setValue:adapter forKey:@"adapter"];
+    [runner setValue:@YES forKey:@"hasStartedSDK"];
+    [runner setValue:[@{@"start_time_ms":@1,@"performance_eligible":@NO} mutableCopy] forKey:@"metadata"];
+    [runner finish:@"completed"];
+    NSDictionary *summary = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:[store.directory URLByAppendingPathComponent:@"summary.json"]] options:0 error:nil];
+    XCTAssertEqualObjects(summary[@"workload_status"], @"completed");
+    XCTAssertEqualObjects(summary[@"status"], @"upload_pending");
+    XCTAssertEqualObjects(summary[@"upload_completion"][@"status"], @"unverified");
+    XCTAssertEqualObjects(summary[@"upload_completion"][@"pending_event_count"], NSNull.null);
+    XCTAssertEqualObjects(summary[@"upload_completion"][@"safe_to_clear_sdk_storage"], @NO);
+    XCTAssertTrue(adapter.flushed); XCTAssertFalse(adapter.shutDownCalled);
+    [NSFileManager.defaultManager removeItemAtURL:parent error:nil];
+}
+@end
 
 @interface PerfMeasurementTests : XCTestCase
 @end

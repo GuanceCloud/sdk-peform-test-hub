@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import uuid
+from upload_boundary import require_disposable_storage
 
 ROOT=Path(__file__).resolve().parents[2]
 BUNDLE='com.ft.perftest.ios'
@@ -26,7 +27,7 @@ from validate_configs import validate
 RUN_ID=re.compile(r'\d{13}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
 RUNTIME_KEYS=('FT_PERF_DATAKIT_URL','FT_PERF_DATAWAY_URL','FT_PERF_CLIENT_TOKEN','FT_PERF_RUM_APP_ID',
               'FT_PERF_HTTP_URL','FT_PERF_HTTP_WORKLOAD_ID','FT_PERF_MATRIX_CASE_ID','FT_PERF_BASELINE_RUN_ID')
-TERMINAL=('completed','failed','stopped','interrupted')
+TERMINAL=('completed','failed','stopped','interrupted','upload_pending')
 
 
 class DeviceError(RuntimeError):pass
@@ -103,6 +104,10 @@ def verify_history_backup(backup):
             summary=directory/'summary.json'
             if not summary.is_file() or json.loads(summary.read_text()).get('status') not in TERMINAL:
                 raise DeviceError('Existing run is active or incomplete; finish/recover it before requesting a fresh install')
+            run_path=directory/'run.json'
+            try:
+                require_disposable_storage(json.loads(run_path.read_text()) if run_path.exists() else {},json.loads(summary.read_text()))
+            except RuntimeError as error:raise DeviceError(str(error)) from error
 
 
 def check_status(value,launch_id):
@@ -246,6 +251,7 @@ def main():
                 if args.app:check_app(args.app.resolve())
                 print(json.dumps({'status':'ready','device_id':args.device,'app_checked':args.app is not None,'acceptance_status':'pending'}));return 0
             if not args.app:parser.error('--app is required for a new physical-device run')
+            args.fresh_install = args.fresh_install or not (args.compatibility or args.network_probe)
             args.app=args.app.resolve();profile=json.loads(args.profile.read_text());validate(profile)
             reject_unknown_fields(profile,json.loads((ROOT/'ios/configs/native-default.json').read_text()))
             if profile.get('platform')!='ios':raise DeviceError('Expected an iOS profile')

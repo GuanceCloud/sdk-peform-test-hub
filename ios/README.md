@@ -19,21 +19,48 @@ distinguishes completed, stopped and failed results, with start/end times and a
 direct result/export action. Completion means the run ended, not that G1 or
 backend ingestion passed.
 
-**Full comparison** runs SDK off, light and medium with one Start click and
-creates one on-device HTML report. Each repetition has four measurements: off at
-the light rate, off at the medium rate, SDK light and SDK medium. All off cases
-are collected first, before any SDK initialization; SDK cases are then paired
-with their same-rate, same-repetition baseline. Duration, warmup, repetitions and
-cooldown use the Test settings form. Defaults produce 12 cases (3 repetitions).
+**Performance isolation:** launch performance cases from the computer-side runner.
+Every case requires a fresh installation and process, including each baseline and
+each repetition. Reinstallation is allowed only when the preceding installation
+has no unverified SDK delivery. A history/report backup is not a backup or an
+acknowledgement of pending SDK data. Native startup rejects reused processes, earlier SDK
+initialization, leftover SDK database files and Replay caches. `run.json` records
+`isolation_evidence`, including the launch ID and pre-initialization checks.
+The matrix refuses missing, dirty or mismatched isolation evidence; rebuild older
+app binaries before running it.
 
-The app must be freshly opened before a full comparison if any SDK test has
-already run in the current process. iOS cannot safely undo all SDK hooks or
-restart its own process. This in-app workflow preserves SDK caches and records
-`same_process_preserved` and `performance_eligible=false`; use the external
-physical-device matrix for isolated acceptance runs. Stopping or backgrounding
-the app stops the sequence, preserves completed/partial data and writes a partial
-report. A killed process is marked interrupted on reopening; History rebuilds its
-report on demand and does not silently resume tests.
+**Upload boundary:** stopping the workload does not mean uploading has finished.
+The host stops generating work, pauses native Replay capture (keeping upload
+alive), closes the RUM view, and then flushes. Drain activity belongs to that
+same run and is excluded from measured-phase performance statistics.
+`workload_status`, `upload_completion` and `upload_boundary.json` record these
+separate boundaries. Unknown pending/acknowledged event counts remain null.
+
+The pinned SDK exposes no whole-run delivery completion callback. A flush return,
+three-second observation, empty SQLite file/queue, or successful workload request
+cannot establish full delivery; some non-2xx responses also remove SDK records.
+Consequently an SDK performance case currently ends observation as
+`upload_pending`, even when `workload_status=completed`. The uploader and original
+SDK storage remain alive, the runner exports measurement evidence, and the matrix
+stops before the next case. Reinstallation also refuses legacy SDK performance
+records without delivery evidence. Offline runs follow the same preservation rule.
+Automatic continuation after SDK cases requires a reliable SDK completion hook
+or independent reconciliation covering Log, RUM and Replay; that integration is
+not available yet. Do not manually relabel pending data as confirmed to continue.
+
+**Full comparison** is now executed by the host matrix, because iOS cannot safely
+undo SDK hooks or restart its own process. The in-app button explains how to use
+the computer-side runner instead of starting the old shared-process sequence.
+Each repetition pairs baseline 20/s → SDK light and baseline 80/s → SDK medium;
+defaults produce 12 isolated cases and one combined report. Use
+`python3 ios/tools/run_simulator.py --full-comparison` for the simulator or
+`ios/tools/run_device_matrix.py` for a physical device. Duration, warmup,
+repetitions and cooldown come from the supplied profile.
+
+Previously exported `same_process_preserved` reports remain readable in History;
+they are exploratory and are not retroactively converted into isolated results.
+Simulator device-interface traffic still includes unrelated host activity; clean
+test storage does not make Device Network an SDK-only traffic measurement.
 
 **View results** opens the comparison report (CPU, footprint, callback FPS,
 throughput and matched baseline deltas). Completed repeats use medians; failed
@@ -217,12 +244,12 @@ The Podfile also raises dependency deployment targets below iOS 15 to the host
 minimum, avoiding unsupported iOS 12 simulator targets in newer Xcode versions.
 Run `pod install` after changing the Podfile to regenerate these build settings.
 
-Select `baseline`, `sdk_light`, or `sdk_medium`; edit the JSON parameters and tap
-Start. The scene animation and HTTP workload run in all three cases. Stop waits
-for cancellation and writes `stopped`; backgrounding also stops the current run.
-After initializing SDK, relaunch before another clean baseline. No crash/ANR
-trigger exists. A fixed 3-second drain observation precedes shutdown; it does not
-prove that all SDK data was uploaded.
+Select `baseline`, `sdk_light`, or `sdk_medium` through the host runner and supply
+the JSON profile. The scene animation and HTTP workload run in all three cases.
+Stop waits for producers and records the workload as stopped; backgrounding also
+stops production. A three-second drain observation does not authorize SDK shutdown:
+unverified SDK delivery remains `upload_pending` and blocks another case.
+No crash/ANR trigger exists.
 
 Use a controlled HTTP fixture server for measurements. The default example.com
 request is suitable for a functional check only and includes external network wait.
@@ -287,10 +314,12 @@ Use a controlled workload reachable from the iPhone and provide the same runtime
 `FT_PERF_*` variables described below; a Mac loopback URL does not address the Mac
 from a physical iPhone.
 
-`--fresh-install` first backs up this test app's run history, then reinstalls to
-clear SDK caches. A failed backup or active/incomplete run prevents uninstall.
+`--fresh-install` first checks delivery boundaries and backs up this test app's
+run history, then reinstalls only when storage can be discarded. A failed backup,
+active/incomplete run or unverified SDK delivery prevents uninstall.
 If the app is installed but its history directory is not yet readable, launch it
-normally first. The default preserves caches. Every launch starts a new process,
+normally first. Performance runs always reinstall; functional probes preserve
+caches unless `--fresh-install` is supplied. Every launch starts a new process,
 so a baseline does not inherit installed SDK hooks from the preceding process.
 `--compatibility` and `--network-probe` select the existing functional probes.
 
@@ -558,7 +587,7 @@ response size and behavior for paired comparisons; endpoint presence alone canno
 establish equivalence. Do not put private values in shell history or checked-in JSON.
 
 The default CLI invocation runs **one** scenario. `--full-comparison` instead
-runs the in-app comparison and exports its native report:
+runs the isolated host matrix and exports its aggregate report:
 
 ```sh
 python3 ios/tools/run_simulator.py --full-comparison

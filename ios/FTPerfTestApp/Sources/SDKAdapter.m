@@ -101,6 +101,12 @@ static BOOL PerfSDKInitializedInProcess = NO;
     [FTExternalDataManager.sharedManager stopResourceWithKey:key];
 }
 - (BOOL)hasReplayContext { return [FTRumSessionReplay.sharedInstance currentExternalRUMContext] != nil; }
+- (void)pauseReplayRecording {
+    if (self.started && self.effective[@"FTSessionReplayConfig"]) {
+        // Pause production while keeping Replay storage and uploading alive.
+        [FTRumSessionReplay.sharedInstance setExternalRecorderActive:YES forOwner:@"perf-upload-drain"];
+    }
+}
 - (void)flush { if (self.started) [FTSDKAgent.sharedInstance flushSyncData]; }
 - (void)shutdown { if (self.started) [FTSDKAgent shutDown]; _started = NO; }
 @end

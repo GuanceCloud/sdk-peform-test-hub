@@ -13,6 +13,7 @@
 - (void)startResource:(NSString *)key;
 - (void)finishResource:(NSString *)key request:(NSURLRequest *)request response:(NSURLResponse *)response data:(NSData *)data error:(NSError *)error start:(double)start end:(double)end;
 - (BOOL)hasReplayContext;
+- (void)pauseReplayRecording;
 - (void)flush;
 - (void)shutdown;
 @end

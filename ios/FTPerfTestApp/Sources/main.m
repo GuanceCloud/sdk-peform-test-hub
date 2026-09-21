@@ -175,7 +175,7 @@
     NSString *kind = [self.mode isEqual:@"network"] ? @"Network check" : [self.mode isEqual:@"compatibility"] ? @"UI compatibility check" : @"Performance test";
     self.moduleSummary.text = [NSString stringWithFormat:@"%@\n%@",kind,self.scenario.selectedSegmentIndex == 0 && [self.mode isEqual:@"performance"] ? @"SDK off · matched workload" : [modules componentsJoinedByString:@" · "]];
     if (full) {
-        self.moduleSummary.text = [NSString stringWithFormat:@"SDK off → Light → Medium\nRepeats: %@ · Cases: %@ · Cooldown: %@ s\nTwo matched off loads are collected first. One report includes all cases.",work[@"repetitions"],@([work[@"repetitions"] integerValue]*4),work[@"cooldown_seconds"]];
+        self.moduleSummary.text = [NSString stringWithFormat:@"Isolated comparison · Run from computer\nRepeats: %@ · Cases: %@ · Cooldown: %@ s\nEach case needs a fresh installation and process. The computer-side runner creates the combined report.",work[@"repetitions"],@([work[@"repetitions"] integerValue]*4),work[@"cooldown_seconds"]];
     }
     if (![self.mode isEqual:@"performance"]) self.configSummary.text = @"Functional check · excluded from performance matrix";
 }
@@ -212,6 +212,13 @@
 }
 - (void)startRun {
     if (self.active || [self anyRunning]) return;
+    for (NSURL *directory in RunStore.history) {
+        NSData *data = [NSData dataWithContentsOfURL:[directory URLByAppendingPathComponent:@"summary.json"]];
+        NSDictionary *summary = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        if ([summary[@"status"] isEqual:@"upload_pending"] || [summary[@"upload_completion"][@"status"] isEqual:@"unverified"]) {
+            [self startError:@"A previous run is awaiting upload verification. Its SDK storage is retained; do not start another test or reinstall until delivery is resolved."]; return;
+        }
+    }
     NSError *error; if (![self.config validateConnection:&error]) { [self startError:error.localizedDescription]; return; }
     self.comparison = nil;
     if ([self.mode isEqual:@"performance"] && self.runMode.selectedSegmentIndex == 1) { [self startComparison]; return; }
@@ -243,14 +250,7 @@
     [self.ticker invalidate]; if (self.active) self.ticker = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(refreshRun) userInfo:nil repeats:YES];
 }
 - (void)startComparison {
-    [self.view endEditing:YES]; self.stopping = NO; self.generation++; self.lastSummary = nil; self.activeStore = nil;
-    self.resultButton.hidden = YES; self.resultSummary.hidden = YES; self.progress.progress = 0;
-    self.uiStarted = NSDate.date; self.uiStartedMonotonic = PerfNow(); self.comparison = [PerfComparison new];
-    __weak typeof(self) weakSelf = self;
-    self.comparison.progress = ^{ if (weakSelf.activeStore) [weakSelf refreshRun]; };
-    NSError *error;
-    if (![self.comparison start:self.config error:&error]) { [self startError:error.localizedDescription]; self.comparison = nil; return; }
-    self.activeStore = self.comparison.store; self.active = YES; [self setControlsRunning:YES]; [self refreshRun];
+    [self startError:@"Independent comparison cases require a fresh installation and process for every run. Start the full comparison from the computer-side iOS matrix runner, then open its combined report."];
 }
 - (void)setControlsRunning:(BOOL)running {
     self.startButton.hidden = running; self.stopButton.hidden = !running; self.stopButton.enabled = !self.stopping;
@@ -304,6 +304,12 @@
         if (!completed) self.progress.progress = self.comparison.fraction;
     }
     self.resultButton.hidden = NO;
+    if ([status isEqual:@"upload_pending"]) {
+        self.stateLabel.text = @"Upload awaiting verification";
+        self.stateLabel.textColor = UIColor.systemOrangeColor;
+        self.status.text = @"Workload collection has ended, but complete SDK delivery is unverified. Uploading may continue. Storage is retained and the next test is blocked.";
+        self.startButton.enabled = NO;
+    }
     UIButtonConfiguration *configuration = self.startButton.configuration; configuration.title = @"Start another test"; self.startButton.configuration = configuration;
     UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,self.stateLabel.text);
 }

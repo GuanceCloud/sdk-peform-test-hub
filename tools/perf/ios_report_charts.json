@@ -276,7 +276,7 @@
           "scale": 1
         }
       ],
-      "note": "Device-wide en*/pdp_ip* interface counters, including other apps. VPN/loopback/peer-to-peer interfaces are excluded to avoid double counting. Interface changes and counter resets create gaps."
+      "note": "Environment context only: device-wide en*/pdp_ip* interface counters include other apps and simulator host traffic. Fresh test installations do not isolate these counters; they cannot establish SDK upload overhead. VPN/loopback/peer-to-peer interfaces are excluded to avoid double counting. Interface changes and counter resets create gaps."
     },
     {
       "title": "Run Output Size",

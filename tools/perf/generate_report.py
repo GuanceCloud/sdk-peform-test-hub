@@ -261,7 +261,9 @@ def generate(path, baseline_path=None, lang="en"):
     evidence = {'generator_version': GENERATOR_VERSION, 'measurement_contract': contract(run),
                 'duration_statistics': [duration_statistics(row, run.get('platform')) for row in data['stress'] if row.get('phase') == 'complete'],
                 'disk_statistics': observation_summary(data['resource_samples']),
-                'aggregation': 'single_run_duration_weighted_mean_and_peak', 'run_id': run['run_id'], 'resource_statistics': resources, 'frame_statistics': frames, 'comparison': pair}
+                'aggregation': 'single_run_duration_weighted_mean_and_peak', 'run_id': run['run_id'], 'resource_statistics': resources, 'frame_statistics': frames, 'comparison': pair,
+                'workload_status': summary.get('workload_status', summary.get('status')),
+                'upload_completion': summary.get('upload_completion')}
     evidence['sdk_transport'] = summarize_transport(data['sdk_transport_receipts'], run['run_id'])
     (path / 'report_summary.json').write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + '\n')
     compatibility_only = run.get('run_kind') == 'compatibility'
@@ -272,6 +274,15 @@ def generate(path, baseline_path=None, lang="en"):
                 '<div class="data-note">Simulator/debug runs are functional evidence only. Missing measurements are N/A. API returns and workload HTTP success do not prove SDK ingestion.</div>']
     if run.get('evidence_kind') == 'synthetic_report_fixture':
         sections.insert(1, '<p class="notice">Synthetic report fixtures only. These values are not device measurements.</p>')
+    boundary = summary.get('upload_completion')
+    if isinstance(boundary, dict):
+        sections += ['<h2>Upload boundary</h2>',
+                     table([{'workload_status': summary.get('workload_status'), **boundary}],
+                           [('workload_status', 'Workload status'), ('status', 'Delivery status'),
+                            ('workload_end_time_ms', 'Workload ended (epoch ms)'), ('pending_event_count', 'Pending events'),
+                            ('acknowledged_event_count', 'Acknowledged events'), ('safe_to_clear_sdk_storage', 'Safe to clear SDK storage'),
+                            ('reason', 'Evidence / limitation')]),
+                     '<p class="data-note">Workload end is not upload completion. Drain traffic belongs to this run and is excluded from measured-phase performance statistics. Unverified delivery blocks the next case and retains the original SDK storage; exporting this report does not back up or acknowledge pending SDK data.</p>']
     if not compatibility_only:
         footprint = resources['memory_phys_footprint_bytes']['avg']
         sections += [cards([
