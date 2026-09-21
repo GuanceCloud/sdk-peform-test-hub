@@ -27,6 +27,13 @@ policy before changing iOS project settings.
 
 ## Documentation Model
 
+New platform/framework projects and changes to configuration, measurements, or
+reports must follow the repository-wide
+[Performance project standard](docs/performance-project-standard.md) and
+[New project onboarding template](docs/new-performance-project-template.md).
+These define the target contract and migration gates; they do not imply that
+existing SDKs have independently switchable modules or that migration is complete.
+
 - Root [README.md](README.md): repository overview, platform index, and common
   navigation.
 - Platform README files: platform-specific setup, build, run, export, and report

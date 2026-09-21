@@ -2,6 +2,38 @@
 
 Guidance for coding agents working in this repository.
 
+## Cross-Platform Project Contract (Required)
+
+Before creating a platform/framework host, adding a scenario, changing performance
+parameters, or changing result/report formats, read
+[Performance project standard](docs/performance-project-standard.md).
+Use [New project template](docs/new-performance-project-template.md) for onboarding.
+These are repository-wide requirements; the Android guidance below is platform-specific.
+
+- Write all engineering documentation in English, including READMEs, standards,
+  design notes, implementation guidance, and onboarding records. Generated report
+  localization is separate and may retain supported language options.
+
+- Separate operating system (`platform`) from integration framework (`framework`).
+- SDKs are independent implementations. Do not assume independently switchable
+  modules, additive costs, identical sampling semantics, or a common SDK API.
+  Declare capabilities and actual applied configuration; unsupported requests fail
+  before device operations. Missing adapters are not missing SDK capabilities.
+- Reuse the shared runner vocabulary and normalization. Keep common parameter
+  names, units, defaults, and precedence aligned across CLI, profiles, and host UI.
+  Put SDK/platform-specific configuration in explicit namespaced extensions.
+- Preserve raw artifacts. Normalize them into a versioned shared report model;
+  HTML, Word, and in-app reports must use the same metrics, comparisons, status,
+  and section order. Do not introduce a new independent report calculation path.
+- New projects must document capability mappings, parameter mappings, measurement
+  provenance, baseline eligibility, acceptance evidence, and unsupported features.
+- The standard is a target contract, not a claim of completed migration. Existing
+  runs remain readable; migrate adapters explicitly rather than relabeling old data.
+- Keep guidance under root `docs/`. These two normative documents are intentional
+  shared exceptions to the local-doc convention; include them explicitly with
+  `git add -f docs/performance-project-standard.md docs/new-performance-project-template.md`
+  when preparing a commit. Other local docs remain ignored.
+
 ## Project Snapshot
 
 This repository contains a standalone Android performance test host app for the
