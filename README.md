@@ -102,7 +102,7 @@ output separates sample, SDK call-fragment and HTTP durations, with scope, count
 quantile method. Legacy api_call fields retain their platform-specific meaning.
 Legacy or mismatched runs remain readable but cannot establish isolated SDK overhead.
 
-Detailed local guidance: [measurement contract](docs/en/measurement-contract-p0.md).
+Shared requirements: [Result and measurement contract](docs/performance-project-standard.md#5-result-and-measurement-contract).
 
 ## Performance report presentation
 

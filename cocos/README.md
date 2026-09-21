@@ -10,7 +10,7 @@ Physical-device measurements have not run: the iOS acceptance gate remains pendi
 - [Standalone profile](configs/standalone-default.json)
 - [Replay presets](configs/replay-presets.json)
 - [iOS acceptance workflow](../ios/README.md#ios-acceptance-gate)
-- [Configuration and report design](../docs/zh/ios-cocos-performance-design.md)
+- [Shared configuration and report requirements](../docs/performance-project-standard.md)
 
 | Control | Values | Applied to |
 | --- | --- | --- |

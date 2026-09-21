@@ -6,7 +6,8 @@ UIKit/WKWebView functional navigation and bridge probes are available separately
 Physical-device acceptance and the full compatibility/network matrix remain
 pending. Simulator results do not satisfy the iOS performance gate.
 
-Start here: [iOS → Cocos configuration and report design](../docs/zh/ios-cocos-performance-design.md).
+Shared configuration and reporting requirements: [Performance project standard](../docs/performance-project-standard.md).
+For the framework host, see the [Cocos guide](../cocos/README.md).
 
 ## App configuration and run status
 
@@ -930,4 +931,4 @@ Legacy or mismatched runs remain readable but cannot establish isolated SDK over
 
 App comparison CPU uses active-core normalization; displayed timings use ms.
 
-Detailed local guidance: [measurement contract](../docs/en/measurement-contract-p0.md).
+Shared requirements: [Result and measurement contract](../docs/performance-project-standard.md#5-result-and-measurement-contract).

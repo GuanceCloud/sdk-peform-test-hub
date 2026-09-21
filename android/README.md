@@ -373,7 +373,7 @@ Legacy or mismatched runs remain readable but cannot establish isolated SDK over
 
 Android accepts the persisted intent extra warmup_seconds (default 0).
 
-Detailed local guidance: [measurement contract](../docs/en/measurement-contract-p0.md).
+Shared requirements: [Result and measurement contract](../docs/performance-project-standard.md#5-result-and-measurement-contract).
 
 ### Parallel load scheduling
 
