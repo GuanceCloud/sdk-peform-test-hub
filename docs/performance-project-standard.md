@@ -206,6 +206,36 @@ Metrics must follow these rules:
 
 ## 6. Report Contract
 
+This contract and the metric rules in Section 5 apply to every generated
+performance report in this repository, across all of the following dimensions:
+
+- Hosts: Android, iOS, Cocos and every future platform/framework integration.
+- Presentations: HTML, Word, in-app reports and any additional export format.
+- Operations: single runs, baseline comparisons, repeated runs, matrices,
+  compatibility checks and other specialized reports.
+- Entry points: shared tools, platform-specific scripts, app export actions,
+  automated workflows and one-off report generators.
+- Uses: actual runs, previews, demos and sample reports, in every supported
+  language and output location.
+
+Preview status does not permit alternate metric calculations, missing-data
+semantics, baseline eligibility, status decisions or section order. Identify
+synthetic/sample inputs and limitations visibly; a preview cannot establish
+performance acceptance. Unsupported or unavailable sections retain their place
+with an explicit reason. Formatting and pagination may adapt to each medium.
+
+Normative requirements live in this tracked standard. Reusable implementation,
+templates and assets live with the maintained report tools. Local preview bundles
+are ignored artifacts; their names and source platform do not restrict this
+contract's scope. Use `perf-results/<platform-or-framework>/report-preview-<topic>/`
+for retained previews, preserving internal case/run IDs and relative references.
+
+This clarification does not certify existing generators or rewrite historical
+artifacts. Inventory generation entry points, record gaps and migrate explicitly
+under Section 8. For the same normalized input and options, verify agreement on
+numbers, units, missing values, comparisons, statuses and conclusions across
+supported presentations, including preview generation.
+
 Use one shared report data model and calculation path. HTML, Word, and in-app
 reports are presentations of that model. Reuse normalization, comparison, and
 presentation assets in `tools/perf`. Pagination and interaction may differ, but

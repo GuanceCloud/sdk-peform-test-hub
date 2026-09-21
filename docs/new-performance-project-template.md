@@ -75,12 +75,15 @@ by default.
 
 ## 6. Shared Report Integration
 
+- Generation entry points and formats, including platform scripts, app exports,
+  previews and sample generators; known contract gaps and migration work: TODO.
 - Shared report model, generator, styles, and translations: TODO.
 - Field sources and N/A behavior for the eight required sections: TODO.
 - Specialized metric extensions: TODO.
 - Threshold version, applicable targets, and noise handling: TODO;
   absent thresholds imply inconclusive.
 - Supported HTML/Word/in-app outputs and consistency evidence: TODO.
+- Preview/sample provenance labels and consistency with production report paths: TODO.
 - Links between reports, raw data, and reproduction commands: TODO.
 
 ## 7. Acceptance Record
@@ -92,6 +95,7 @@ by default.
 | Build and export smoke checks | TODO | TODO | TODO |
 | Reports for valid/failed/unsupported/missing-data fixtures | TODO | TODO | TODO |
 | Numbers and statuses consistent across output formats | TODO | TODO | TODO |
+| All generation entry points covered, including previews and sample reports | TODO | TODO | TODO |
 | Invalid baseline rejection and legacy compatibility | TODO | TODO | TODO |
 | Repeated target-device measurements and isolation evidence | TODO | TODO | TODO |
 | Delivery evidence and pending-upload preservation | TODO | TODO | TODO |

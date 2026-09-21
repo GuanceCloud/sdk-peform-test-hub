@@ -105,7 +105,7 @@ empty directories or relocate working entry points solely to match a diagram.
 ## Cross-Platform Project Contract (Required)
 
 Before creating a platform/framework host, adding a scenario, changing performance
-parameters, or changing result/report formats, read
+parameters, generating a report (including a preview), or changing result/report formats, read
 [Performance project standard](docs/performance-project-standard.md).
 Use [New project template](docs/new-performance-project-template.md) for onboarding.
 These are repository-wide requirements; the Android guidance below is platform-specific.
@@ -135,6 +135,27 @@ These are repository-wide requirements; the Android guidance below is platform-s
   `git add -f docs/performance-project-standard.md docs/new-performance-project-template.md`
   when preparing a commit. Other documents remain local unless individually
   selected as durable project guidance.
+
+### Report Scope (All Platforms and Outputs)
+
+- Sections 5 and 6 of the performance project standard govern every performance
+  report: Android, iOS, Cocos and future hosts; HTML, Word, in-app and future
+  formats; single runs, comparisons, matrices, previews and sample reports.
+  Shared tools, platform scripts, app exports and one-off generators must follow
+  the same metric definitions, comparisons, status rules and section order.
+- Output directory, language, device type and preview/demo status do not narrow
+  that scope. For identical inputs and options, output formats must agree on
+  values, missing data, eligibility and conclusions. Label synthetic inputs and
+  preview limitations; never treat sample output as performance acceptance.
+- Keep normative rules, reusable templates/assets and calculation logic in
+  tracked project files. A local preview directory is an example artifact, not
+  the specification or a separate calculation path.
+- Name retained preview artifacts `perf-results/<platform-or-framework>/report-preview-<topic>/`.
+  The platform component identifies the sample's provenance, not the scope of
+  the report standard. Preserve case/run IDs and relative paths inside the bundle.
+- Record each generation entry point's coverage and known gaps. Existing reports
+  remain readable and unchanged; a scope declaration alone does not establish
+  implementation compliance. Apply explicit migration and consistency checks.
 
 ## Project Snapshot
 
