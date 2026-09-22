@@ -99,12 +99,14 @@ def validate(config):
         number(sdk['rum']['sessionOnErrorSampleRate'], 0, 1, 'RUM error sample')
         require(sdk['rum']['sampleRate'] > 0 or sdk['replay']['sampleRate'] == 0,
                 'normal Replay recording requires a sampled RUM session')
+        number(workload.get('producer_count', 8), 1, 32, 'producer_count', True)
+        number(workload.get('max_inflight_samples', 256), 1, 4096, 'max_inflight_samples', True)
         require(workload['thread_count'] == 1, 'Cocos JS producer runs on one engine thread')
         for key, low, high in (('duration_seconds', 1, 1800), ('warmup_seconds', 0, 60),
                                ('cooldown_seconds', 0, 120), ('repetitions', 1, 20),
                                ('light_rate_per_second', 1, 500), ('medium_rate_per_second', 1, 500)):
             number(workload[key], low, high, key, True)
-        require(config['engine']['scene'] in ('static_ui', 'moving_2d', 'battle_3d'), 'invalid engine scene')
+        require(config['engine']['scene'] in ('static_ui', 'moving_2d', 'node_churn', 'battle_3d'), 'invalid engine scene')
         require(config['engine']['dynamic_resolution'] is False, 'adaptive resolution must be off')
         number(config['engine']['seed'], 0, 2147483647, 'seed', True)
         require(sdk['sdk']['debug'] is False, 'debug logging must remain off')

@@ -49,10 +49,17 @@ class CocosRegistrationTests(unittest.TestCase):
                'requested_config': requested, 'effective_config': {'sdk': effective, 'engine': p['engine']}, 'engine': p['engine'],
                'http_workload_id': 'synthetic-controlled', 'config': {'duration_seconds': 60, 'rate_per_second': 20, 'thread_count': 1,
                     'enable_log': True, 'enable_rum': True, 'enable_trace': True, 'enable_session_replay': case['replay_enabled']}}
+        run['config'].update(producer_count=8, max_inflight_samples=256)
+        run['measurement_contract'].update(collector_version='cocos-p1-v2',
+            scheduler='cocos_js_logical_lanes_bounded_no_extra_wait_v1', workload_revision='cocos-async-scenes-v2',
+            execution_model='single_engine_thread_logical_lanes_async_http', producer_count=8, max_inflight_samples=256,
+            http_fixture='synthetic-controlled')
         (directory / 'run.json').write_text(json.dumps(run))
         (directory / 'summary.json').write_text(json.dumps({'run_id': identifier, 'status': 'completed'}))
         cpu = (10, 12, 15)[index % 3] if cpu is None else cpu
-        rows = {'stress': [dict(run_id=identifier, scenario=case['scenario'], phase='complete', value=1200, duration_ms=60000)],
+        rows = {'stress': [dict(run_id=identifier, scenario=case['scenario'], phase='complete', value=1200, duration_ms=60000,
+                    sample_target_count=1200, sample_attempted_count=1200, sample_completed_count=1200, sample_failed_count=0,
+                    sample_not_started_count=0, sample_backpressure_count=0, sample_inflight_count=0, sample_inflight_peak=4)],
                 'compatibility': [], 'resource_samples': [dict(run_id=identifier, phase='measured', sample_interval_ms=1000,
                    cpu_process_pct_total=cpu, memory_phys_footprint_bytes=1048576) for _ in range(60)],
                 'frame_samples': [dict(run_id=identifier, phase='measured', source='synthetic-test', frame_count=3600,
@@ -85,6 +92,18 @@ class CocosRegistrationTests(unittest.TestCase):
         before = self.manifest.read_bytes()
         self.attach(8, self.root / 'synthetic-8')
         self.assertEqual(self.manifest.read_bytes(), before)
+
+    def test_async_registration_rejects_legacy_scheduler_and_nonconserving_counts(self):
+        path = self.fixture(0)
+        original = json.loads((path/'run.json').read_text())
+        for key,value in [('scheduler','legacy_platform_specific'),('producer_count',3),('http_fixture','another')]:
+            run=copy.deepcopy(original); run['measurement_contract'][key]=value
+            (path/'run.json').write_text(json.dumps(run))
+            with self.assertRaisesRegex(ValueError,'measurement identity'): self.attach(0,path)
+        (path/'run.json').write_text(json.dumps(original))
+        row=json.loads((path/'stress.jsonl').read_text()); row['sample_completed_count']=1199
+        (path/'stress.jsonl').write_text(json.dumps(row)+'\n')
+        with self.assertRaisesRegex(ValueError,'conserve'): self.attach(0,path)
 
     def test_pending_real_ios_audit_cannot_be_replaced_by_a_status_file(self):
         path = self.fixture(0)

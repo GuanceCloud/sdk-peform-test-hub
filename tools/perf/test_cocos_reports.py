@@ -1,0 +1,271 @@
+"""Cocos report regression fixtures are synthetic and never device evidence."""
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from generate_report import generate
+from generate_matrix_report import summarize, render
+from report_details import cocos_scene_statistics
+from test_report_details import write_fixture
+from measurement_contract import pairing_reasons
+
+class CocosReportTests(unittest.TestCase):
+    def test_scene_operation_aggregation_has_no_preset_inference(self):
+        self.assertTrue(all(v is None for v in cocos_scene_statistics([]).values()))
+        rows=[dict(phase='warmup',created_nodes=999),dict(phase='measured',created_nodes=8,destroyed_nodes=8,
+            active_nodes=80,transform_updates=4800,scene_update_duration_count=60,
+            scene_update_duration_avg_ns=1e6,scene_update_duration_p99_ns=2e6),
+            dict(phase='measured',created_nodes=16,scene_update_duration_count=30,scene_update_duration_avg_ns=4e6,
+            scene_update_duration_p99_ns=7e6)]
+        stats=cocos_scene_statistics(rows)
+        self.assertEqual(stats['cocos_created_nodes'],24)
+        self.assertEqual(stats['cocos_scene_update_mean_ms'],2)
+        self.assertEqual(stats['cocos_scene_update_window_p99_max_ms'],7)
+
+    def test_failed_cocos_run_preserves_failure_counts_in_single_and_matrix_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=write_fixture(Path(tmp),'failed',scenario='sdk_medium',rate=80)
+            file=directory/'run.json'; run=json.loads(file.read_text());run['platform']='cocos';file.write_text(json.dumps(run))
+            file=directory/'stress.jsonl'; event=json.loads(file.read_text())
+            event.update(sample_target_count=80,sample_attempted_count=80,sample_completed_count=0,sample_failed_count=80,
+                sample_inflight_count=0,sample_not_started_count=0,completed_rate_per_second=0,issued_rate_per_second=80,
+                http_failure_count=80)
+            file.write_text(json.dumps(event)+'\n')
+            generate(directory)
+            html=(directory/'report.html').read_text()
+            self.assertIn('Cocos Scene Evidence',html)
+            self.assertIn('Completed sample/s',html)
+            result=summarize([directory]);self.assertFalse(result['groups'])
+            self.assertEqual(result['excluded'][0]['metrics']['actual_rate_per_second'],0)
+            self.assertEqual(result['excluded'][0]['metrics']['sample_failed_count'],80)
+            self.assertIn('Excluded Run Load Evidence',render(result))
+
+    def test_cocos_concurrency_and_collector_identity_cannot_mix(self):
+        run={'platform':'cocos','measurement_contract':{'version':1,'scheduler':'cocos-js',
+            'producer_count':8,'max_inflight_samples':256,'collector_version':'v2','execution_model':'logical','http_fixture':'fixture'}}
+        for key in ('producer_count','max_inflight_samples','collector_version','execution_model','http_fixture'):
+            other=copy.deepcopy(run);other['measurement_contract'][key]='changed'
+            self.assertTrue(any(key in reason for reason in pairing_reasons(run,other)))
+
+class CocosTripletTests(unittest.TestCase):
+    def test_unmeasured_sdk_timing_has_explanation_without_a_fake_axis(self):
+        from cocos_report_presentation import scenario_panels, panel_specs, render_specs
+        groups=[self.group('baseline',20),self.group('sdk_light',20),self.group('sdk_medium',80)]
+        for g in groups:
+            g['conditions']['synthetic_fixture']={'sdk_call_duration':'not_modeled'}
+        panel=scenario_panels(groups)[0]
+        spec=panel_specs(panel,'stress')[3]
+        result=render_specs([spec])
+        self.assertEqual(result.count('>Not measured</text>'),2)
+        self.assertIn('>SDK off</text>',result)
+        self.assertIn('mock SDK calls do not advance',result)
+        self.assertIn('moving_2d',result)
+        self.assertNotIn('<rect',result)
+        self.assertNotIn('1.08',result)
+
+    def test_incomplete_triplet_explains_missing_scenarios_on_each_chart(self):
+        from cocos_report_presentation import scenario_panels, panel_specs, render_specs
+        panel=scenario_panels([self.group('sdk_light',20,scene='node_churn')])[0]
+        result=render_specs(panel_specs(panel,'stress'))
+        self.assertEqual(result.count('Missing or ambiguous matching runs: baseline, sdk_medium.'),6)
+        self.assertEqual(result.count('class="chart-context muted"'),6)
+
+    def group(self, scenario, rate, replay=False, scene='moving_2d', native='ios'):
+        return {'conditions': {'platform':'cocos','native_platform':native,'scenario':scenario,
+            'requested_engine':{'scene':scene,'target_fps':60,'quality':'medium'},
+            'effective_config':{'engine':{'scene':scene},'sdk':{'enabled':scenario!='baseline'}},
+            'replay_enabled':replay, 'config':{'rate_per_second':rate,'enable_session_replay':replay},
+            'workload':{'light_rate_per_second':20,'medium_rate_per_second':80}},
+            'metrics': {'actual_rate_per_second':{'median':rate},
+                        'memory_phys_footprint_bytes':{'median':1024},
+                        'memory_phys_footprint_bytes_max':{'median':1024,'max':2048}},
+            'paired_deltas':{},'run_ids':[]}
+
+    def test_three_slots_separate_scene_platform_replay_and_medium_baseline(self):
+        from cocos_report_presentation import scenario_panels, panel_specs, render_specs
+        groups=[self.group('baseline',20),self.group('baseline',80),self.group('sdk_light',20),
+                self.group('sdk_medium',80),self.group('sdk_light',20,True),self.group('sdk_medium',80,True),
+                self.group('sdk_light',20,scene='node_churn'),self.group('sdk_light',20,native='android')]
+        panels=scenario_panels(groups)
+        self.assertEqual(len(panels),4)
+        self.assertEqual(panels[0]['identifiers'],['C1','C3','C4'])
+        self.assertEqual(panels[1]['identifiers'],['C1','C5','C6'])
+        self.assertEqual(panels[2]['identifiers'],[None,'C7',None])
+        self.assertEqual(panels[3]['identifiers'],[None,'C8',None])
+        spec=panel_specs(panels[0],'stress')[0]
+        self.assertEqual(spec['labels'],['baseline','sdk_light','sdk_medium'])
+        self.assertEqual(spec['series'][0]['values'],[20,20,80])
+        memory=panel_specs(panels[0],'resources')[1]
+        self.assertEqual(memory['series'][1]['values'],[2048/1048576]*3)
+        network=panel_specs(panels[0],'resources')[2]
+        html=render_specs([network])
+        for label in ('baseline','sdk_light','sdk_medium','N/A'):
+            self.assertIn(label,html)
+        self.assertNotIn('<rect',html)
+        self.assertIn('2.16 KiB',render_specs([memory]))
+
+    def test_ambiguous_variant_never_silently_selected(self):
+        from cocos_report_presentation import scenario_panels
+        a=self.group('sdk_light',20); b=copy.deepcopy(a)
+        b['conditions']['effective_config']['sdk']={'changed':True}
+        panel=scenario_panels([self.group('baseline',20),a,b])[0]
+        self.assertIsNone(panel['selected'][1])
+
+    def test_uid_rates_are_intervals_not_lifetime_totals(self):
+        from cocos_report_presentation import uid_rates
+        rows=[dict(phase='warmup',elapsed_ms=1000,sample_interval_ms=1000,network_uid_rx_bytes=1000,network_uid_tx_bytes=2000),
+              dict(phase='measured',elapsed_ms=2000,sample_interval_ms=1000,network_uid_rx_bytes=3048,network_uid_tx_bytes=2512),
+              dict(phase='measured',elapsed_ms=3000,sample_interval_ms=1000,network_uid_rx_bytes=10),
+              dict(phase='measured',elapsed_ms=5000,sample_interval_ms=1000,network_uid_rx_bytes=5010)]
+        original=copy.deepcopy(rows); result=uid_rates(rows)
+        self.assertIsNone(result[0]['network_uid_rx_bytes_per_sec'])
+        self.assertEqual(result[1]['network_uid_rx_bytes_per_sec'],2048)
+        self.assertEqual(result[1]['network_uid_tx_bytes_per_sec'],512)
+        self.assertIsNone(result[2]['network_uid_rx_bytes_per_sec'])
+        self.assertIsNone(result[2]['network_uid_tx_bytes_per_sec'])
+        self.assertIsNone(result[3]['network_uid_rx_bytes_per_sec'])
+        self.assertEqual(rows,original)
+
+    def test_android_uid_counters_reach_three_scenario_network_chart(self):
+        from cocos_report_presentation import scenario_panels, panel_specs
+        with tempfile.TemporaryDirectory() as tmp:
+            paths=[]
+            for name,scenario,rate,multiplier in [('base','baseline',20,1),('light','sdk_light',20,2),('medium','sdk_medium',80,4)]:
+                path=write_fixture(Path(tmp),name,scenario= scenario,rate=rate)
+                file=path/'run.json'; run=json.loads(file.read_text())
+                run.update(platform='cocos',native_platform='android')
+                run['requested_config'].update(replay_enabled=False,workload={'light_rate_per_second':20,'medium_rate_per_second':80})
+                file.write_text(json.dumps(run))
+                rows=[dict(run_id=name,phase='warmup' if ms==0 else 'measured',elapsed_ms=ms,sample_interval_ms=500,
+                           network_uid_rx_bytes=100000+ms*multiplier*2,network_uid_tx_bytes=200000+ms*multiplier)
+                      for ms in (0,500,1000)]
+                (path/'resource_samples.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
+                paths.append(path)
+            original=(paths[0]/'resource_samples.jsonl').read_bytes()
+            summary=summarize(paths); panels=scenario_panels(summary['groups'])
+            self.assertEqual(len(panels),1)
+            network=panel_specs(panels[0],'resources')[2]
+            self.assertEqual(network['title'],'Scenario App UID Network')
+            self.assertEqual(network['series'][0]['values'],[3000,6000,12000])
+            self.assertEqual(network['series'][1]['values'],[3000,6000,12000])
+            self.assertEqual((paths[0]/'resource_samples.jsonl').read_bytes(),original)
+
+class CocosFrameEvidenceTests(unittest.TestCase):
+    def test_missing_or_invalid_frame_counts_do_not_imply_smooth_rendering(self):
+        from generate_report import summarize_frames
+        from cocos_report_presentation import frame_rows
+        rows = [dict(phase='warmup', frame_count=900, foreground_duration_ms=1000, slow_frame_count=900),
+                dict(phase='measured', frame_count=60, foreground_duration_ms=1000,
+                     frame_times_ms=[10, 20, 30]),
+                dict(phase='measured', foreground_duration_ms=1000)]
+        original = copy.deepcopy(rows)
+        result = summarize_frames(rows)
+        self.assertEqual(result['render_fps'], 60)
+        self.assertEqual(result['foreground_duration_ms'], 1000)
+        self.assertIsNone(result['slow_frame_ratio'])
+        transformed = frame_rows(rows)
+        self.assertIsNone(transformed[1]['slow_frame_ratio_pct'])
+        self.assertIsNone(transformed[2]['render_fps'])
+        self.assertEqual(transformed[1]['frame_time_p99_ms'], 30)
+        self.assertEqual(rows, original)
+        for slow in (-1, 61, True):
+            rows[1]['slow_frame_count'] = slow
+            self.assertIsNone(summarize_frames(rows)['slow_frame_ratio'])
+        rows[1]['slow_frame_count'] = 0
+        self.assertEqual(summarize_frames(rows)['slow_frame_ratio'], 0)
+
+    def test_frame_timelines_keep_warmup_and_run_boundaries_separate(self):
+        from cocos_report_presentation import frame_rows, frame_timeline_grid
+        from ios_report_presentation import align_samples
+        samples = [dict(phase='warmup', elapsed_ms=1000, sample_interval_ms=1000, frame_count=1, foreground_duration_ms=1000),
+                   dict(phase='measured', elapsed_ms=2000, sample_interval_ms=1000, frame_count=60,
+                        foreground_duration_ms=1000, slow_frame_count=6, frame_times_ms=[16, 40]),
+                   dict(phase='measured', elapsed_ms=3000, sample_interval_ms=1000, frame_count=30,
+                        foreground_duration_ms=1000, slow_frame_count=0, frame_times_ms=[33])]
+        aligned = align_samples([(name, name, frame_rows(samples)) for name in ('baseline', 'sdk_light')])
+        self.assertEqual(len(aligned), 4)
+        self.assertEqual([r['elapsed_ms'] for r in aligned], [1000, 2000, 3000, 4000])
+        self.assertEqual(aligned[0]['slow_frame_ratio_pct'], 10)
+        html = frame_timeline_grid(aligned)
+        self.assertIn('Effective target FPS', html)
+        self.assertIn('N/A', html)
+        # FPS, P99, slow ratio: one polyline for each run, never one bridging runs.
+        self.assertEqual(html.count('<polyline'), 6)
+
+    def test_android_single_report_uses_pss_and_frame_timelines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = write_fixture(Path(tmp), 'cocos-android')
+            path = directory / 'run.json'
+            run = json.loads(path.read_text()); run.update(platform='cocos', native_platform='android')
+            path.write_text(json.dumps(run))
+            path = directory / 'resource_samples.jsonl'
+            rows = [json.loads(line) for line in path.read_text().splitlines()]
+            for row in rows:
+                row.pop('memory_phys_footprint_bytes'); row['memory_pss_kb'] = 2048
+            path.write_text(''.join(json.dumps(row)+'\n' for row in rows))
+            generate(directory)
+            html = (directory/'report.html').read_text()
+            self.assertIn('2,097,152 bytes (2 MiB)', html)
+            self.assertIn('App UID Network</h4>', html)
+            self.assertIn('Cocos Frame and Scene Timelines</h3>', html)
+            self.assertIn('Frame Interval Tail</h4>', html)
+            self.assertNotIn('Physical footprint</div>', html)
+
+    def test_frame_comparison_preserves_three_slots_and_missing_values(self):
+        from cocos_report_presentation import scenario_panels, panel_specs, render_specs
+        group = CocosTripletTests().group('sdk_light',20)
+        group['metrics'].update(frame_time_p95_ms={'median': 17}, frame_time_p99_ms={'median': 42},
+                                slow_frame_ratio={'median': .1})
+        specs = panel_specs(scenario_panels([group])[0], 'frames')
+        self.assertEqual(specs[1]['series'][0]['values'], [None, 10, None])
+        self.assertEqual(specs[0]['series'][1]['values'], [None, 42, None])
+        self.assertIn('Missing or ambiguous matching runs: baseline, sdk_medium.', render_specs(specs))
+
+class ReplayPayloadTests(unittest.TestCase):
+    def test_payload_rates_and_drain_have_separate_denominators(self):
+        from replay_evidence import replay_statistics
+        rows = [dict(phase='warmup', image_payload_bytes=999999),
+                dict(phase='measured', image_saved_count=2, image_payload_bytes=1048576,
+                     segment_payload_bytes=524288, observation_window_ms=30000),
+                dict(phase='measured', image_saved_count=0, image_payload_bytes=0,
+                     segment_payload_bytes=0, observation_window_ms=30000),
+                dict(phase='drain', image_payload_bytes=100, segment_payload_bytes=200,
+                     observation_window_ms=3000)]
+        stats = replay_statistics(rows)
+        self.assertEqual(stats['replay_generated_observed_mib_per_min'], 1.5)
+        self.assertEqual(stats['replay_image_payload_bytes'], 1048576)
+        self.assertEqual(stats['replay_segment_payload_bytes'], 524288)
+        self.assertEqual(stats['replay_drain_image_payload_bytes'], 100)
+        self.assertEqual(stats['replay_drain_segment_payload_bytes'], 200)
+        self.assertIsNone(stats['replay_image_mib_per_min'])
+        self.assertIsNone(stats['replay_upload_bytes'])
+        self.assertAlmostEqual(stats['replay_observed_saved_fps'], 2/60)
+
+    def test_missing_or_invalid_payload_does_not_become_zero(self):
+        from replay_evidence import replay_statistics
+        for value in (None, -1, True, float('nan'), float('inf')):
+            stats = replay_statistics([dict(phase='measured', image_payload_bytes=100,
+                segment_payload_bytes=value, observation_window_ms=1000)])
+            self.assertIsNone(stats['replay_generated_payload_bytes'])
+            self.assertIsNone(stats['replay_generated_observed_mib_per_min'])
+            self.assertIsNotNone(stats['replay_image_observed_mib_per_min'])
+        stats = replay_statistics([dict(phase='measured', image_payload_bytes=0,
+            segment_payload_bytes=0, observation_window_ms=1000, image_saved_count=0)])
+        self.assertEqual(stats['replay_generated_observed_mib_per_min'], 0)
+        self.assertIsNone(replay_statistics([])['replay_generated_observed_mib_per_min'])
+
+    def test_single_and_matrix_reports_expose_same_replay_metrics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_fixture(Path(tmp), 'replay-payload')
+            f = path/'run.json'; run=json.loads(f.read_text());run['platform']='cocos';f.write_text(json.dumps(run))
+            row=dict(run_id='replay-payload',phase='measured',image_saved_count=2,
+                     image_payload_bytes=1048576,segment_payload_bytes=524288,observation_window_ms=60000)
+            (path/'replay_samples.jsonl').write_text(json.dumps(row)+'\n')
+            single=generate(path); matrix=summarize([path])
+            self.assertEqual(single['replay_statistics']['replay_generated_observed_mib_per_min'],1.5)
+            self.assertEqual(matrix['groups'][0]['metrics']['replay_generated_observed_mib_per_min']['median'],1.5)
+            for html in ((path/'report.html').read_text(),render(matrix,[path])):
+                self.assertIn('Replay Payload and Upload Evidence',html)
+                self.assertIn('not upload traffic',html)
+                self.assertIn('Replay segment bytes',html)

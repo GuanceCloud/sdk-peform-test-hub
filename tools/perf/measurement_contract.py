@@ -27,7 +27,7 @@ def duration_statistics(row, platform):
         stats = {key: row.get(f'{prefix}_{key}') for key in
                  ('count', 'avg_ns', 'p95_ns', 'p99_ns', 'scope', 'quantile_method',
                   'relative_error_bound', 'absolute_error_floor_ns')}
-        stats['availability_reason'] = None if stats['scope'] else 'Not collected with an explicit scope'
+        stats['availability_reason'] = row.get(f'{prefix}_availability_reason') or (None if stats['scope'] else 'Not collected with an explicit scope')
         result[prefix] = stats
     if not row.get('measurement_contract_version'):
         # Historical Android api_call is a whole producer iteration. Historical
@@ -56,6 +56,10 @@ def pairing_reasons(a, b):
                 'warmup_seconds', 'drain_seconds', 'workload_revision'):
         if key not in left or left.get(key) != right.get(key):
             reasons.append(f'Different or missing measurement contract {key}')
+    if a.get('platform') == 'cocos' or b.get('platform') == 'cocos':
+        for key in ('collector_version', 'execution_model', 'producer_count', 'max_inflight_samples', 'http_fixture'):
+            if left.get(key) != right.get(key):
+                reasons.append(f'Different Cocos measurement contract {key}')
     for key in ('build_type', 'build_identity', 'sdk_version'):
         if not a.get(key) or a.get(key) != b.get(key):
             reasons.append(f'Different or missing {key}')

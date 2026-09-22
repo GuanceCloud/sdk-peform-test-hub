@@ -2,13 +2,15 @@
 import html
 import json
 from pathlib import Path
-from report_presentation import finite
+from report_presentation import finite, chart_number
 
 CHARTS = json.loads(Path(__file__).with_name('ios_report_charts.json').read_text())
 SCENARIOS = ('baseline', 'sdk_light', 'sdk_medium')
 
 
 def axis(value, unit):
+    if unit in (' KiB', ' B') or 0 < abs(value) < 0.1:
+        return chart_number(value, unit)
     if unit == ' B/s':
         return f'{value / 1024:.2f} KiB/s' if abs(value) >= 1024 else f'{value:.2f} B/s'
     return (f'{value:.1f}' if unit == ' MiB' else f'{value:.0f}') + unit

@@ -32,9 +32,9 @@ Private connection fields are supplied at runtime, excluded from metadata,
 and hidden before recorder startup until shutdown. Use synthetic data and a
 controlled HTTP fixture with a stable workload identity.
 
-`static_ui` and `moving_2d` are implemented. Actual particle counts and render
+`static_ui`, `moving_2d` and `node_churn` are implemented. Actual particle counts and render
 settings are recorded; unsupported 2D shadows/postprocessing are identified.
-`battle_3d`, Creator 2.4, Hybrid tuning and automatic Cocos matrix execution remain
+`battle_3d`, Creator 2.4, Hybrid tuning and automatic fresh-install matrix execution remain
 extensions. Native lifecycle, recording and export behavior require device checks.
 
 ## Plan and import a matrix
@@ -50,7 +50,24 @@ python3 cocos/tools/plan_matrix.py plan --suite replay --output perf-results/coc
 python3 cocos/tools/plan_matrix.py plan --suite engine --output perf-results/cocos-engine-plan
 ```
 
-Defaults target both native platforms, light workload and three repetitions.
+Use `full` to combine every suite in one plan. Unlike the individual suites,
+`full` defaults to both light and medium workload tiers, so Android and iOS each
+need only one command:
+
+```sh
+python3 cocos/tools/plan_matrix.py plan --suite full --platforms android \
+  --output perf-results/cocos-android-full
+python3 cocos/tools/plan_matrix.py plan --suite full --platforms ios \
+  --output perf-results/cocos-ios-full
+```
+
+Each single-platform full plan contains 666 pending cases with the default three
+repetitions. Passing `--tiers light` explicitly narrows a full plan when a smaller
+preparation run is needed. These two commands only create immutable plans. The
+native commands below run a separate current-profile full comparison; they do
+not consume this 666-case plan or provide automatic fresh-install matrix execution.
+
+Individual suites default to both native platforms, light workload and three repetitions.
 Core produces 18 cases. Replay scans 4 capture FPS values × 3 image presets
 (216 cases including the SDK-off reference for each variant). Engine scans
 30/60 game FPS × 3 game quality presets (108 cases). `extended` explicitly adds
@@ -155,7 +172,7 @@ cd cocos/creator3/build/ios/ios/proj
 pod install
 xcodebuild -workspace FTPerfCocos.xcworkspace -scheme FTPerfCocos-mobile \
   -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
-  -derivedDataPath ../../DeviceData CODE_SIGNING_ALLOWED=NO build
+  -derivedDataPath ../../DeviceData CODE_SIGNING_ALLOWED=NO IPHONEOS_DEPLOYMENT_TARGET=15.0 build
 ```
 
 Run Pods after CMake, which rewrites the Xcode project. Select your signing team
@@ -193,9 +210,74 @@ then copy the gate again. The first run marks the installation used; subsequent
 runs report preserved caches. Relaunching does not clear SDK caches.
 
 Start executes one workload, separating warmup, measurement and a three-second
-drain. Stop cancels the active HTTP request; backgrounding stops the run. The next
+drain. Stop cancels all in-flight HTTP requests and waits for one-shot completion callbacks; backgrounding stops the run. The next
 launch marks unfinished runs interrupted. History shows the path; Export latest
 creates ZIP with an iOS share sheet or Android path for `adb pull`.
+
+### Run a full comparison in one launch
+
+Select **Mode: full** before Start to run every scenario for the currently loaded
+engine and Replay configuration. With Replay configured, each repetition runs
+six cases: SDK-off light, SDK-off medium, SDK light without/with Replay, and SDK
+medium without/with Replay. A valid Replay-less profile runs the four SDK-off and
+SDK-on cases instead. All SDK-off cases run before SDK initialization. The
+configured repetition count and cooldown are honored; Stop or backgrounding
+cancels the remaining queue.
+
+Restart the process before full mode if a prior SDK-enabled case ran. This flow
+preserves SDK caches in one installation, so it is exploratory same-process
+evidence and does not replace the fresh-install physical acceptance matrix.
+The verified iOS gate and private runtime connection values are still required.
+
+Use the same runner for a single scenario or a full comparison. Full comparison
+is a mode flag, not a separate script. The runner validates and installs the
+app, stages the profile and gate, launches it, waits for every case, pulls only
+the new run directories, and generates the report.
+
+Export the private runtime values once:
+
+```sh
+export FT_PERF_DATAKIT_URL='https://<test-datakit>'
+export FT_PERF_RUM_APP_ID='<platform-rum-app-id>'
+export FT_PERF_HTTP_URL='https://<controlled-workload-fixture>'
+export FT_PERF_HTTP_WORKLOAD_ID='<stable-fixture-id>'
+```
+
+Run all current-profile comparison cases on Android:
+
+```sh
+python3 cocos/tools/run.py \
+  --platform android \
+  --device "$ANDROID_SERIAL" \
+  --app <path-to-integrated.apk> \
+  --ios-gate <path-to-verified-ios-gate.json> \
+  --full-comparison
+```
+
+Run the same full comparison on a signed physical-device iOS build:
+
+```sh
+python3 cocos/tools/run.py \
+  --platform ios \
+  --device "$IOS_DEVICE_ID" \
+  --app <path-to-signed-iphoneos.app> \
+  --ios-gate <path-to-verified-ios-gate.json> \
+  --full-comparison
+```
+
+Omit `--full-comparison` to run one case through this same entry point; choose it
+with `--scenario baseline|sdk_light|sdk_medium`, `--replay on|off`, and optional
+`--baseline-rate`. Add `--fresh-install` to isolate the comparison as a whole
+from an earlier installation. It does not reinstall between the cases inside a
+full comparison; those cases intentionally retain same-process caches. Before
+uninstalling, the runner backs up and verifies existing run history; a failed or
+incomplete backup aborts the reinstall.
+
+The controller reads runtime values into in-memory private fields. On Android,
+the runner transfers them through a one-use file that the native bridge deletes
+as it reads; they are not exposed as `adb` command arguments. They are not
+written into the profile or structured result metadata. The host runner writes
+its own `execution.json` beside the pulled runs and aggregate report.
 
 Structured output includes run/summary JSON, compatibility/stress JSONL, resource
 samples/summary, frame samples and Replay samples. The pinned alpha.7 observer is
@@ -206,6 +288,24 @@ is not the exact recording FPS. API-return counts do not prove SDK ingestion.
 python3 tools/perf/generate_report.py <run_dir> --baseline <matching_baseline_dir>
 python3 tools/perf/generate_matrix_report.py <run_dir_1> <run_dir_2> --output <report_dir>
 ```
+
+Report generation is an ordinary local script pipeline; no AI agent, model API,
+API key or network access is required. HTML/JSON use Python's standard library
+(Python 3.11+ is required for registered-matrix SHA-256 verification). Provide
+raw run directories or `--matrix <matrix.json>`; the script computes statistics,
+groups baseline/light/medium, renders charts and writes self-contained HTML.
+It does not launch a device test or turn synthetic fixtures into device data.
+Avoid passing `*/` if it also contains report output directories; use a matrix
+manifest or explicit raw run directories instead.
+
+```sh
+python3 tools/perf/generate_matrix_report.py \
+  --matrix <matrix.json> --output <report_dir> --lang zh
+```
+
+Word export is also local and scripted. Install its host-only dependencies once
+with `python3 -m pip install -r tools/perf/requirements-word.txt`; subsequent
+generation does not require network access. Word uses python-docx and Pillow.
 
 HTML and platform-aware Word reports are implemented. Recommendations based on
 actual device measurements remain pending.
@@ -269,3 +369,166 @@ Planned execution must match the runner controls; manual configuration changes
 clear the planned identity. Run metadata records case identities and the imported
 iOS gate evidence digest. Case identifiers alone do not establish a verified
 baseline relationship in reports; register actual results before matrix reporting.
+
+
+## Concurrent load and Cocos scene tests
+
+The host uses one engine thread and a globally paced asynchronous scheduler.
+`thread_count` remains **1**; `producer_count` defaults to **8 logical lanes**
+and `max_inflight_samples` defaults to **256**. Lanes label round-robin admissions;
+they are not OS threads and do not multiply the configured total sample rate.
+Older profiles missing either field use these defaults without rewriting their
+requested profile identity. Profile bounds are 1–32 lanes and 1–4096 in-flight
+samples. No additional SDK/native runtime dependency is introduced.
+
+An HTTP wait does not block admission of the next sample. Each event-loop turn
+admits at most one sample; slow synchronous work resumes without an extra idle
+period and without replaying an unlimited backlog. Capacity rejection creates no
+queued sample. Each XHR owns a one-shot completion and is removed on load, error,
+timeout, abort or synchronous failure. Warmup stops admissions and drains all
+warmup requests before resetting measured counters. Measured admissions, in-flight
+tail completion and the three-second SDK drain are separate windows. Run-generation
+and scheduler identities reject stale callbacks. Stopping closes admissions,
+aborts the entire request set, waits for convergence, then shuts down the SDK.
+
+`stress.jsonl` and `summary.json.stress` retain planned, attempted, completed,
+failed, not-started, capacity-rejected and in-flight counts. At convergence:
+
+- `target = attempted + not_started`
+- `attempted = completed + failed`, with `inflight = 0`
+- Capacity rejection is a subset of not-started samples, not an extra total.
+
+Issued rate divides attempts by the actual production window. Completed rate
+uses successful samples divided by measurement plus in-flight tail. Legacy
+`actual_rate_per_second` remains attempts divided by that latter window.
+HTML/Word charts use successful completion when available, and explicitly label
+the legacy attempted fallback. Failed runs retain load evidence even when excluded
+from paired performance comparisons. SDK acceptance/upload fields remain null
+without independent transport or server evidence.
+
+Separate nanosecond histograms describe the whole sample (including HTTP), SDK
+call groups (logger/RUM/trace calls, excluding HTTP wait), and XHR send-to-terminal
+callback duration. Quantiles use logarithmic upper edges with at most 5% relative
+bin width and a 1 ns floor; reports display milliseconds. SDK-off timing is N/A.
+The measurement contract records the JS scheduler identity, collector/workload
+revision, execution model, lane/capacity settings and HTTP fixture identity.
+Native integration stamps a source hash covering host scripts, bridge sources,
+build settings and dependency lock. This is comparison identity, not attestation.
+New profile registration rejects legacy scheduler evidence and nonconserving counts.
+
+The Cocos HTML matrix report follows the Android/iOS three-scenario layout:
+each primary chart shows `baseline → sdk_light → sdk_medium` in one panel.
+Device/build, engine scene/quality/FPS and recorded workload settings remain
+separate; Replay-on and Replay-off have separate panels that share an eligible
+SDK-off display baseline. Main charts select the light-load baseline; the
+medium-load baseline remains in detailed evidence and same-load paired deltas.
+Missing or ambiguous slots remain N/A. Measured timelines follow the same order
+and break at run boundaries; concatenated time is not wall-clock time.
+
+CPU, native memory and network charts show run means and measured peaks.
+Android Cocos UID network rates are derived from adjacent raw counter samples
+with matching intervals; counter resets, missing samples and gaps remain N/A.
+This is total application UID traffic, including workload and SDK traffic, not
+SDK-only traffic. iOS Cocos has no workload byte collector yet, so its network
+chart retains three explicit N/A slots. Raw run files are never rewritten.
+The native reference reports are unchanged by Cocos comparison grouping.
+
+Cocos-specific coverage adds `node_churn`: every second, replace 10% of the
+quality preset's active nodes, with actual destroy/create operations. A delayed
+frame performs at most one bounded churn batch. Scene operation counts, active
+node peak, mean scene-update duration and maximum per-window P99 are recorded in
+measured frame rows and shown in HTML, Word and matrix summaries. The window P99
+maximum is explicitly not a pooled run P99. Render FPS/slow frames and Replay
+capture/image evidence stay independent from sample load tiers. Missing Replay
+recording duration or unsupported render settings remain N/A/unsupported.
+
+Prepare the Cocos-specific suite (static UI, moving 2D and node churn at 30/60 FPS):
+
+```sh
+python3 cocos/tools/plan_matrix.py plan --suite cocos --tiers light medium \
+  --output perf-results/cocos-scene-plan
+```
+
+This produces 216 pending cases with default two platforms and three repetitions,
+including SDK-off, SDK without Replay and SDK with Replay for each condition.
+It does not launch devices or change the G1 gate. Existing Replay FPS/image-quality
+and engine quality suites remain available.
+
+For reproducible offline report plumbing verification, run from the repository root:
+
+```sh
+npm --prefix cocos/creator3 test
+node cocos/creator3/export-validation.cjs perf-results/cocos-validation-new
+python3 tools/perf/generate_matrix_report.py perf-results/cocos-validation-new/* \
+  --output perf-results/cocos-validation-new/report
+```
+
+The exporter executes production runner code against a deterministic fake engine,
+fake SDK and 200 ms XHR fixture; every output is marked `synthetic_report_fixture`.
+It includes complete light/medium baselines, SDK and Replay controls for both
+moving 2D and node churn, plus a fully failed HTTP run (13 outputs total).
+The fake clock does not model synchronous SDK or scene-update cost: those
+timings are explicitly unavailable with provenance in the raw fixture, rather
+than reported as measured zero. Every chart identifies its scene; incomplete
+inputs retain missing slots with an explanation. Its numbers validate
+scheduler/report semantics only.
+It never writes a native acceptance gate. Word rendering now also requires Pillow
+for the six vertical chart families, whose series are shared with HTML.
+
+### Validation on 2026-09-18
+
+TypeScript checks and 44 Node tests passed, including real Node event-loop
+20/80 sample/s checks, bounded capacity, failures, cancellation, duplicate/stale
+callbacks, phase isolation, scene churn and Replay observation isolation. The
+179-test Python suite passed with three optional dependency skips; the optional
+Word and Cocos registration tests also passed in the document runtime.
+
+Creator 3.8.8 generated both native projects. Android `:FTPerfCocos:assembleDebug`
+passed. iOS Release reached linking after overriding all deployment targets to
+15.0. Xcode 27 ignores Creator's `-ld_classic` and rejects members in the bundled
+`external/ios/libs/libwebp.a` as not 8-byte aligned; the Release link remains
+blocked by that prebuilt engine dependency. The shared Creator installation and
+SDK packages were not modified. Use a compatible Creator/Xcode toolchain before
+iOS native acceptance. No physical-device measurements or G1 acceptance were run.
+
+### Frame quality and scene evidence
+
+Cocos reports follow the iOS baseline → SDK light → SDK medium comparison layout,
+with separate native platform, engine settings and Replay conditions. They also
+show frame interval P95/P99, slow-frame ratio, scene update cost and actual node
+activity. Comparison percentiles are medians of per-run percentiles, not pooled
+frame percentiles. Scene update cost excludes rendering and SDK calls; the
+maximum window P99 is not a pooled run P99.
+
+Frame and scene timelines use their own recorded sample windows and break at run
+boundaries. New runs record `sample_interval_ms` and `slow_frame_threshold_ms` in
+`frame_samples.jsonl`; the slow threshold is 1.5 times the effective target frame
+interval. Historical runs remain readable, with unavailable counters shown as
+N/A. Frame intervals describe `Component.update`, not GPU presentation timing.
+Android single-run reports use PSS and app UID traffic; iOS uses footprint and
+available workload HTTP counters. These scopes must not be compared as identical
+measurements. Simulator and synthetic reports remain functional evidence only.
+
+### Replay payload versus network traffic
+
+Single-run HTML/JSON and matrix HTML/JSON/Word reports separately expose saved
+image bytes, encoded segment bytes, and payload generation rate over the measured
+observation window (`replay_generated_observed_mib_per_min`). The rate is
+`(image bytes + segment bytes) / observation milliseconds * 60000 / 1048576`.
+It is not upload bandwidth or a rate per actual recording minute. The historical
+`replay_image_mib_per_min` retains its recording-duration denominator and remains
+N/A without an actual recording duration.
+
+The runner records explicit zero counters after observing the Replay diagnostics
+channel. Before any observation, data remains unavailable. A missing/invalid byte
+size invalidates that metric in its window, and aggregate totals/rates remain N/A
+if any measured window is incomplete. Subsequent windows can recover. Segment
+bytes are UTF-8 encoded Replay records; image bytes describe saved native images.
+Neither proves upload completion, compression ratio, retries or ingestion.
+
+A final `drain` sample records callbacks through the bounded shutdown wait.
+Drain image/segment totals are displayed separately and never folded into measured
+rates. This is a bounded observation, not proof that all uploads finished.
+`replay_upload_bytes` stays N/A until an actual transport collector is available.
+Android UID traffic includes the entire application's network activity; Cocos iOS
+has no corresponding process/Replay network-byte collector yet.

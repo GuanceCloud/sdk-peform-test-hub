@@ -280,7 +280,7 @@
     if ([self anyRunning]) {
         self.stateLabel.textColor = self.stopping ? UIColor.systemOrangeColor : UIColor.systemBlueColor;
         NSString *phase = [self.mode isEqual:@"performance"] ? self.runner.phase : @"functional";
-        self.stateLabel.text = self.stopping ? @"Stopping…" : [phase isEqual:@"warmup"] ? @"Warming up" : [phase isEqual:@"measured"] ? @"Test running" : [phase isEqual:@"drain"] ? @"Saving results" : @"Check running";
+        self.stateLabel.text = self.stopping ? @"Stopping…" : [phase isEqual:@"warmup"] ? @"Warming up" : [phase isEqual:@"measured"] ? @"Test running" : [phase isEqual:@"drain"] ? @"Waiting for uploads" : @"Check running";
         self.progress.hidden = ![self.mode isEqual:@"performance"];
         double measured = self.runner.measurementStarted > 0 ? MAX(0,PerfNow()-self.runner.measurementStarted) : 0;
         double target = [self.config.workload[@"duration_seconds"] doubleValue];
@@ -288,7 +288,7 @@
         self.progress.progressTintColor = self.stateLabel.textColor;
         if ([phase isEqual:@"warmup"]) self.status.text = @"Measurement starts automatically after warmup. Warmup data is excluded.";
         else if ([phase isEqual:@"measured"]) self.status.text = [NSString stringWithFormat:@"Measured %.0f / %.0f s", MIN(measured,target), target];
-        else if ([phase isEqual:@"drain"]) self.status.text = @"Workload ended. Finishing pending tasks and saving results.";
+        else if ([phase isEqual:@"drain"]) self.status.text = @"Workload ended. Waiting up to 120 seconds for SDK upload queues to empty.";
         self.timing.hidden = NO; self.timing.text = [NSString stringWithFormat:@"Started %@ · Elapsed %.0f s",[self clock:self.uiStarted],MAX(0,PerfNow()-self.uiStartedMonotonic)];
         return;
     }
@@ -309,11 +309,15 @@
         self.resultSummary.text = [NSString stringWithFormat:@"%@ / %@ cases completed. %@",summary[@"completed_cases"] ?: @0,summary[@"total_cases"] ?: @0,summary[@"report_error"] ?: @"Comparison report is ready."];
         if (!completed) self.progress.progress = self.comparison.fraction;
     }
+    NSUInteger uploadErrors = [summary[@"upload_completion"][@"http_400_count"] unsignedIntegerValue];
+    if (uploadErrors > 0) {
+        self.resultSummary.text = [self.resultSummary.text stringByAppendingFormat:@"\n%lu SDK HTTP 400 responses; response details are saved in the report.", (unsigned long)uploadErrors];
+    }
     self.resultButton.hidden = NO;
     if ([status isEqual:@"upload_pending"]) {
-        self.stateLabel.text = @"Upload awaiting verification";
+        self.stateLabel.text = @"Upload drain timed out";
         self.stateLabel.textColor = UIColor.systemOrangeColor;
-        self.status.text = @"Workload collection has ended, but complete SDK delivery is unverified. Uploading may continue. Storage is retained and the next test is blocked.";
+        self.status.text = @"Workload ended, but SDK queues did not empty within the wait period. Storage is retained; inspect the upload drain and HTTP error records.";
         self.startButton.enabled = NO;
     }
     UIButtonConfiguration *configuration = self.startButton.configuration; configuration.title = @"Start another test"; self.startButton.configuration = configuration;

@@ -1,12 +1,55 @@
 #import "SDKAdapter.h"
+#import "RunStore.h"
+#import <objc/runtime.h>
+#import <objc/message.h>
 #import <GuanceSDK/FTSDKAgent.h>
 #import <GuanceSDK/FTSessionReplay.h>
 
+// Test-host instrumentation for the pinned SDK; no production SDK source changes.
+typedef void (^PerfUploadCompletion)(NSHTTPURLResponse *, NSData *, NSError *);
 static BOOL PerfSDKInitializedInProcess = NO;
+static __weak SDKAdapter *PerfUploadObserver;
+@interface SDKAdapter ()
+@property NSUInteger inflightUploads, http400Count;
+@property BOOL uploadObserverAvailable;
+@property NSArray<NSString *> *redactedUploadValues;
+- (void)observeUploadResponse:(NSHTTPURLResponse *)response data:(NSData *)data;
+@end
+
+static BOOL PerfInstallUploadObserver(void) {
+    static BOOL available;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Method method = class_getInstanceMethod(NSClassFromString(@"FTHTTPClient"), NSSelectorFromString(@"sendRequest:completion:"));
+        if (!method) return;
+        IMP original = method_getImplementation(method);
+        IMP replacement = imp_implementationWithBlock(^(id client, id request, PerfUploadCompletion completion) {
+            SDKAdapter *observer = PerfUploadObserver;
+            @synchronized (observer) { observer.inflightUploads++; }
+            ((void (*)(id, SEL, id, PerfUploadCompletion))original)(client, NSSelectorFromString(@"sendRequest:completion:"), request,
+                ^(NSHTTPURLResponse *response, NSData *data, NSError *error) {
+                    @try {
+                        [observer observeUploadResponse:response data:data];
+                        if (completion) completion(response, data, error);
+                    } @finally {
+                        @synchronized (observer) { if (observer.inflightUploads) observer.inflightUploads--; }
+                    }
+                });
+        });
+        method_setImplementation(method, replacement);
+        available = YES;
+    });
+    return available;
+}
 @implementation SDKAdapter
 + (BOOL)hasInitializedInProcess { return PerfSDKInitializedInProcess; }
 - (void)start:(PerfConfig *)config {
     NSAssert(NSThread.isMainThread, @"SDK must start on main thread");
+    self.redactedUploadValues = @[config.clientToken ?: @"", config.rumAppID ?: @"", config.datawayURL ?: @"", config.datakitURL ?: @""];
+    if (self.uploadStore) {
+        self.uploadObserverAvailable = PerfInstallUploadObserver();
+        PerfUploadObserver = self;
+    }
     NSDictionary *values = config.sdk;
     FTSDKConfig *base = config.datawayURL.length ? [[FTSDKConfig alloc] initWithDatawayUrl:config.datawayURL clientToken:config.clientToken] : [[FTSDKConfig alloc] initWithDatakitUrl:config.datakitURL];
     NSDictionary *source = values[@"FTSDKConfig"];
@@ -105,6 +148,57 @@ static BOOL PerfSDKInitializedInProcess = NO;
     if (self.started && self.effective[@"FTSessionReplayConfig"]) {
         // Pause production while keeping Replay storage and uploading alive.
         [FTRumSessionReplay.sharedInstance setExternalRecorderActive:YES forOwner:@"perf-upload-drain"];
+    }
+}
+- (void)observeUploadResponse:(NSHTTPURLResponse *)response data:(NSData *)data {
+    if (response.statusCode != 400) return;
+    @synchronized (self) {
+        self.http400Count++;
+        NSString *body = [[NSString alloc] initWithData:data ?: [NSData data] encoding:NSUTF8StringEncoding];
+        NSString *encoding = body ? @"utf-8" : @"base64";
+        if (!body) body = [data base64EncodedStringWithOptions:0] ?: @"";
+        for (NSString *value in self.redactedUploadValues) {
+            if (value.length) body = [body stringByReplacingOccurrencesOfString:value withString:@"[REDACTED]"];
+        }
+        // Do not persist request bodies, credentials, headers or URL query strings.
+        [self.uploadStore append:@"sdk-upload-errors.jsonl" object:@{
+            @"run_id":self.uploadStore.runID, @"time_ms":PerfWallTime(), @"status_code":@400,
+            @"endpoint_path":response.URL.path ?: @"", @"response_body":body,
+            @"body_encoding":encoding, @"response_bytes":@(data.length)}];
+    }
+}
+- (NSDictionary *)uploadQueueSnapshot {
+    // Called on a worker queue after producers stop. Empty files/directories are
+    // not pending events. Resource ID metadata under com.ft/1 is not an upload.
+    SEL sync = NSSelectorFromString(@"syncProcess");
+    if ([FTSDKAgent.sharedInstance respondsToSelector:sync]) ((void (*)(id, SEL))objc_msgSend)(FTSDKAgent.sharedInstance, sync);
+    Class databaseClass = NSClassFromString(@"FTTrackerEventDBTool");
+    SEL shared = NSSelectorFromString(@"sharedManager"), count = NSSelectorFromString(@"getDatasCount");
+    id database = [databaseClass respondsToSelector:shared] ? ((id (*)(id, SEL))objc_msgSend)(databaseClass, shared) : nil;
+    NSInteger records = [database respondsToSelector:count] ? ((NSInteger (*)(id, SEL))objc_msgSend)(database, count) : -1;
+    NSURL *cache = [[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"com.ft"];
+    __block BOOL readable = YES;
+    NSUInteger files = 0;
+    for (NSString *feature in @[@"session-replay", @"session-replay-resources"]) {
+        for (NSString *suffix in @[@"", @".pending", @".cache"]) {
+            NSURL *directory = [cache URLByAppendingPathComponent:[feature stringByAppendingString:suffix]];
+            if (![NSFileManager.defaultManager fileExistsAtPath:directory.path]) continue;
+            NSDirectoryEnumerator *enumerator = [NSFileManager.defaultManager enumeratorAtURL:directory
+                includingPropertiesForKeys:@[NSURLIsRegularFileKey, NSURLFileSizeKey] options:0
+                errorHandler:^BOOL(NSURL *url, NSError *error) { readable = NO; return NO; }];
+            for (NSURL *file in enumerator) {
+                NSError *error;
+                NSDictionary *values = [file resourceValuesForKeys:@[NSURLIsRegularFileKey, NSURLFileSizeKey] error:&error];
+                if (error) readable = NO;
+                if ([values[NSURLIsRegularFileKey] boolValue] && [values[NSURLFileSizeKey] unsignedLongLongValue] > 0) files++;
+            }
+        }
+    }
+    @synchronized (self) {
+        return @{@"database_record_count":@(records), @"replay_pending_file_count":@(files),
+            @"inflight_request_count":@(self.inflightUploads), @"http_400_count":@(self.http400Count),
+            @"readable":@(readable && records >= 0 && self.uploadObserverAvailable),
+            @"empty":@(readable && records == 0 && files == 0 && self.inflightUploads == 0 && self.uploadObserverAvailable)};
     }
 }
 - (void)flush { if (self.started) [FTSDKAgent.sharedInstance flushSyncData]; }

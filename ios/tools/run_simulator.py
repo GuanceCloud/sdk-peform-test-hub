@@ -6,6 +6,7 @@ physical-device performance gate. Profiles and private credentials are not copie
 to exported run artifacts.
 """
 import argparse
+from contextlib import closing
 import fcntl
 import hashlib
 import json
@@ -13,6 +14,7 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -73,13 +75,28 @@ def installed_apps(device):
 
 def require_empty_sdk_storage(container):
     # History may have been deleted independently. Never let a missing report
-    # turn existing SDK storage into disposable data. File presence is a veto,
-    # not proof that any particular record is pending or delivered.
+    # turn existing SDK storage into disposable data. Require recorded drain
+    # evidence and recheck records/files; empty database files may remain.
     files = [container / 'Documents' / ('ZYFMDB.sqlite' + suffix)
              for suffix in ('', '-wal', '-shm', '-journal')]
     files.append(container / 'Library/Caches/com.ft')
     if any(path.exists() or path.is_symlink() for path in files):
-        raise RuntimeError('Existing SDK storage has no complete delivery acknowledgement; refusing to uninstall')
+        history = container / 'Library/Application Support/ft-perf'
+        summaries = list(history.glob('*/summary.json'))
+        if not summaries:
+            raise RuntimeError('Existing SDK storage has no queue-drain evidence; refusing to uninstall')
+        latest = max(summaries, key=lambda path: path.stat().st_mtime)
+        require_disposable_storage(json.loads((latest.parent / 'run.json').read_text()), json.loads(latest.read_text()))
+        database = files[0]
+        if database.exists():
+            with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as connection:
+                if connection.execute('SELECT COUNT(*) FROM trace_event').fetchone()[0]:
+                    raise RuntimeError('SDK database still contains records; refusing to uninstall')
+        for feature in ('session-replay', 'session-replay-resources'):
+            for suffix in ('', '.pending', '.cache'):
+                for path in (files[-1] / (feature + suffix)).rglob('*'):
+                    if path.is_symlink() or path.is_file() and path.stat().st_size:
+                        raise RuntimeError('Replay upload files remain; refusing to uninstall')
 
 
 def command(*args, env=None):
@@ -155,7 +172,7 @@ def run_case(args, profile):
     mode_args = ['--network-probe'] if args.network_probe else ['--compatibility'] if args.compatibility else []
     command('xcrun', 'simctl', 'launch', '--terminate-running-process', args.device, BUNDLE,
             '--config', str(profile_path), '--scenario', args.scenario, '--baseline-rate', str(args.baseline_rate), '--autostart', *mode_args, env=environment)
-    budget = profile['workload']['duration_seconds'] + profile['workload']['warmup_seconds'] + 35
+    budget = profile['workload']['duration_seconds'] + profile['workload']['warmup_seconds'] + 150
     deadline = time.monotonic() + (55 if args.compatibility or args.network_probe else budget)
     started = time.monotonic(); directory = None; summary = None
     while time.monotonic() < deadline:

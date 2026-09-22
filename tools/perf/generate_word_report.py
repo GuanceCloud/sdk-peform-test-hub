@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate iOS/Cocos analysis DOCX from raw runs using the shared report model.
 
-Requires python-docx only for Word output. HTML/JSON tooling stays dependency-free.
+Requires python-docx and Pillow for Word output and shared workload charts. HTML/JSON tooling stays dependency-free.
 The adjacent .analysis.json preserves complete grouped configuration and metrics.
 """
 import argparse
@@ -14,6 +14,7 @@ import sys
 
 from generate_matrix_report import THRESHOLDS, collect_inputs, summarize
 from generate_report import numeric, redact
+from report_presentation import stress_chart_data
 
 
 def tr(lang, en, zh):
@@ -36,7 +37,27 @@ def number(value):
 
 
 METRIC_LABELS = {
-    'actual_rate_per_second': ('Actual workload', '实际负载', 'samples/s', 1),
+    'actual_rate_per_second': ('Completed workload (legacy attempted fallback)', '完成负载（旧数据回退为发起量）', 'samples/s', 1),
+    'issued_rate_per_second': ('Issued workload', '发送负载', 'samples/s', 1),
+    'completed_rate_per_second': ('Completed workload', '成功完成负载', 'samples/s', 1),
+    'cocos_scene_update_mean_ms': ('Scene update mean', '场景更新平均耗时', 'ms', 1),
+    'cocos_scene_update_window_p99_max_ms': ('Maximum window scene P99', '场景更新窗口 P99 最大值', 'ms', 1),
+    'cocos_created_nodes': ('Nodes created', '创建节点数', 'count', 1),
+    'cocos_destroyed_nodes': ('Nodes destroyed', '销毁节点数', 'count', 1),
+    'cocos_transform_updates': ('Node transform updates', '节点变换次数', 'count', 1),
+    'cocos_active_nodes_peak': ('Active nodes peak', '活动节点峰值', 'count', 1),
+    'sample_duration_p95_ms': ('Whole sample P95', '整次 sample P95', 'ms', 1),
+    'sample_duration_p99_ms': ('Whole sample P99', '整次 sample P99', 'ms', 1),
+    'http_duration_p95_ms': ('HTTP P95', 'HTTP P95', 'ms', 1),
+    'http_duration_p99_ms': ('HTTP P99', 'HTTP P99', 'ms', 1),
+    'sample_target_count': ('Planned samples', '计划 sample', 'count', 1),
+    'sample_attempted_count': ('Issued samples', '发起 sample', 'count', 1),
+    'sample_completed_count': ('Completed samples', '完成 sample', 'count', 1),
+    'sample_failed_count': ('Failed samples', '失败 sample', 'count', 1),
+    'sample_not_started_count': ('Samples not started', '未发起 sample', 'count', 1),
+    'sample_backpressure_count': ('Capacity rejected', '容量拒绝次数', 'count', 1),
+    'sample_inflight_peak': ('Peak in flight', '在途峰值', 'count', 1),
+    'production_duration_ms': ('Production window', '投放窗口', 'ms', 1),
     'throughput_ratio': ('Target completion', '目标完成率', '%', .01),
     'cpu_process_pct_total': ('Process CPU across all cores', '进程 CPU 全核口径', '%', 1),
     'cpu_process_pct_single_core': ('Process CPU single core scale', '进程 CPU 单核口径', '%', 1),
@@ -56,6 +77,11 @@ METRIC_LABELS = {
     'replay_observed_saved_fps': ('Replay observed saved FPS', 'Replay 观察窗口保存 FPS', 'FPS', 1),
     'replay_image_mib_per_min': ('Replay image data', 'Replay 图片数据量', 'MiB/min', 1),
     'replay_image_payload_bytes': ('Replay image payload', 'Replay 图片字节数', 'bytes', 1),
+    'replay_segment_payload_bytes': ('Replay segment payload', 'Replay 分段字节数', 'bytes', 1),
+    'replay_generated_observed_mib_per_min': ('Generated payload / observation window', '观察窗口数据生成速率（非上传）', 'MiB/min', 1),
+    'replay_drain_image_payload_bytes': ('Drain image payload', '结束尾段图片字节数', 'bytes', 1),
+    'replay_drain_segment_payload_bytes': ('Drain segment payload', '结束尾段分段字节数', 'bytes', 1),
+    'replay_upload_bytes': ('Replay upload bytes', 'Replay 实际上传字节数', 'bytes', 1),
 }
 
 
@@ -219,6 +245,58 @@ def add_table(doc, headers, rows, widths):
     return table
 
 
+def add_stress_charts(doc, groups, lang):
+    """Render the shared six vertical chart series, six conditions per panel."""
+    from io import BytesIO
+    from PIL import Image, ImageDraw, ImageFont
+    from docx.shared import Cm, Pt
+    font_paths = ['/System/Library/Fonts/Supplemental/Arial.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
+    font_path = next((p for p in font_paths if Path(p).exists()), None)
+    font = ImageFont.truetype(font_path, 23) if font_path else ImageFont.load_default(size=23)
+    title_font = ImageFont.truetype(font_path, 30) if font_path else ImageFont.load_default(size=30)
+    for start in range(0, len(groups), 6):
+        selected = groups[start:start+6]
+        labels, metrics, targets = [], [], []
+        for i, group in enumerate(selected, start+1):
+            c = group['conditions']; target = (c.get('config') or {}).get('rate_per_second')
+            tier = 'medium' if c.get('scenario') == 'sdk_medium' or target == (c.get('workload') or {}).get('medium_rate_per_second') else 'light'
+            state = 'on' if c.get('replay_enabled') else 'off'
+            scene = (c.get('requested_engine') or {}).get('scene', '')
+            labels.append(f'C{i} {c["scenario"]}\n{tier} {target} sample/s\nR:{state} {scene}')
+            metrics.append({key:value.get('median') for key,value in group['metrics'].items()})
+            targets.append(target)
+        for spec in stress_chart_data(labels, metrics, targets):
+            image = Image.new('RGB', (1600, 710), 'white'); draw = ImageDraw.Draw(image)
+            draw.text((28,18),spec['title'],font=title_font,fill='#172033')
+            x = 30
+            for series in spec['series']:
+                draw.rectangle((x,74,x+18,92),fill=series['color']); draw.text((x+28,66),series['label'],font=font,fill='#334155')
+                x += int(draw.textlength(series['label'],font=font))+68
+            left,right,top,bottom = 110,1570,130,520
+            ceiling = max([v for s in spec['series'] for v in s['values'] if numeric(v) and v>0] or [1])*1.18
+            for i in range(5):
+                y=bottom-(bottom-top)*i/4
+                draw.line((left,y,right,y),fill='#e2e8f0',width=2)
+                draw.text((10,y-13),f'{ceiling*i/4:,.1f}',font=font,fill='#475569')
+            group_width=(right-left)/max(1,len(labels)); count=len(spec['series']); width=group_width*.72/count
+            for i,label in enumerate(labels):
+                center=left+(i+.5)*group_width
+                draw.multiline_text((center,540),label,font=font,fill='#334155',anchor='ma',align='center')
+                for j,series in enumerate(spec['series']):
+                    value=series['values'][i]; x=center-group_width*.36+j*width
+                    if numeric(value):
+                        y=bottom-value/ceiling*(bottom-top)
+                        draw.rectangle((x+3,y,x+width-3,bottom),fill=series['color'])
+                        text=f'{value:,.2f}'.rstrip('0').rstrip('.')
+                    else: y=bottom; text='N/A'
+                    draw.text((x+width/2,y-28),text,font=font,fill='#172033',anchor='ma')
+            draw.text((30,670),'Unit: '+(spec['unit'] or 'calls'),font=font,fill='#475569')
+            stream=BytesIO(); image.save(stream,format='PNG'); stream.seek(0)
+            paragraph=doc.add_paragraph(); paragraph.paragraph_format.keep_with_next=True
+            paragraph.add_run().add_picture(stream,width=Cm(17.4))
+            doc.add_paragraph(spec['note']).paragraph_format.space_after=Pt(10)
+
+
 def render_docx(analysis, output, lang='en'):
     doc = document_setup(lang)
     groups = analysis['groups']
@@ -249,6 +327,9 @@ def render_docx(analysis, output, lang='en'):
                          group['valid_repetitions'], group['independent_baselines'], evidence_label(group['status'], lang)])
     add_table(doc, [tr(lang, 'Group and scenario', '组与场景'), 'samples/s', tr(lang, 'Runs', '运行数'),
                     tr(lang, 'Baselines', '独立基线'), tr(lang, 'Scope', '证据范围')], overview, [6, 2, 1.6, 2, 5.8])
+    if groups:
+        doc.add_heading(tr(lang, 'Workload charts', '负载对比图'), 1)
+        add_stress_charts(doc, groups, lang)
     doc.add_heading(tr(lang, 'Measurement definitions', '测试口径'), 1)
     for en, zh in [
         ('A sample is one workload attempt, not a count of accepted, cached or uploaded SDK events. API return latency excludes HTTP waiting and does not prove ingestion.',
@@ -275,6 +356,8 @@ def render_docx(analysis, output, lang='en'):
         doc.add_paragraph(tr(lang, 'Dependencies: ', '依赖版本：') + text(versions))
         doc.add_paragraph(tr(lang, 'Workload: ', '负载配置：') + f'{text(work.get("rate_per_second"))} samples/s · {text(work.get("duration_seconds"))} s · ' +
                           tr(lang, f'{text(work.get("thread_count"))} producer threads', f'{text(work.get("thread_count"))} 个生产线程'))
+        if c['platform'] == 'cocos':
+            doc.add_paragraph(tr(lang, 'Logical producers / in-flight limit: ', '逻辑生产者／在途上限：') + f'{text(work.get("producer_count"))} / {text(work.get("max_inflight_samples"))}')
         interval = (c.get('measurement') or {}).get('sample_interval_ms')
         doc.add_paragraph(tr(lang, 'Collection: ', '采集：') + f'{text(interval)} ms · {text(c.get("cache_isolation"))} · ' + text(c.get('frame_sources')))
         doc.add_paragraph(tr(lang, 'Initial thermal state / low power mode: ', '初始温度状态／低电量模式：') +
@@ -300,13 +383,22 @@ def render_docx(analysis, output, lang='en'):
         doc.add_paragraph(tr(lang, 'Full requested and effective SDK/engine configuration is retained in the adjacent analysis JSON. Configuration values are initialization evidence, not proof of backend ingestion or every runtime internal state.',
                                  '完整请求配置与生效 SDK／引擎配置保存在同名 analysis JSON 中。配置值属于初始化证据，不代表服务端入库或所有内部运行状态。'))
         doc.add_heading(tr(lang, 'Throughput resources and frames', '吞吐资源与帧指标'), 2)
-        keys = ['actual_rate_per_second', 'throughput_ratio', 'sdk_api_duration_p95_ms', 'sdk_api_duration_p99_ms',
+        keys = ['actual_rate_per_second', 'issued_rate_per_second', 'completed_rate_per_second',
+                'sample_duration_p95_ms', 'sample_duration_p99_ms', 'http_duration_p95_ms', 'http_duration_p99_ms',
+                'sample_target_count', 'sample_attempted_count', 'sample_completed_count', 'sample_failed_count',
+                'sample_not_started_count', 'sample_backpressure_count', 'sample_inflight_peak', 'production_duration_ms', 'throughput_ratio', 'sdk_api_duration_p95_ms', 'sdk_api_duration_p99_ms',
                 'cpu_process_pct_total', 'memory_phys_footprint_bytes', 'memory_resident_bytes', 'memory_pss_kb',
                 'render_fps', 'frame_time_p95_ms', 'frame_time_p99_ms', 'slow_frame_ratio']
         native = c.get('native_platform') or c['platform']
         keys = [key for key in keys if not (native == 'ios' and key == 'memory_pss_kb') and not (native == 'android' and key in ('memory_phys_footprint_bytes', 'memory_resident_bytes'))]
         if c['platform'] == 'cocos':
-            keys += ['replay_saved_fps', 'replay_observed_saved_fps', 'replay_image_mib_per_min']
+            keys += ['cocos_scene_update_mean_ms', 'cocos_scene_update_window_p99_max_ms',
+                     'cocos_created_nodes', 'cocos_destroyed_nodes', 'cocos_transform_updates', 'cocos_active_nodes_peak', 'replay_saved_fps', 'replay_observed_saved_fps', 'replay_image_mib_per_min',
+                     'replay_image_payload_bytes', 'replay_segment_payload_bytes', 'replay_generated_observed_mib_per_min',
+                     'replay_drain_image_payload_bytes', 'replay_drain_segment_payload_bytes', 'replay_upload_bytes']
+            doc.add_paragraph(tr(lang,
+                'Replay image and segment bytes are generated payload, not upload traffic. Observed rates use the measured observation window; drain bytes are separate. Actual upload bytes remain unavailable.',
+                'Replay 图片与分段字节为生成的数据量，不等于上传流量。观察速率按测量阶段观察窗口计算，结束尾段字节单独统计，实际上传字节仍不可用。'))
         headers = [tr(lang, 'Metric', '指标'), tr(lang, 'Unit', '单位'), tr(lang, 'Median', '中位数'), tr(lang, 'Range', '范围'), 'n']
         add_table(doc, headers, [metric_row(key, group['metrics'].get(key, {}), lang) for key in keys], [6.1, 2, 2.7, 5.3, 1.3])
         doc.add_heading(tr(lang, 'SDK-off baseline differences and anomaly evidence', 'SDK 关闭基线差异与异常证据'), 2)
@@ -357,6 +449,11 @@ def render_docx(analysis, output, lang='en'):
                              '超出检查阈值仅用于确定复测项，不能直接定位瓶颈。归因前应核对设备分析工具、帧时间、负载 HTTP 和真实上传证据。'))
     doc.add_heading(tr(lang, 'Excluded runs and source index', '排除记录与数据索引'), 1)
     if analysis['excluded']:
+        for row in analysis['excluded']:
+            if row.get('metrics'):
+                doc.add_paragraph(tr(lang, 'Excluded run load evidence ', '排除运行的负载证据 ') + text(row.get('run_id')))
+                add_table(doc, [tr(lang, 'Metric', '指标'), tr(lang, 'Value', '值')],
+                    [[metric_info(k,lang)[0], row['metrics'].get(k)] for k in ('sample_target_count','sample_attempted_count','sample_completed_count','sample_failed_count','sample_not_started_count','issued_rate_per_second','actual_rate_per_second')], [10,7.4])
         add_table(doc, [tr(lang, 'Run or input', '运行或输入'), tr(lang, 'Reason', '原因')],
                   [[row.get('run_id') or Path(row.get('path', '')).name, row.get('reason')] for row in analysis['excluded']], [6, 11.4])
     else:

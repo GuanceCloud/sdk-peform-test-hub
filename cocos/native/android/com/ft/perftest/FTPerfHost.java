@@ -4,6 +4,7 @@ import android.os.Debug;
 import android.os.Process;
 import android.os.Build;
 import android.net.TrafficStats;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.SharedPreferences;
 import com.cocos.lib.GlobalObject;
@@ -49,12 +50,38 @@ public final class FTPerfHost {
                 long rx = TrafficStats.getUidRxBytes(Process.myUid()), tx = TrafficStats.getUidTxBytes(Process.myUid());
                 data.put("native_platform", "android").put("model", Build.MODEL).put("os_version", Build.VERSION.RELEASE)
                     .put("build_type", (GlobalObject.getActivity().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0 ? "debug" : "release")
+                    .put("build_identity", "FT_PERF_BUILD_ID_UNRECORDED")
                     .put("cpu_core_count", runtime.availableProcessors()).put("cpu_process_ms", Process.getElapsedCpuTime())
                     .put("memory_pss_kb", memory.getTotalPss()).put("memory_java_heap_used_bytes", runtime.totalMemory()-runtime.freeMemory())
                     .put("memory_native_heap_allocated_bytes", Debug.getNativeHeapAllocatedSize())
                     .put("network_uid_rx_bytes", rx >= 0 ? rx : JSONObject.NULL).put("network_uid_tx_bytes", tx >= 0 ? tx : JSONObject.NULL);
                 String[] threads = new File("/proc/self/task").list(), fds = new File("/proc/self/fd").list();
                 data.put("thread_count", threads == null ? JSONObject.NULL : threads.length).put("fd_count", fds == null ? JSONObject.NULL : fds.length);
+            } else if ("launch_options".equals(action)) {
+                Intent intent = GlobalObject.getActivity().getIntent();
+                data.put("auto_run", intent.getBooleanExtra("ft_perf_auto_run", false));
+                String mode = intent.getStringExtra("ft_perf_mode");
+                data.put("mode", mode == null ? "single" : mode);
+                String scenario = intent.getStringExtra("ft_perf_scenario");
+                if (scenario != null) data.put("scenario", scenario);
+                if (intent.hasExtra("ft_perf_replay_enabled")) data.put("replay_enabled", intent.getBooleanExtra("ft_perf_replay_enabled", true));
+                if (intent.hasExtra("ft_perf_baseline_rate")) data.put("baseline_rate", intent.getIntExtra("ft_perf_baseline_rate", 0));
+                String launchID = intent.getStringExtra("ft_perf_launch_id");
+                if (launchID != null) data.put("launch_id", launchID);
+                File runtimeFile = launchID != null && launchID.matches("[a-f0-9-]{36}")
+                    ? new File(root(), "launch-runtime-" + launchID + ".json") : null;
+                if (runtimeFile != null && runtimeFile.exists()) {
+                    JSONObject runtime;
+                    try {
+                        if (!runtimeFile.isFile() || runtimeFile.length() > 65536) throw new IllegalArgumentException("Invalid runtime fields");
+                        runtime = read(runtimeFile);
+                    } finally {
+                        if (!runtimeFile.delete()) throw new IllegalStateException("Runtime fields could not be removed");
+                    }
+                    for (String field : new String[]{"datakit_url", "rum_app_id", "http_url", "http_workload_id"}) {
+                        if (runtime.has(field)) data.put(field, runtime.getString(field));
+                    }
+                }
             } else if ("load_case".equals(action)) {
                 File file = new File(root(), "next-case.json");
                 if (!file.exists()) data.put("available", false);

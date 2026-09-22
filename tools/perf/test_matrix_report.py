@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from generate_matrix_report import ios_scenario_charts, ios_scenario_panels, render, replay_statistics, summarize
+from generate_matrix_report import ios_network_comparison, ios_scenario_charts, ios_scenario_panels, render, replay_statistics, summarize
 from ios_report_presentation import scenario_rows
 from test_measurement_contract import CONTRACT
 
@@ -99,7 +99,7 @@ class MatrixReportTests(unittest.TestCase):
         self.assertEqual([row['footprint_peak_bytes']/1048576 for row in rows], [15, 37, 45])
         self.assertIn('sdk_light: 37.00%', text)
         self.assertIn('sdk_light: 37.00 MiB', text)
-        self.assertEqual(text.count('<svg'), 4)
+        self.assertEqual(text.count('<svg'), 3)  # Network has its own matched-load section.
         self.assertEqual(len(summary['groups']), 4)
 
     def test_ios_scenario_charts_do_not_pool_devices_or_invent_missing_peaks(self):
@@ -113,10 +113,30 @@ class MatrixReportTests(unittest.TestCase):
         panels = ios_scenario_panels(summary['groups'])
         self.assertEqual(len(panels), 2)
         text = ios_scenario_charts(summary['groups'])
-        self.assertEqual(text.count('<svg'), 8)
+        self.assertEqual(text.count('<svg'), 6)
         self.assertNotIn('<title>', text)  # No unavailable measurement became a bar.
         for _, selected in panels:
             self.assertTrue(all(row.get('cpu_total_pct_peak') is None for row in scenario_rows(selected)))
+
+    def test_network_pairs_use_medium_baseline_and_exclude_device_counters(self):
+        rows, groups = [], []
+        for scenario, rate, baseline_tx, sdk_tx in [('sdk_light', 20, 1024, 2048), ('sdk_medium', 80, 4096, 8192)]:
+            baseline_id, sdk_id = 'base-' + scenario, scenario
+            for identifier, tx in [(baseline_id, baseline_tx), (sdk_id, sdk_tx)]:
+                rows.append({'run_id': identifier, 'metrics': {
+                    'network_workload_tx_bytes_per_sec': tx,
+                    'network_workload_rx_bytes_per_sec': 512,
+                    'network_total_tx_bytes_per_sec': 999999999},
+                    'pair': {'eligible': identifier == sdk_id, 'baseline_run_id': baseline_id,
+                             'metrics': {'network_workload_tx_bytes_per_sec_delta': sdk_tx-baseline_tx}}})
+            groups.append({'conditions': {'platform': 'ios', 'scenario': scenario, 'config': {'rate_per_second': rate}}, 'run_ids': [sdk_id]})
+        text = ios_network_comparison({'runs': rows, 'groups': groups}, {})
+        self.assertIn('baseline · 80/s: 4096.00 B/s', text)
+        self.assertIn('sdk_medium · 80/s: 8192.00 B/s', text)
+        self.assertNotIn('baseline · 80/s: 1024.00 B/s', text)
+        self.assertNotIn('999999999', text)
+        self.assertIn('N/A（不是零）', text)
+        self.assertIn('未采集 SDK 请求字节数', text)
 
     def test_render_quality_capture_fps_and_sampling_interval_split_groups(self):
         def edit_game(run):
@@ -186,18 +206,19 @@ class MatrixReportTests(unittest.TestCase):
 
     def test_charts_use_group_medians_and_preserve_missing_and_negative_deltas(self):
         paths = [self.run_fixture('base', cpu=10), self.run_fixture('sdk', cpu=4, baseline='base'),
-                 self.run_fixture('short', cpu=999, resource_duration=100,
-                                  changes=lambda run: run['config'].update(rate_per_second=80))]
+                 self.run_fixture('short', cpu=999, baseline='base', resource_duration=100,
+                                  changes=lambda run: (run.update(scenario='sdk_medium'), run['config'].update(rate_per_second=80)))]
         result = summarize(paths)
         original = copy.deepcopy(result)
         with patch('report_presentation._android.build_grouped_bar_chart', return_value='') as chart:
             text = render(result, paths)
         self.assertEqual(result, original)
         calls = {call.args[0]: call for call in chart.call_args_list}
-        cpu = calls['Process CPU / all active cores']
-        self.assertEqual(cpu.args[2][0]['values'], [10, None, 4])
+        cpu = calls['Scenario CPU']
+        self.assertEqual(cpu.args[1], ['baseline', 'sdk_light', 'sdk_medium'])
+        self.assertEqual(cpu.args[2][0]['values'], [10, 4, None])
         delta = calls['Process CPU / all active cores delta vs baseline']
-        self.assertEqual(delta.args[2][0]['values'], [None, None, -6])
+        self.assertEqual(delta.args[2][0]['values'], [-6, None])
         self.assertIn('metric-grid', text)
         sections = ['id="stress"', 'id="resources"', 'id="compatibility"', 'id="raw"', 'id="json"']
         self.assertEqual([text.index(section) for section in sections], sorted(text.index(section) for section in sections))

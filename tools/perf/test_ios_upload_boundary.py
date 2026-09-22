@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import sqlite3
 import unittest
 from unittest.mock import patch
 
@@ -18,6 +19,69 @@ RUN = '1789422446757-9c248245-a9f3-4575-aabf-5af8207562c3'
 
 
 class UploadBoundaryTests(unittest.TestCase):
+    def test_native_numeric_boolean_allows_only_sdk_off_baseline(self):
+        for value in (True, 1, False, 0, None, '1', 'true', 2, 1.0, [], {}):
+            for scenario in ('baseline', 'sdk_light', 'sdk_medium'):
+                with self.subTest(value=value, scenario=scenario):
+                    run = {'run_id': RUN, 'scenario': scenario}
+                    summary = {'status': 'completed', 'upload_completion': {
+                        'run_id': RUN, 'status': 'not_required', 'safe_to_clear_sdk_storage': value}}
+                    if scenario == 'baseline' and (value is True or type(value) is int and value == 1):
+                        require_disposable_storage(run, summary)
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            require_disposable_storage(run, summary)
+
+    def test_queue_drain_allows_continuation_with_recorded_400(self):
+        run = {'run_id': RUN, 'scenario': 'sdk_light'}
+        boundary = {'version': 2, 'run_id': RUN, 'status': 'queue_empty',
+                    'safe_to_clear_sdk_storage': True, 'http_400_count': 1,
+                    'queue_snapshot': {'readable': True, 'database_record_count': 0,
+                                       'replay_pending_file_count': 0, 'inflight_request_count': 0}}
+        summary = {'status': 'completed', 'upload_completion': boundary}
+        require_disposable_storage(run, summary)
+        for key in ('database_record_count', 'replay_pending_file_count', 'inflight_request_count'):
+            boundary['queue_snapshot'][key] = 1
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                require_disposable_storage(run, summary)
+            boundary['queue_snapshot'][key] = 0
+        with tempfile.TemporaryDirectory() as temporary:
+            container = Path(temporary)
+            directory = container / 'Library/Application Support/ft-perf' / RUN
+            directory.mkdir(parents=True)
+            (directory / 'run.json').write_text(json.dumps(run))
+            (directory / 'summary.json').write_text(json.dumps(summary))
+            (container / 'Documents').mkdir()
+            with contextlib.closing(sqlite3.connect(container / 'Documents/ZYFMDB.sqlite')) as db:
+                db.execute('CREATE TABLE trace_event (id INTEGER)')
+            cache = container / 'Library/Caches/com.ft/session-replay'
+            cache.mkdir(parents=True)
+            simulator.require_empty_sdk_storage(container)
+            (cache / 'pending').write_text('pending replay')
+            with self.assertRaises(RuntimeError):
+                simulator.require_empty_sdk_storage(container)
+            (cache / 'pending').unlink()
+            with contextlib.closing(sqlite3.connect(container / 'Documents/ZYFMDB.sqlite')) as db:
+                db.execute('INSERT INTO trace_event VALUES (1)')
+                db.commit()
+            with self.assertRaises(RuntimeError):
+                simulator.require_empty_sdk_storage(container)
+
+    def test_http_400_response_body_is_visible_and_escaped_in_report(self):
+        from generate_report import generate
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'run.json').write_text(json.dumps({'run_id': RUN, 'platform': 'ios', 'scenario': 'sdk_light'}))
+            (root / 'summary.json').write_text(json.dumps({'status': 'completed'}))
+            (root / 'sdk-upload-errors.jsonl').write_text(json.dumps({
+                'time_ms': 1, 'endpoint_path': '/v1/write/rum', 'status_code': 400,
+                'response_body': '<invalid payload>', 'body_encoding': 'utf-8'}) + '\n')
+            generate(root)
+            html = (root / 'report.html').read_text()
+            self.assertIn('SDK HTTP 400 responses', html)
+            self.assertIn('&lt;invalid payload&gt;', html)
+            self.assertNotIn('<invalid payload>', html)
+
     def test_missing_history_does_not_authorize_deleting_sdk_storage(self):
         with tempfile.TemporaryDirectory() as temporary:
             container = Path(temporary)

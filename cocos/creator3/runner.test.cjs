@@ -1,73 +1,29 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const fs = require('node:fs');
-const vm = require('node:vm');
-const ts = require('typescript');
-const profileModule = require('./build/tests/PerfProfile.js');
-const source = ts.transpileModule(fs.readFileSync('assets/scripts/PerfRun.ts', 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 },
-}).outputText;
-
-// In-memory runner tests. They never call Creator/native SDKs or create real runs.
-function harness(verified = true) {
-  let now = 0, createCount = 0, sdkStarts = 0, shutdowns = 0;
-  const files = {}, timers = [], requests = [], resourceKeys = [];
-  const sdk = {
-    start() { sdkStarts++; }, shutdown() { shutdowns++; }, setReplayCamera() {},
-    logger: { log() {} }, trace: { getHeaders() { return {}; } }, replay: { stop() {} },
-    rum: { startView() {}, stopView() {}, addAction() {}, addError() {}, addResource() {}, stopResource() {},
-      startResource(key) { resourceKeys.push(key); } },
-  };
-  class FakeXHR {
-    status = 200;
-    open() {} setRequestHeader() {} send() { requests.push(this); }
-    abort() { this.status = 0; this.onabort(); }
-  }
-  const native = {
-    host(action) {
-      if (action === 'gate') return { status: verified ? 'verified' : 'pending', schema_version: 1, platform: 'ios',
-        verifier: 'ft-perf-ios-gate-v1', evidence_digest: 'a'.repeat(64), run_ids: Array.from({ length: 12 }, (_, i) => String(i)) };
-      return { cpu_process_ms: now / 10, cpu_core_count: 2, memory_phys_footprint_bytes: 1024 };
-    },
-    NativeRunStore: class {
-      constructor(id) { this.runID = id; createCount++; }
-      write(file, value) { files[file] = JSON.parse(JSON.stringify(value)); }
-      append(file, row) { (files[file] ??= []).push(JSON.parse(JSON.stringify(row))); }
-    },
-  };
-  const exports = {};
-  vm.runInNewContext(source, { exports, require(name) {
-    if (name === 'cc') return { game: { frameRate: 60 }, sys: { os: 'iOS', OS: { IOS: 'iOS' } } };
-    if (name === './NativeHost') return native;
-    if (name === './PerfProfile') return profileModule;
-    if (name.includes('cocos-session-replay')) return { withSessionReplay: () => sdk };
-    if (name.includes('cocos-sdk')) return { guanceSdk: sdk };
-    throw new Error(name);
-  }, performance: { now: () => now }, XMLHttpRequest: FakeXHR, Promise,
-  setTimeout(callback) { const timer = { callback }; timers.push(timer); return timer; },
-  clearTimeout(timer) { timer.cancelled = true; } });
-  const runner = new exports.PerfRun(() => {});
-  const profile = JSON.parse(fs.readFileSync('../configs/standalone-default.json', 'utf8'));
-  profile.workload.warmup_seconds = 1;
-  const start = (scenario, baselineRate, replayEnabled = scenario !== 'baseline') => runner.start(profile, scenario, {}, {}, {
-    datakitUrl: 'http://fixture.invalid/', rumAppId: 'private-test', httpUrl: 'http://fixture.invalid/workload', httpWorkloadId: 'unit-test',
-  }, replayEnabled, baselineRate);
-  return { runner, profile, start, files, requests, resourceKeys, timers, at: value => { now = value; },
-    counts: () => ({ createCount, sdkStarts, shutdowns }) };
-}
-const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+const { harness, settle } = require('./runner-harness.cjs');
 
 test('pending iOS acceptance blocks SDK initialization and artifact creation', () => {
   const h = harness(false); assert.throws(() => h.start('sdk_light'), /acceptance is pending/);
   assert.deepEqual(h.counts(), { createCount: 0, sdkStarts: 0, shutdowns: 0 });
 });
+
+test('host launch identity is persisted in run and summary artifacts', async () => {
+  const h = harness();
+  h.runner.start(h.profile, 'baseline', {}, {}, {
+    datakitUrl: '', rumAppId: '', httpUrl: 'http://fixture.invalid/workload', httpWorkloadId: 'unit-test',
+  }, false, 20, {}, '12345678-1234-1234-1234-123456789abc');
+  assert.equal(h.files['run.json'].host_launch_id, '12345678-1234-1234-1234-123456789abc');
+  assert.equal(h.files['summary.json'].host_launch_id, '12345678-1234-1234-1234-123456789abc');
+  h.runner.stop(); await h.advance(5000);
+  assert.equal(h.files['summary.json'].host_launch_id, '12345678-1234-1234-1234-123456789abc');
+});
 test('warmup HTTP sample finishes before measurement; resource keys remain unique', async () => {
   const h = harness(); h.start('sdk_light'); h.at(1100); h.runner.update(.016);
   assert.equal(h.files['stress.jsonl'], undefined);
-  h.requests[0].onload(); await settle();
+  h.requests[0].onload(); await h.advance(1100);
   const start = h.files['stress.jsonl'].find(row => row.phase === 'start');
   assert.equal(start.value, 0); assert.equal(start.http_success_count, 0);
-  h.at(1200); h.timers.shift().callback(); h.requests[1].onload(); await settle();
+  h.at(1200); h.requests[1].onload(); await settle();
   assert.equal(new Set(h.resourceKeys).size, 2);
   h.runner.stop('completed'); await settle();
   const complete = h.files['stress.jsonl'].find(row => row.phase === 'complete');
@@ -79,6 +35,7 @@ test('baseline never initializes SDK; stopping aborts HTTP and finalizes after d
   assert.equal(h.files['summary.json'].status, 'running');
   h.timers.find(timer => !timer.cancelled).callback();
   assert.equal(h.files['summary.json'].status, 'stopped');
+  assert.deepEqual(h.completions, [{ status: 'stopped', runID: h.files['summary.json'].run_id }]);
   assert.equal(h.counts().sdkStarts, 0); assert.equal(h.counts().shutdowns, 0);
 });
 test('private connection values never enter run metadata', () => {
@@ -93,6 +50,12 @@ test('medium baseline matches SDK medium workload without initializing SDK', () 
   assert.equal(baseline.files['run.json'].config.rate_per_second, enabled.files['run.json'].config.rate_per_second);
   assert.equal(baseline.files['run.json'].requested_config.replay_enabled, false);
   assert.equal(baseline.counts().sdkStarts, 0);
+});
+test('full comparison run links are preserved for baseline and Replay pairing', () => {
+  const h = harness();
+  h.start('sdk_light', undefined, true, { baselineRunId: 'baseline-run', replayControlRunId: 'sdk-run' });
+  assert.equal(h.files['run.json'].baseline_run_id, 'baseline-run');
+  assert.equal(h.files['run.json'].replay_control_run_id, 'sdk-run');
 });
 test('invalid baseline rate or conflicting planned execution creates no artifacts', () => {
   const h = harness(); assert.throws(() => h.start('baseline', 0), /Baseline rate/);
@@ -110,4 +73,122 @@ test('planned native platform must match before creating a run', () => {
   h.profile.execution = { scenario: 'sdk_light', replay_enabled: true, baseline_rate_per_second: 20, native_platform: 'android' };
   assert.throws(() => h.start('sdk_light'), /another native platform/);
   assert.equal(h.counts().sdkStarts, 0); assert.equal(h.counts().createCount, 0);
+});
+
+function conservation(row) {
+  assert.equal(row.sample_target_count, row.sample_attempted_count+row.sample_not_started_count);
+  assert.equal(row.sample_attempted_count, row.sample_completed_count+row.sample_failed_count+row.sample_inflight_count);
+  assert.equal(row.sample_inflight_count, 0);
+}
+for (const rate of [20, 80]) test(`200ms asynchronous HTTP sustains ${rate} sample/s with two logical lanes`, async () => {
+  const h = harness(true, { httpDelay: 200 });
+  Object.assign(h.profile.workload, { warmup_seconds: 0, duration_seconds: 10, producer_count: 2 });
+  h.start('baseline', rate); await h.advance(14000);
+  const row = h.files['summary.json'].stress;
+  conservation(row);
+  assert.equal(row.sample_target_count, rate*10); assert.equal(row.sample_completed_count, rate*10);
+  assert.ok(row.issued_rate_per_second >= rate*.95); assert.ok(row.sample_inflight_peak >= rate*.2);
+  assert.equal(row.sample_backpressure_count, 0); assert.equal(row.sdk_api_duration_p95_ns, null);
+  assert.ok(row.sample_duration_p95_ns >= 200e6);
+  // Old runner waited 200ms and an extra period after every request.
+  const serial = 1000/(200+1000/rate); assert.ok(serial < rate*.25);
+  assert.equal(row.accepted_count, null); assert.equal(row.uploaded_count, null);
+});
+test('capacity four rejects excess admissions without growing the pending set', async () => {
+  const h = harness(true, { httpDelay: 200 });
+  Object.assign(h.profile.workload, { warmup_seconds: 0, duration_seconds: 2, max_inflight_samples: 4 });
+  h.start('baseline', 80); await h.advance(6000);
+  const row = h.files['summary.json'].stress; conservation(row);
+  assert.equal(row.sample_inflight_peak, 4); assert.ok(row.sample_backpressure_count > 0);
+  assert.equal(row.sample_backpressure_count, row.sample_not_started_count);
+});
+for (const fault of [{httpStatus: 503}, {openThrow: true}, {sendThrow: true}, {sdkThrow: true}])
+test(`failure recycles all slots: ${JSON.stringify(fault)}`, async () => {
+  const h = harness(true, {httpDelay: 200, ...fault});
+  Object.assign(h.profile.workload, { warmup_seconds: 0, duration_seconds: 1 });
+  h.start('sdk_light'); await h.advance(5000);
+  const row = h.files['summary.json'].stress; conservation(row);
+  assert.equal(row.sample_failed_count, 20); assert.equal(row.sample_completed_count, 0);
+  assert.equal(row.completed_rate_per_second, 0); assert.ok(row.actual_rate_per_second > 0);
+});
+test('timeout, cancellation and duplicate terminal callbacks settle each sample once', async () => {
+  const h = harness(); h.profile.workload.warmup_seconds = 0;
+  h.start('sdk_light'); await h.advance(120);
+  h.requests[0].ontimeout(); h.requests[0].onload(); await settle();
+  h.runner.stop(); await h.advance(4000);
+  const row = h.files['summary.json'].stress; conservation(row);
+  assert.equal(row.sample_failed_count, 3); assert.equal(row.sample_completed_count, 0);
+  const count = h.requests.length; await h.advance(9000); assert.equal(h.requests.length, count);
+  const old = h.requests[1]; h.start('sdk_light'); await settle(); old.onload(); old.onerror();
+  assert.equal(h.runner.counters.http_success_count, 0); assert.equal(h.runner.counters.http_failure_count, 0);
+  h.runner.stop(); await h.advance(13000);
+});
+test('slow synchronous SDK work does not add an idle period; yields every admission', async () => {
+  const h = harness(true, {httpDelay: 0, syncDelay: 80});
+  Object.assign(h.profile.workload, {warmup_seconds: 0, duration_seconds: 1});
+  h.start('sdk_light'); await h.advance(5000);
+  const row = h.files['summary.json'].stress; conservation(row);
+  assert.equal(row.sample_attempted_count, 13); // 0,80,...,960 rather than 0,130,...
+  assert.ok(row.issued_rate_per_second < 20); assert.ok(row.production_duration_ms >= 1000);
+});
+test('warmup drains every outstanding request before measured counters reset', async () => {
+  const h = harness(true, {httpDelay: 200}); h.start('sdk_medium');
+  await h.advance(1000); assert.equal(h.files['stress.jsonl'], undefined);
+  await h.advance(1200);
+  const start = h.files['stress.jsonl'].find(r => r.phase === 'start');
+  assert.equal(start.sample_attempted_count, 0); assert.equal(start.http_success_count, 0);
+  assert.equal(start.duration_ms, 0);
+  assert.equal(new Set(h.resourceKeys).size, h.resourceKeys.length);
+  h.runner.stop(); await h.advance(5000); conservation(h.files['summary.json'].stress);
+});
+test('missing concurrency fields migrate without mutating imported profile identity', () => {
+  const h = harness(); delete h.profile.workload.producer_count; delete h.profile.workload.max_inflight_samples;
+  h.start('baseline'); const run = h.files['run.json'];
+  assert.equal(run.config.producer_count, 8); assert.equal(run.config.max_inflight_samples, 256);
+  assert.equal(run.requested_config.workload.producer_count, undefined);
+  assert.equal(run.config.thread_count, 1);
+});
+test('Cocos frame windows preserve actual scene operations and Replay observations', async () => {
+  const h = harness(true, {httpDelay: 200});
+  Object.assign(h.profile.workload, {warmup_seconds:0,duration_seconds:2});
+  h.start('sdk_light'); await settle();
+  const observer = h.context.__FT_COCOS_REPLAY_BENCHMARK_OBSERVER__;
+  observer({type:'capture_attempt'}); observer({type:'image_saved',byteSize:512});
+  await h.advance(1000);
+  h.runner.update(.016,{update_ms:2,created_nodes:8,destroyed_nodes:8,transform_updates:80,active_nodes:80});
+  const row = h.files['frame_samples.jsonl'].find(r=>r.phase==='measured');
+  assert.equal(row.sample_interval_ms,1000);
+  assert.equal(row.slow_frame_threshold_ms,1500/row.render_effective_target_fps);
+  assert.equal(row.created_nodes,8); assert.equal(row.scene_update_duration_p99_ns,2e6);
+  const replay = h.files['replay_samples.jsonl'].find(r=>r.phase==='measured');
+  assert.equal(replay.image_payload_bytes,512); assert.equal(replay.observed_saved_fps,1);
+  assert.equal(replay.recorded_duration_ms,null);
+  await h.advance(6000); h.start('sdk_light'); await settle(); observer({type:'image_saved',byteSize:999});
+  assert.equal(h.runner.diagnosticSeen,false);
+  h.runner.stop(); await h.advance(10000);
+});
+
+test('Replay payload windows retain zeros, unknown bytes and drain separately', async () => {
+  const h = harness(true, {httpDelay: 10});
+  Object.assign(h.profile.workload, {warmup_seconds:0,duration_seconds:10});
+  h.start('sdk_light'); await settle();
+  const observer = h.context.__FT_COCOS_REPLAY_BENCHMARK_OBSERVER__;
+  observer({type:'image_saved',byteSize:512}); observer({type:'segment_encoded',byteSize:128});
+  await h.advance(1000); h.runner.update(.016);
+  let rows = h.files['replay_samples.jsonl'];
+  assert.equal(rows.at(-1).image_payload_bytes,512); assert.equal(rows.at(-1).segment_payload_bytes,128);
+  await h.advance(2000); h.runner.update(.016);
+  assert.equal(rows.at(-1).image_saved_count,0); assert.equal(rows.at(-1).segment_payload_bytes,0);
+  observer({type:'image_saved'}); observer({type:'segment_encoded',byteSize:-1});
+  await h.advance(3000); h.runner.update(.016);
+  assert.equal(rows.at(-1).image_payload_bytes,null); assert.equal(rows.at(-1).segment_payload_bytes,null);
+  observer({type:'image_saved',byteSize:256}); observer({type:'segment_encoded',byteSize:64});
+  await h.advance(4000); h.runner.update(.016);
+  assert.equal(rows.at(-1).image_payload_bytes,256); assert.equal(rows.at(-1).segment_payload_bytes,64);
+  h.runner.stop(); await settle();
+  observer({type:'segment_encoded',byteSize:32});
+  await h.advance(8000);
+  assert.equal(rows.at(-1).phase,'drain'); assert.equal(rows.at(-1).segment_payload_bytes,32);
+  assert.equal(rows.at(-1).upload_bytes,null);
+  assert.equal(rows.at(-1).recorded_duration_ms,null);
 });

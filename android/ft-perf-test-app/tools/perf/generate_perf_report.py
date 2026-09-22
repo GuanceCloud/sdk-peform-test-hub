@@ -885,10 +885,13 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note=""):
     for label_index, label in enumerate(labels):
         group_left = left + label_index * group_width + (group_width - total_bar_width) / 2
         center_x = left + label_index * group_width + group_width / 2
-        parts.append(svg_text(center_x, top + plot_height + 27, label, size=10, color="#3c4043", anchor="middle"))
+        for line_index, line in enumerate(str(label).split("\n")):
+            parts.append(svg_text(center_x, top + plot_height + 20 + line_index*13, line, size=10, color="#3c4043", anchor="middle"))
         for series_index, item in enumerate(prepared):
             value = item["values"][label_index] if label_index < len(item["values"]) else None
             if value is None:
+                x = group_left + series_index * (bar_width + bar_gap)
+                parts.append(svg_text(x + bar_width/2, zero_y - 7, "N/A", size=9, anchor="middle"))
                 continue
             x = group_left + series_index * (bar_width + bar_gap)
             y = y_pos(max(value, 0))
@@ -900,8 +903,11 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note=""):
                 y = zero
             parts.append(
                 f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_width:.1f}" height="{height_px:.1f}" '
-                f'rx="2" fill="{item["color"]}"/>'
+                f'rx="2" fill="{item["color"]}"><title>{html.escape(item["label"])}: {html.escape(y_formatter(value))}</title></rect>'
             )
+            caption = f"{value:.3g}" if abs(value) >= 10000 or 0 < abs(value) < 0.01 else f"{value:.2f}".rstrip("0").rstrip(".")
+            parts.append(svg_text(x + bar_width/2, y - 7 if value >= 0 else y + height_px + 12,
+                                  caption, size=9, anchor="middle"))
 
     parts.append("</svg>")
     parts.append('<div class="legend">')

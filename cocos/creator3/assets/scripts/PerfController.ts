@@ -1,10 +1,31 @@
 import { _decorator, Camera, Canvas, Color, Component, EditBox, Game, game, JsonAsset, Label, Layers, Node, resources, sys, UITransform, view, ResolutionPolicy } from 'cc';
-import { PerfProfile, Quality, Scenario, setReplayQuality, validateProfile } from './PerfProfile';
-import { PerfRun } from './PerfRun';
+import { PerfExecution, PerfProfile, Quality, Scenario, setReplayQuality, validateProfile } from './PerfProfile';
+import { PerfRun, RunLinks, RunStatus } from './PerfRun';
 import { PerfScene } from './PerfScene';
 import { host } from './NativeHost';
 
 const { ccclass } = _decorator;
+type RunMode = 'single' | 'full';
+interface FullCase {
+  profile: PerfProfile;
+  label: string;
+  resultKey: string;
+  baselineKey?: string;
+  replayControlKey?: string;
+}
+interface LaunchOptions {
+  auto_run?: boolean;
+  mode?: RunMode;
+  datakit_url?: string;
+  rum_app_id?: string;
+  http_url?: string;
+  http_workload_id?: string;
+  scenario?: Scenario;
+  replay_enabled?: boolean;
+  baseline_rate?: number;
+  launch_id?: string;
+}
+
 @ccclass('PerfController')
 export class PerfController extends Component {
   private profile?: PerfProfile;
@@ -22,6 +43,16 @@ export class PerfController extends Component {
   private baselineRate = 20;
   private scenarioIndex = 0;
   private configLabels: Label[] = [];
+  private runMode: RunMode = 'single';
+  private runModeLabel!: Label;
+  private fullActive = false;
+  private fullQueue: FullCase[] = [];
+  private fullTotal = 0;
+  private fullFinished = 0;
+  private fullTimer?: number;
+  private fullCurrent?: FullCase;
+  private fullRunIDs: Record<string, string> = {};
+  private hostLaunchID?: string;
 
   onLoad(): void {
     view.setDesignResolutionSize(960, 1280, ResolutionPolicy.SHOW_ALL);
@@ -35,7 +66,8 @@ export class PerfController extends Component {
     this.label('Cocos SDK Performance', 0, 585, 34);
     this.status = this.label('Loading profile…', 0, 525, 20);
     this.status.node.getComponent(UITransform)!.setContentSize(880, 75);
-    this.runner = new PerfRun(message => { this.status.string = message; });
+    this.runner = new PerfRun(message => { this.status.string = message; },
+      (status, runID) => this.runCompleted(status, runID));
     this.scene = new PerfScene(this.canvas); this.scene.root.setPosition(0, 140); this.scene.root.layer = Layers.Enum.UI_2D;
     this.configLabels.push(this.cycle('Scenario: baseline', -240, 435, () => {
       if (!this.profile) return 'Loading…';
@@ -67,37 +99,42 @@ export class PerfController extends Component {
     this.rum = this.field('RUM app ID', -140, ''); this.rum.inputFlag = EditBox.InputFlag.PASSWORD;
     this.http = this.field('Workload URL', -220, 'https://example.com/');
     this.workloadID = this.field('Fixture ID', -300, '');
-    this.cycle('Start', -280, -415, () => { this.startRun(); return 'Start'; }, false, 250);
-    this.cycle('Stop', 0, -415, () => { this.runner.stop(); return 'Stop'; }, true, 250);
+    this.cycle('Start', -280, -415, () => { this.startSelected(); return 'Start'; }, false, 250);
+    this.cycle('Stop', 0, -415, () => { this.stopAll(); return 'Stop'; }, true, 250);
     this.cycle('History / path', 280, -415, () => {
       try { const result = host<{ root: string; runs: unknown[] }>('history'); this.status.string = `${result.runs.length} runs · ${result.root}`; }
       catch (error) { this.showError(error); } return 'History / path';
     }, false, 250);
-    this.cycle('Import next case', -240, -485, () => { this.importCase(true); return 'Import next case'; });
-    this.cycle('Export latest run', 240, -485, () => {
+    this.cycle('Import next case', -320, -485, () => { this.importCase(true); return 'Import next case'; }, false, 280);
+    this.runModeLabel = this.cycle('Mode: single', 0, -485, () => {
+      this.runMode = this.runMode === 'single' ? 'full' : 'single';
+      return `Mode: ${this.runMode}`;
+    }, false, 280);
+    this.cycle('Export latest run', 320, -485, () => {
       const history = host<{ runs: { run_id: string }[] }>('history');
       if (!history.runs.length) throw new Error('No run available to export');
       const exported = host<{ path: string }>('export', { run_id: history.runs[0].run_id });
       this.status.string = `Exported · ${exported.path}`; return 'Export latest run';
-    });
+    }, false, 280);
     this.label('Native iOS/Android only · iOS acceptance gate required before testing', 0, -560, 18);
     resources.load('perf-profile', JsonAsset, (error, asset) => {
       try {
         if (error) throw error;
         host('recover');
         if (!this.importCase(false)) this.applyProfile(asset.json);
+        this.applyLaunchOptions();
       } catch (problem) { this.showError(problem); }
     });
     game.on(Game.EVENT_HIDE, this.background, this);
   }
-  private background(): void { this.runner.stop(); }
-  onDestroy(): void { game.off(Game.EVENT_HIDE, this.background, this); this.runner?.stop(); }
+  private background(): void { this.stopAll(); }
+  onDestroy(): void { game.off(Game.EVENT_HIDE, this.background, this); this.stopAll(); }
   update(dt: number): void {
-    this.scene?.update(dt); this.runner?.update(dt);
+    const engine = this.scene?.update(dt); this.runner?.update(dt, engine);
     // Replay sees the scene camera. Keep runtime connection fields outside its
     // captured content for every scenario, including matching SDK-off baselines.
     for (const field of [this.datakit, this.rum, this.http, this.workloadID]) {
-      if (field) field.node.active = !this.runner.running;
+      if (field) field.node.active = !this.runner.running && !this.fullActive;
     }
   }
   private nextQuality(quality: Quality): Quality { return quality === 'low' ? 'medium' : quality === 'medium' ? 'high' : 'low'; }
@@ -138,15 +175,142 @@ export class PerfController extends Component {
     this.configLabels.forEach((label, i) => { label.string = labels[i]; });
   }
   private showError(error: unknown): void { this.status.string = error instanceof Error ? error.message : String(error); }
-  private startRun(): void {
-    if (!this.profile) { this.status.string = 'Load a valid profile before starting'; return; }
+  private applyLaunchOptions(): void {
+    let options: LaunchOptions;
+    try { options = host<LaunchOptions>('launch_options'); }
+    catch { return; }
+    if (typeof options.datakit_url === 'string') this.datakit.string = options.datakit_url;
+    if (typeof options.rum_app_id === 'string') this.rum.string = options.rum_app_id;
+    if (typeof options.http_url === 'string') this.http.string = options.http_url;
+    if (typeof options.http_workload_id === 'string') this.workloadID.string = options.http_workload_id;
+    if (typeof options.launch_id === 'string' && /^[a-f0-9-]{36}$/.test(options.launch_id)) this.hostLaunchID = options.launch_id;
+    if (options.mode === 'full' || options.mode === 'single') {
+      this.runMode = options.mode; this.runModeLabel.string = `Mode: ${this.runMode}`;
+    }
+    if (this.runMode === 'single' && this.profile && options.scenario &&
+        ['baseline', 'sdk_light', 'sdk_medium'].includes(options.scenario)) {
+      this.scenario = options.scenario;
+      this.replayEnabled = options.scenario === 'baseline' ? false : options.replay_enabled ?? this.replayEnabled;
+      const defaultRate = options.scenario === 'sdk_medium' ? this.profile.workload.medium_rate_per_second : this.profile.workload.light_rate_per_second;
+      this.baselineRate = Number.isInteger(options.baseline_rate) && Number(options.baseline_rate) >= 1 && Number(options.baseline_rate) <= 500
+        ? Number(options.baseline_rate) : defaultRate;
+      this.scenarioIndex = options.scenario === 'sdk_medium' ? 3 : options.scenario === 'sdk_light' ? 1 :
+        this.baselineRate === this.profile.workload.medium_rate_per_second ? 2 : 0;
+      delete this.profile.execution;
+      this.refreshConfigLabels();
+    }
+    if (options.auto_run) this.startSelected();
+  }
+  private startSelected(): void {
+    if (this.runMode === 'full') this.startFull(); else this.startRun();
+  }
+  private fullCases(profile: PerfProfile): FullCase[] {
+    const source = validateProfile(profile); delete source.execution;
+    const platform = sys.os === sys.OS.IOS ? 'ios' : 'android';
+    const group = `full-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+    const cases: FullCase[] = [], baselines: Record<string, string> = {};
+    const make = (repetition: number, tier: 'light' | 'medium', scenario: Scenario, replay: boolean): FullCase => {
+      const value = validateProfile(source);
+      const baselineRate = value.workload[`${tier}_rate_per_second`];
+      const suffix = scenario === 'baseline' ? 'baseline' : replay ? 'replay' : 'sdk';
+      const matrixCaseID = `${group}-r${repetition}-${tier}-${suffix}`;
+      const execution: PerfExecution = { scenario, replay_enabled: replay, baseline_rate_per_second: baselineRate,
+        matrix_case_id: matrixCaseID, native_platform: platform };
+      if (scenario !== 'baseline') execution.baseline_case_id = baselines[`${repetition}-${tier}`];
+      value.execution = execution;
+      const resultKey = `${repetition}-${tier}-${suffix}`;
+      return { profile: validateProfile(value), label: `r${repetition} ${tier} ${suffix}`, resultKey,
+        baselineKey: scenario === 'baseline' ? undefined : `${repetition}-${tier}-baseline`,
+        replayControlKey: replay ? `${repetition}-${tier}-sdk` : undefined };
+    };
+    for (let repetition = 1; repetition <= source.workload.repetitions; repetition++) {
+      for (const tier of ['light', 'medium'] as const) {
+        const item = make(repetition, tier, 'baseline', false);
+        baselines[`${repetition}-${tier}`] = item.profile.execution!.matrix_case_id!;
+        cases.push(item);
+      }
+    }
+    const replayModes = source.sdk_config.replay ? [false, true] : [false];
+    for (let repetition = 1; repetition <= source.workload.repetitions; repetition++) {
+      for (const tier of ['light', 'medium'] as const) {
+        const scenario: Scenario = tier === 'light' ? 'sdk_light' : 'sdk_medium';
+        for (const replay of replayModes) cases.push(make(repetition, tier, scenario, replay));
+      }
+    }
+    return cases;
+  }
+  private startFull(): void {
+    if (!this.profile) { this.status.string = 'Load a valid profile before starting'; this.hostLaunchID = undefined; return; }
+    if (this.runner.hasStartedSDK) { this.status.string = 'Restart the process before a full comparison'; this.hostLaunchID = undefined; return; }
+    if (!/^https?:\/\//.test(this.http.string)) { this.status.string = 'Provide a controlled HTTP workload URL'; this.hostLaunchID = undefined; return; }
+    if (!/^https?:\/\//.test(this.datakit.string) || !this.rum.string) { this.status.string = 'Provide test Datakit URL and platform RUM app ID privately'; this.hostLaunchID = undefined; return; }
+    try {
+      this.fullQueue = this.fullCases(this.profile); this.fullTotal = this.fullQueue.length;
+      this.fullFinished = 0; this.fullRunIDs = {}; this.fullCurrent = undefined;
+      this.fullActive = true; this.runNext();
+    } catch (error) { this.fullActive = false; this.hostLaunchID = undefined; this.showError(error); }
+  }
+  private runNext(): void {
+    const item = this.fullQueue.shift();
+    if (!item) {
+      this.fullActive = false; this.hostLaunchID = undefined;
+      this.status.string = `Full comparison completed · ${this.fullFinished}/${this.fullTotal}`; return;
+    }
+    try {
+      const links: RunLinks = {
+        baselineRunId: item.baselineKey ? this.fullRunIDs[item.baselineKey] : undefined,
+        replayControlRunId: item.replayControlKey ? this.fullRunIDs[item.replayControlKey] : undefined,
+      };
+      if (item.baselineKey && !links.baselineRunId) throw new Error('Full comparison baseline result is missing');
+      if (item.replayControlKey && !links.replayControlRunId) throw new Error('Full comparison no-Replay control is missing');
+      this.fullCurrent = item;
+      this.applyProfile(item.profile);
+      this.status.string = `Full ${this.fullFinished + 1}/${this.fullTotal} · ${item.label}`;
+      if (!this.startRun(links)) {
+        const reason = this.status.string;
+        this.fullActive = false; this.fullQueue = []; this.fullCurrent = undefined; this.hostLaunchID = undefined;
+        this.status.string = `Full comparison failed after ${this.fullFinished}/${this.fullTotal} · ${reason}`;
+      }
+    } catch (error) {
+      this.fullActive = false; this.fullQueue = []; this.fullCurrent = undefined; this.hostLaunchID = undefined; this.showError(error);
+    }
+  }
+  private runCompleted(status: RunStatus, runID?: string): void {
+    if (!this.fullActive) { this.hostLaunchID = undefined; return; }
+    if (status !== 'completed') {
+      this.fullActive = false; this.fullQueue = []; this.fullCurrent = undefined; this.hostLaunchID = undefined;
+      this.status.string = `Full comparison stopped after ${this.fullFinished}/${this.fullTotal} · ${status}`;
+      return;
+    }
+    if (!runID || !this.fullCurrent) {
+      this.fullActive = false; this.fullQueue = []; this.fullCurrent = undefined; this.hostLaunchID = undefined;
+      this.status.string = `Full comparison failed after ${this.fullFinished}/${this.fullTotal} · missing completed run identity`;
+      return;
+    }
+    this.fullRunIDs[this.fullCurrent.resultKey] = runID; this.fullCurrent = undefined;
+    this.fullFinished++;
+    if (!this.fullQueue.length) { this.runNext(); return; }
+    const cooldown = this.profile?.workload.cooldown_seconds ?? 0;
+    this.status.string = `Full ${this.fullFinished}/${this.fullTotal} completed · cooldown ${cooldown}s`;
+    this.fullTimer = setTimeout(() => { this.fullTimer = undefined; this.runNext(); }, cooldown * 1000);
+  }
+  private stopAll(): void {
+    if (this.fullTimer !== undefined) { clearTimeout(this.fullTimer); this.fullTimer = undefined; }
+    const wasFull = this.fullActive; this.fullActive = false; this.fullQueue = []; this.fullCurrent = undefined;
+    this.runner?.stop();
+    this.hostLaunchID = undefined;
+    if (wasFull && !this.runner?.running) this.status.string = `Full comparison stopped after ${this.fullFinished}/${this.fullTotal}`;
+  }
+  private startRun(links: RunLinks = {}): boolean {
+    if (!this.profile) { this.status.string = 'Load a valid profile before starting'; this.hostLaunchID = undefined; return false; }
     try {
       const effective = this.scene.apply(this.profile, this.camera);
       for (const field of [this.datakit, this.rum, this.http, this.workloadID]) field.node.active = false;
       this.runner.start(this.profile, this.scenario, this.camera, effective, {
         datakitUrl: this.datakit.string, rumAppId: this.rum.string, httpUrl: this.http.string, httpWorkloadId: this.workloadID.string,
-      }, this.scenario !== 'baseline' && this.replayEnabled, this.baselineRate);
-    } catch (error) { this.showError(error); }
+      }, this.scenario !== 'baseline' && this.replayEnabled, this.baselineRate, links, this.hostLaunchID);
+      return true;
+    } catch (error) { this.showError(error); if (!this.fullActive) this.hostLaunchID = undefined; return false; }
   }
   private label(text: string, x: number, y: number, size = 22): Label {
     const node = new Node(text); this.canvas.addChild(node); node.layer = Layers.Enum.UI_2D; node.setPosition(x,y);
@@ -159,7 +323,7 @@ export class PerfController extends Component {
     const label = this.label(text,x,y,24); label.node.getComponent(UITransform)!.setContentSize(width,56);
     label.color = new Color(30,88,185);
     label.node.on(Node.EventType.TOUCH_END, () => {
-      if (this.runner.running && !whileRunning) return;
+      if ((this.runner.running || this.fullActive) && !whileRunning) return;
       try {
         label.string = action();
         if (changesConfig && this.profile) {

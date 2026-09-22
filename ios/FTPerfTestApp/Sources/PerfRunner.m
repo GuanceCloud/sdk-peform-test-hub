@@ -44,6 +44,8 @@ static id PerfBuildIdentity(void) {
 @property NSUInteger generated, errors, logs, actions, resources, rumErrors, httpSuccess, httpFailures, httpBytes, traceHeaderRequests;
 @property NSUInteger completedSamples, failedSamples;
 @property NSNumber *workloadEnded;
+@property NSDictionary *drainSnapshot;
+@property BOOL queueDrained;
 @end
 @implementation PerfRunner
 - (void)notify:(NSString *)message { dispatch_async(dispatch_get_main_queue(), ^{ if (self.progress) self.progress(message); }); }
@@ -122,7 +124,7 @@ static id PerfBuildIdentity(void) {
         @"resource_aggregation":@"duration_weighted", @"scheduler":PerfLoadScheduler.identity,
         @"sample_unit":@"producer_iteration_attempt", @"event_count_scope":@"generated_calls_not_delivery",
         @"throughput_window":@"measured_including_inflight_completion",
-        @"warmup_seconds":config.workload[@"warmup_seconds"], @"drain_seconds":@3,
+        @"warmup_seconds":config.workload[@"warmup_seconds"], @"drain_seconds":@120, @"drain_policy":@"queue_empty",
         @"workload_revision":@"ios-native-async-v2", @"max_inflight_samples":@256, @"http_fixture":workloadID ?: @"unverified"};
     self.metadata[@"isolation_evidence"] = @{@"version":@1, @"process_id":@(NSProcessInfo.processInfo.processIdentifier),
         @"launch_id":NSProcessInfo.processInfo.environment[@"FT_PERF_LAUNCH_ID"] ?: NSNull.null,
@@ -138,7 +140,7 @@ static id PerfBuildIdentity(void) {
     [self.store write:@"run.json" object:self.metadata];
     [self.store write:@"summary.json" object:@{@"run_id":runID, @"status":@"running"}];
     BOOL sdkOn = ![scenario isEqual:@"baseline"];
-    self.adapter = [SDKAdapter new];
+    self.adapter = [SDKAdapter new]; self.adapter.uploadStore = self.store;
     @try {
         if (sdkOn) {
             self.hasStartedSDK = YES; [self.adapter start:config];
@@ -187,12 +189,21 @@ static id PerfBuildIdentity(void) {
             if (self.adapter.started && [self.config.modules[@"rum"] boolValue]) [self.adapter stopView];
             [self.store write:@"upload_boundary.json" object:[self uploadBoundary]];
         });
+        [self notify:@"Workload ended · waiting for SDK queues to empty"];
+        double deadline = PerfNow() + 120;
+        NSUInteger emptySamples = 0;
+        if (self.hasStartedSDK) {
+            do {
+                [self.adapter flush];
+                self.drainSnapshot = [self.adapter uploadQueueSnapshot];
+                [self.store append:@"upload-drain.jsonl" object:@{@"time_ms":PerfWallTime(), @"queues":self.drainSnapshot}];
+                emptySamples = [self.drainSnapshot[@"empty"] boolValue] ? emptySamples + 1 : 0;
+                if (emptySamples >= 3) { self.queueDrained = YES; break; }
+                [NSThread sleepForTimeInterval:1];
+            } while (PerfNow() < deadline);
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self.adapter flush];
-            [self notify:@"Workload ended · uploading remaining data; completion requires delivery evidence"];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-                [self finish:self.stopRequested ? @"stopped" : @"completed"];
-            });
+            [self finish:self.stopRequested ? @"stopped" : @"completed"];
         });
     });
 }
@@ -296,28 +307,31 @@ static id PerfBuildIdentity(void) {
 
 - (void)stop { if (self.running) { self.stopRequested = YES; [self.session invalidateAndCancel]; [self notify:@"Stopping; waiting for producers to finish…"]; } }
 - (NSDictionary *)uploadBoundary {
-    return @{@"version":@1, @"run_id":self.store.runID,
+    BOOL disposable = !self.hasStartedSDK || self.queueDrained;
+    return @{@"version":@2, @"run_id":self.store.runID,
         @"workload_end_time_ms":self.workloadEnded ?: NSNull.null,
-        @"status":self.hasStartedSDK ? @"unverified" : @"not_required",
+        @"status":self.hasStartedSDK ? (self.queueDrained ? @"queue_empty" : @"unverified") : @"not_required",
+        @"queue_snapshot":self.drainSnapshot ?: @{},
+        @"http_400_count":self.drainSnapshot[@"http_400_count"] ?: @0,
+        @"error_details_file":@"sdk-upload-errors.jsonl",
         @"scope":@"All data from this run, including warmup, measured work, Replay and final RUM view updates",
-        @"pending_event_count":NSNull.null, @"acknowledged_event_count":NSNull.null,
-        @"safe_to_clear_sdk_storage":@(!self.hasStartedSDK),
-        @"sdk_storage_retained":@(self.hasStartedSDK),
-        @"reason":self.hasStartedSDK ? @"Pinned SDK exposes no complete-upload acknowledgement. Flush return, a fixed wait, empty storage and HTTP workload success do not establish delivery." : @"SDK was not initialized for this baseline"};
+        @"pending_event_count":self.drainSnapshot[@"database_record_count"] ?: NSNull.null, @"acknowledged_event_count":NSNull.null,
+        @"safe_to_clear_sdk_storage":disposable ? @YES : @NO,
+        @"sdk_storage_retained":disposable ? @NO : @YES,
+        @"reason":self.hasStartedSDK ? (self.queueDrained ? @"SDK database and Replay upload queues are empty. HTTP 400 responses are recorded separately; queue empty does not certify server ingestion." : @"SDK queues did not drain within 120 seconds or could not be inspected; storage retained.") : @"SDK was not initialized for this baseline"};
 }
 - (void)finish:(NSString *)status {
     NSDictionary *resources = self.metrics ? [self.metrics stop] : @{};
     [self.session finishTasksAndInvalidate]; self.session = nil;
-    // Never shut down the uploader or erase its storage on an unverified flush.
-    if (self.adapter.started) [self.adapter flush];
+    // Retain the uploader on timeout; successful queue drain permits host reinstallation.
     NSDictionary *boundary = [self uploadBoundary];
     [self.store write:@"upload_boundary.json" object:boundary];
-    NSMutableDictionary *summary = [@{@"run_id":self.store.runID, @"status":self.store.writeError ? @"failed" : self.hasStartedSDK ? @"upload_pending" : status,
+    NSMutableDictionary *summary = [@{@"run_id":self.store.runID, @"status":self.store.writeError ? @"failed" : (self.hasStartedSDK && !self.queueDrained) ? @"upload_pending" : status,
         @"workload_status":status, @"upload_completion":boundary,
         @"start_time_ms":self.metadata[@"start_time_ms"], @"end_time_ms":PerfWallTime(), @"duration_ms":@((PerfNow()-self.runStarted)*1000),
         @"stress_generated_count":@(self.generated), @"resource_summary":resources,
         @"performance_eligible":self.metadata[@"performance_eligible"], @"write_error":self.store.writeError ?: NSNull.null,
-        @"upload_evidence":self.hasStartedSDK ? @"unverified_storage_retained" : @"not_required", @"compatibility_total":@(self.compatibility.count)} mutableCopy];
+        @"upload_evidence":self.hasStartedSDK ? (self.queueDrained ? @"queue_empty" : @"unverified_storage_retained") : @"not_required", @"compatibility_total":@(self.compatibility.count)} mutableCopy];
     for (NSString *state in @[@"passed", @"failed", @"unsupported", @"skipped"]) {
         NSUInteger count = 0; for (NSDictionary *row in self.compatibility) if ([row[@"status"] isEqual:state]) count++;
         summary[[@"compatibility_" stringByAppendingString:state]] = @(count);

@@ -47,6 +47,31 @@ def write_fixture(root, identifier, scenario='baseline', rate=20, cpu_offset=0):
 
 
 class ReportDetailTests(unittest.TestCase):
+    def test_small_memory_chart_uses_readable_units_without_changing_source(self):
+        from report_presentation import timelines, bars, chart_unit, chart_number
+        data = {'resource_samples': [{'phase': 'measured', 'elapsed_ms': 1000,
+                                    'memory_phys_footprint_bytes': 1024}], 'frame_samples': []}
+        original = copy.deepcopy(data)
+        html = timelines(data)
+        self.assertIn('1.08 KiB', html)
+        self.assertIn('0.27 KiB', html)
+        self.assertIn('<strong>1.00 KiB</strong>', html)
+        self.assertNotIn('0.00 MiB', html)
+        self.assertEqual(data, original)
+        series = [{'label': 'delta', 'color': '#123456', 'values': [-1 / 1024, None]}]
+        result = bars('Memory delta', ['a', 'b'], series, ' MiB')
+        self.assertIn('-1.00 KiB', result)
+        self.assertIn('N/A', result)
+        self.assertEqual(series[0]['values'], [-1 / 1024, None])
+        self.assertEqual(chart_unit(' MiB', [1 / 1048576]), (' B', 1048576))
+        self.assertEqual(chart_unit(' MiB', [1 / 1024, 128]), (' MiB', 1))
+        self.assertEqual(chart_unit(' MiB', [None]), (' MiB', 1))
+        self.assertEqual(chart_number(0, '%'), '0.00%')
+        self.assertEqual(chart_number(-0.0001, ' ms'), '-0.0001 ms')
+        small = bars('CPU', ['a'], [{'label': 'CPU', 'color': '#123456', 'values': [0.0001]}], '%')
+        self.assertIn('0.0001%', small)
+        self.assertIn('>0.0001</text>', small)
+
     def test_async_load_evidence_keeps_issued_completed_and_rejected_separate(self):
         from report_presentation import _android
         with tempfile.TemporaryDirectory() as temporary:
@@ -73,6 +98,14 @@ class ReportDetailTests(unittest.TestCase):
             self.assertEqual(_android.stress_actual(event), 8)
             self.assertEqual(_android.stress_actual({'actual_rate_per_second':9}),9)
             self.assertIn('Capacity rejected', _android.load_evidence_table([event], 'zh'))
+
+    def test_vertical_bars_keep_values_multiline_labels_and_missing_scope_cards(self):
+        from report_presentation import stress_charts
+        html = stress_charts(['baseline\nlight 20 sample/s'], [{'actual_rate_per_second':19.7}], [20])
+        self.assertIn('19.7', html)
+        self.assertIn('light 20 sample/s', html)
+        self.assertIn('N/A — no recorded values for this chart.', html)
+        self.assertEqual(html.count('class="chart-card"'), 6)
 
     def test_disk_observation_boundaries_and_missing_endpoint(self):
         rows = [{'phase': 'warmup', 'elapsed_ms': 0, 'disk_run_dir_bytes': 999},

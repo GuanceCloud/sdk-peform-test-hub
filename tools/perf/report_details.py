@@ -5,7 +5,7 @@ from measurement_contract import finite, duration_metrics, duration_statistics
 EVENT_FIELDS = ('log_count', 'rum_action_count', 'rum_resource_count', 'rum_error_count',
                 'http_success_count', 'http_failure_count', 'http_response_body_bytes',
                 'uploaded_count', 'accepted_count',
-                'sample_target_count', 'sample_attempted_count', 'sample_completed_count', 'sample_failed_count', 'sample_not_started_count', 'sample_backpressure_count', 'sample_inflight_count', 'sample_inflight_peak', 'max_inflight_samples', 'issued_rate_per_second', 'production_duration_ms')
+                'sample_target_count', 'sample_attempted_count', 'sample_completed_count', 'sample_failed_count', 'sample_not_started_count', 'sample_backpressure_count', 'sample_inflight_count', 'sample_inflight_peak', 'max_inflight_samples', 'issued_rate_per_second', 'completed_rate_per_second', 'production_duration_ms', 'inflight_tail_duration_ms')
 
 
 def observation_summary(rows):
@@ -89,7 +89,7 @@ def scenario_table(rows, repeated=False):
              if repeated else 'Single-run duration-weighted means and observed peaks; measured phase only.')
     return '<p class="muted">' + label + '</p>' + grid(enriched, [
         ('label', 'Scenario / load'), ('runs', 'Runs', 1), ('target', 'Target sample/s', 1),
-        ('actual_rate_per_second', 'Actual sample/s', 1), ('throughput_ratio', 'Actual / target %', .01),
+        ('actual_rate_per_second', 'Completed sample/s (legacy attempted fallback)', 1), ('throughput_ratio', 'Actual / target %', .01),
         ('cpu_process_pct_total', 'CPU mean % / all cores', 1), ('cpu_process_pct_total_max', 'CPU peak % / all cores', 1),
         ('memory_metric', 'Memory metric'), ('memory_mean_mib', 'Memory mean MiB', 1), ('memory_peak_mib', 'Memory peak MiB', 1),
         ('thread_count', 'Threads mean', 1), ('thread_count_max', 'Threads peak', 1),
@@ -107,7 +107,7 @@ def timing_table(rows):
 def events_table(rows):
     return '<p class="muted">Issued rate uses the production window; completed rate includes in-flight completion. Not started includes capacity rejection, scheduler delay and early stop. Counts are not server ingestion. Repetitions show per-run medians, not sums.</p>' + grid(rows, [
         ('label', 'Scenario / load'), ('sample_count', 'Samples', 1),
-        ('sample_target_count', 'Planned', 1), ('sample_attempted_count', 'Issued', 1), ('sample_completed_count', 'Completed', 1), ('sample_failed_count', 'Failed', 1), ('sample_not_started_count', 'Not started', 1), ('sample_backpressure_count', 'Capacity rejected', 1), ('sample_inflight_count', 'In flight', 1), ('sample_inflight_peak', 'Peak in flight', 1), ('max_inflight_samples', 'In-flight limit', 1), ('issued_rate_per_second', 'Issued sample/s', 1), ('production_duration_ms', 'Production ms', 1),
+        ('sample_target_count', 'Planned', 1), ('sample_attempted_count', 'Issued', 1), ('sample_completed_count', 'Completed', 1), ('sample_failed_count', 'Failed', 1), ('sample_not_started_count', 'Not started', 1), ('sample_backpressure_count', 'Capacity rejected', 1), ('sample_inflight_count', 'In flight', 1), ('sample_inflight_peak', 'Peak in flight', 1), ('max_inflight_samples', 'In-flight limit', 1), ('issued_rate_per_second', 'Issued sample/s', 1), ('completed_rate_per_second', 'Completed sample/s', 1), ('production_duration_ms', 'Production ms', 1), ('inflight_tail_duration_ms', 'In-flight tail ms', 1),
         ('log_count', 'Log', 1),
         ('rum_action_count', 'RUM action', 1), ('rum_resource_count', 'RUM resource', 1), ('rum_error_count', 'RUM error', 1)])
 
@@ -137,3 +137,30 @@ def timing_details(events, platform):
     return grid(rows, [('label', 'Scenario'), ('timing', 'Timing'), ('scope', 'Scope'),
                        ('count', 'Count', 1), ('quantile_method', 'Quantile method'),
                        ('relative_error_bound', 'Relative error bound', 1), ('absolute_error_floor_ns', 'Absolute error floor ns'), ('availability_reason', 'Availability / provenance')])
+
+
+def cocos_scene_statistics(rows):
+    """Aggregate actual procedural scene operations; never infer from a preset."""
+    rows = [r for r in rows if r.get('phase') == 'measured']
+    result = {}
+    for key in ('created_nodes', 'destroyed_nodes', 'transform_updates'):
+        values = [r[key] for r in rows if finite(r.get(key)) and r[key] >= 0]
+        result['cocos_' + key] = sum(values) if values else None
+    counts = [(r.get('scene_update_duration_count'), r.get('scene_update_duration_avg_ns')) for r in rows]
+    counts = [(n, avg) for n, avg in counts if finite(n) and n > 0 and finite(avg)]
+    result['cocos_scene_update_mean_ms'] = sum(n*avg for n, avg in counts)/sum(n for n, _ in counts)/1e6 if counts else None
+    result['cocos_scene_update_window_p99_max_ms'] = max((r['scene_update_duration_p99_ns']/1e6 for r in rows
+        if finite(r.get('scene_update_duration_p99_ns'))), default=None)
+    result['cocos_active_nodes_peak'] = max((r['active_nodes'] for r in rows if finite(r.get('active_nodes'))), default=None)
+    return result
+
+
+COCOS_SCENE_COLUMNS = [('label', 'Scenario / load'), ('cocos_active_nodes_peak', 'Active nodes peak', 1),
+    ('cocos_created_nodes', 'Nodes created', 1), ('cocos_destroyed_nodes', 'Nodes destroyed', 1),
+    ('cocos_transform_updates', 'Node transform updates', 1), ('cocos_scene_update_mean_ms', 'Scene update mean ms', 1),
+    ('cocos_scene_update_window_p99_max_ms', 'Maximum window P99 ms', 1)]
+
+
+def cocos_scene_table(rows):
+    return ('<h3>Cocos Scene Evidence</h3><p class="muted">Actual engine-thread scene operations. Scene update excludes rendering and SDK calls. Maximum window P99 is not a pooled run P99. Missing observations are N/A.</p>'
+            + grid(rows, COCOS_SCENE_COLUMNS))

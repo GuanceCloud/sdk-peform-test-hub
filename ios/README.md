@@ -36,17 +36,24 @@ same run and is excluded from measured-phase performance statistics.
 `workload_status`, `upload_completion` and `upload_boundary.json` record these
 separate boundaries. Unknown pending/acknowledged event counts remain null.
 
-The pinned SDK exposes no whole-run delivery completion callback. A flush return,
-three-second observation, empty SQLite file/queue, or successful workload request
-cannot establish full delivery; some non-2xx responses also remove SDK records.
-Consequently an SDK performance case currently ends observation as
-`upload_pending`, even when `workload_status=completed`. The uploader and original
-SDK storage remain alive, the runner exports measurement evidence, and the matrix
-stops before the next case. Reinstallation also refuses legacy SDK performance
-records without delivery evidence. Offline runs follow the same preservation rule.
-Automatic continuation after SDK cases requires a reliable SDK completion hook
-or independent reconciliation covering Log, RUM and Replay; that integration is
-not available yet. Do not manually relabel pending data as confirmed to continue.
+Performance cases now use **queue drain** as the completion boundary. After
+stopping producers and native Replay recording, the host waits up to 120 seconds
+for zero SDK database records, zero nonempty Replay segment/resource upload files,
+and zero observed SDK HTTP requests in flight, across three one-second polls.
+Empty database files/directories and Replay resource-ID metadata are not pending
+uploads. Queue inspection is pinned to SDK 1.6.8-alpha.5 internals and runs during
+the drain phase. Timeout or unavailable inspection retains storage and yields
+`upload_pending`; successful drain yields `queue_empty` and allows the next case.
+This is a test-continuation condition, not a certificate of server ingestion.
+
+The host observes the SDK HTTP client for Log/RUM and Replay without changing SDK
+source. HTTP 400 status, endpoint path, time and response body are recorded in
+`sdk-upload-errors.jsonl`, displayed in HTML reports and counted in
+`upload_completion.http_400_count`. Configured credentials are redacted, and request
+headers, request bodies and URL query strings are not recorded. A 400 does not
+prevent continuation if the SDK discards that batch and its queues empty.
+`upload-drain.jsonl` records the queue observations. Old `unverified` results are
+not retroactively treated as drained.
 
 **Full comparison** is now executed by the host matrix, because iOS cannot safely
 undo SDK hooks or restart its own process. The in-app button explains how to use
@@ -61,6 +68,11 @@ Previously exported `same_process_preserved` reports remain readable in History;
 they are exploratory and are not retroactively converted into isolated results.
 Simulator device-interface traffic still includes unrelated host activity; clean
 test storage does not make Device Network an SDK-only traffic measurement.
+The matrix report's Time Series includes a combined Device Network chart for
+baseline → sdk_light → sdk_medium in each repetition, using the light-load
+baseline and a shared RX/TX scale. These aligned measured phases show environment
+traffic changes; run boundaries remain separate and do not represent continuous
+wall-clock time. Per-run interface charts remain available in the network details.
 
 **View results** opens the comparison report (CPU, footprint, callback FPS,
 throughput and matched baseline deltas). Completed repeats use medians; failed
@@ -251,8 +263,8 @@ results scroll independently, keeping the animated view visible for Replay
 capture throughout a run on the test screen. Its size and motion are the same
 with the SDK enabled or disabled.
 Stop waits for producers and records the workload as stopped; backgrounding also
-stops production. A three-second drain observation does not authorize SDK shutdown:
-unverified SDK delivery remains `upload_pending` and blocks another case.
+stops production. Queue drain allows the next isolated case; a drain timeout remains
+`upload_pending` and blocks another case.
 No crash/ANR trigger exists.
 
 Use a controlled HTTP fixture server for measurements. The default example.com

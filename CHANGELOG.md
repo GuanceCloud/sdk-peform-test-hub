@@ -121,6 +121,12 @@ history.
 
 ### Cocos
 
+- Added a single `--suite full` matrix option that combines core, Replay,
+  engine, Cocos-scene and extended coverage; full plans default to both workload
+  tiers and can target Android or iOS independently.
+- Added `--full-comparison` to the shared Cocos Android/iOS runner instead of a
+  full-only script. One launch runs both SDK-off loads before SDK light/medium
+  with Replay off/on, honoring repetitions, cooldown and cancellation.
 - Added atomic result registration against immutable planned profiles and
   freshly audited iOS acceptance evidence, preserving raw runs and both control links.
 
