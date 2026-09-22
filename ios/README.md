@@ -6,7 +6,7 @@ UIKit/WKWebView functional navigation and bridge probes are available separately
 Physical-device acceptance and the full compatibility/network matrix remain
 pending. Simulator results do not satisfy the iOS performance gate.
 
-Shared configuration and reporting requirements: [Performance project standard](../docs/performance-project-standard.md).
+Shared configuration and reporting requirements: [Performance project standard](../docs/standards/performance-project-standard.md).
 For the framework host, see the [Cocos guide](../cocos/README.md).
 
 ## Shared contract adoption
@@ -14,7 +14,7 @@ For the framework host, see the [Cocos guide](../cocos/README.md).
 Use [runner-default.json](configs/runner-default.json) for version 2 shared
 inputs. [Capability declarations](configs/capabilities.json) separate SDK,
 execution and collector support; [parameter mappings](configs/parameter-mappings.json)
-record CLI-to-host conversions. The [adoption record](../docs/ios-cocos-standard-adoption.md)
+record CLI-to-host conversions. The [adoption record](../docs/adoption/ios-cocos-standard-adoption.md)
 documents verification and remaining report/acceptance gaps.
 
 Explicit CLI values override the selected profile, followed by shared/project
@@ -1021,4 +1021,4 @@ Legacy or mismatched runs remain readable but cannot establish isolated SDK over
 
 App comparison CPU uses active-core normalization; displayed timings use ms.
 
-Shared requirements: [Result and measurement contract](../docs/performance-project-standard.md#5-result-and-measurement-contract).
+Shared requirements: [Result and measurement contract](../docs/standards/performance-project-standard.md#5-result-and-measurement-contract).

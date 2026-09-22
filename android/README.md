@@ -27,7 +27,7 @@ The test app package is `com.ft.perftest`, and the installed app name is
 │   ├── perf-test-app/                        # Android application module
 │   │   └── src/main/java/com/ft/perftest/    # App UI, config, runner, sampling, run store
 │   └── tools/perf/                           # Pull, metrics, and report scripts
-└── docs/en/
+└── docs/android/
     ├── performance-test-app-target.md        # Product and technical target
     └── performance-test-app-operation-guide.md
 ```
@@ -390,8 +390,8 @@ DURATION_SECONDS=120 tools/perf/collect_android_metrics.sh <run_id>
 
 ## Reference Docs
 
-- [Android SDK Performance Test App Target](../docs/en/performance-test-app-target.md)
-- [Android SDK Performance Test App Operation Guide](../docs/en/performance-test-app-operation-guide.md)
+- [Android SDK Performance Test App Target](../docs/android/performance-test-app-target.md)
+- [Android SDK Performance Test App Operation Guide](../docs/android/performance-test-app-operation-guide.md)
 
 ## Measurement contract v1
 
@@ -403,7 +403,7 @@ Legacy or mismatched runs remain readable but cannot establish isolated SDK over
 
 Android accepts the persisted intent extra warmup_seconds (default 0).
 
-Shared requirements: [Result and measurement contract](../docs/performance-project-standard.md#5-result-and-measurement-contract).
+Shared requirements: [Result and measurement contract](../docs/standards/performance-project-standard.md#5-result-and-measurement-contract).
 
 ### Parallel load scheduling
 

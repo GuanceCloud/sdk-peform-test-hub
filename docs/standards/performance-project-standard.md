@@ -296,7 +296,7 @@ schema. Cocos matrix execution still uses manual plan/stage/register workflows.
 Common parameters do not yet cover every legacy UI and specialized SDK probe.
 Shared reporting tools and assets coexist with legacy Android, specialized iOS,
 and in-app report paths.
-See the [iOS/Cocos adoption record](ios-cocos-standard-adoption.md) for tested
+See the [iOS/Cocos adoption record](../adoption/ios-cocos-standard-adoption.md) for tested
 coverage and remaining work; the following migration milestones are not a blanket
 certification of all implementations.
 

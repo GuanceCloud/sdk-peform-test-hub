@@ -3,6 +3,11 @@
 This guide walks through building, installing, running, exporting, and reporting
 results for `ft-perf-test-app`.
 
+This is the detailed Android ADB/artifact workflow. Start with the
+[Android guide](../../android/README.md) for current supported entry points and
+the [shared runner guide](../../tools/perf/README.md) for the common CLI.
+Use the [documentation index](../README.md) to locate cross-platform requirements.
+
 ## 1. Prepare The Environment
 
 ### 1.1 Required Tools

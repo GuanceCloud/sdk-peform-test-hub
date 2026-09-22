@@ -1,8 +1,9 @@
 # New Performance Test Project Onboarding Template
 
-Copy this template to root `docs/<project-name>-onboarding.md`, complete it in
+Copy this template to `docs/adoption/<project-name>-onboarding.md`, complete it in
 English, and explicitly include it in version control when appropriate.
-Reference: [Performance Test Project Standard](performance-project-standard.md).
+Keep unfinished drafts in `docs/local/<task>/` until they are ready to promote.
+Reference: [Performance Test Project Standard](../standards/performance-project-standard.md).
 This is not an executable profile. Explain unsupported or unfinished items;
 blank entries do not imply acceptance.
 

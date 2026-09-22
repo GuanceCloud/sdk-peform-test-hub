@@ -14,7 +14,7 @@ Use the shared runner with `--framework cocos` and an operating-system
 under `extensions.cocos`; common workload and sampling fields stay outside that
 namespace. [Capabilities](configs/capabilities.json),
 [parameter mappings](configs/parameter-mappings.json), and the
-[adoption record](../docs/ios-cocos-standard-adoption.md) distinguish implemented
+[adoption record](../docs/adoption/ios-cocos-standard-adoption.md) distinguish implemented
 interfaces from pending native acceptance.
 
 ```sh
@@ -57,7 +57,7 @@ and manual plan/stage/register commands remain readable.
 - [Standalone profile](configs/standalone-default.json)
 - [Replay presets](configs/replay-presets.json)
 - [iOS acceptance workflow](../ios/README.md#ios-acceptance-gate)
-- [Shared configuration and report requirements](../docs/performance-project-standard.md)
+- [Shared configuration and report requirements](../docs/standards/performance-project-standard.md)
 
 | Control | Values | Applied to |
 | --- | --- | --- |

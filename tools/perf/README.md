@@ -118,7 +118,7 @@ Each invocation writes `resolved-config.json` with requested/resolved inputs,
 sources and unknown applied values. iOS places it in `invocations/<id>/` beneath
 the output root; Cocos places it beside the plan/execution. Runtime credentials
 are never accepted by these schemas. Raw host formats and historical outputs are
-preserved. See the [adoption record](../../docs/ios-cocos-standard-adoption.md)
+preserved. See the [adoption record](../../docs/adoption/ios-cocos-standard-adoption.md)
 for report-format migration gaps and acceptance checks.
 
 Android example (rebuild the APK after the runner changes):

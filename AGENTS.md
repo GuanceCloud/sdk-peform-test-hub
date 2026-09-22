@@ -59,19 +59,28 @@ empty directories or relocate working entry points solely to match a diagram.
 - Root and platform READMEs explain supported setup and commands; tool READMEs
   explain maintained tool interfaces. Keep detailed engineering guidance under
   root `docs/`; keep these directory/lifecycle rules authoritative in `AGENTS.md`.
+- Use [the documentation index](docs/README.md) for navigation. Keep shared
+  requirements in `docs/standards/`, reusable templates in `docs/templates/`,
+  maintained adoption/onboarding records in `docs/adoption/`, and platform-specific
+  detailed guidance under `docs/<platform>/`. Organize by purpose, not `en/zh`
+  language folders; do not create empty directories or duplicate platform READMEs.
 - `/docs/` remains ignored by default. The current intentionally tracked documents
-  are `docs/performance-project-standard.md`,
-  `docs/new-performance-project-template.md`,
-  `docs/en/performance-test-app-target.md`, and
-  `docs/en/performance-test-app-operation-guide.md`, and
-  `docs/ios-cocos-standard-adoption.md`. Git continues to track their
+  are `docs/README.md`, `docs/standards/performance-project-standard.md`,
+  `docs/templates/new-performance-project-template.md`,
+  `docs/android/performance-test-app-target.md`,
+  `docs/android/performance-test-app-operation-guide.md`, and
+  `docs/adoption/ios-cocos-standard-adoption.md`. Git continues to track their
   edits despite the ignore rule.
 - New durable guidance may be promoted individually after checking its ongoing
   value, references and sensitive content: use `git add -f docs/<specific-file>`
   only when preparing a commit. Never force-add all of `docs/` or any temporary
   directory. Move a completed local draft to its durable `docs/` path first.
-- Put new temporary notes in `docs/local/<task>/`. Existing ignored notes may stay
-  at their legacy paths until deliberately migrated. Store generated HTML, Word,
+- Put temporary notes and historical implementation/validation/handoff records in
+  `docs/local/<task>/`. Keep their local inventory in `docs/local/README.md`;
+  preserve original evidence and clearly distinguish dated claims from current
+  guidance. Existing archived language is retained; write new guidance in English.
+  When moving a document, update links from both tracked guides and local records.
+  Store generated HTML, Word,
   charts and report previews in `perf-results/` or `.tmp/`, not beside guidance.
 - A tracked guide must not depend on a local-only document to explain a required
   workflow. Promote the required guidance or describe the workflow in a tracked
@@ -107,8 +116,8 @@ empty directories or relocate working entry points solely to match a diagram.
 
 Before creating a platform/framework host, adding a scenario, changing performance
 parameters, generating a report (including a preview), or changing result/report formats, read
-[Performance project standard](docs/performance-project-standard.md).
-Use [New project template](docs/new-performance-project-template.md) for onboarding.
+[Performance project standard](docs/standards/performance-project-standard.md).
+Use [New project template](docs/templates/new-performance-project-template.md) for onboarding.
 These are repository-wide requirements; the Android guidance below is platform-specific.
 
 - Write all engineering documentation in English, including READMEs, standards,
@@ -133,7 +142,7 @@ These are repository-wide requirements; the Android guidance below is platform-s
 - Keep guidance under root `docs/` using the lifecycle rules above. These two
   normative documents are intentional shared exceptions to the local-doc
   convention; include them explicitly with
-  `git add -f docs/performance-project-standard.md docs/new-performance-project-template.md`
+  `git add -f docs/standards/performance-project-standard.md docs/templates/new-performance-project-template.md`
   when preparing a commit. Other documents remain local unless individually
   selected as durable project guidance.
 
@@ -175,7 +184,7 @@ The following build and entry-point details are Android-specific:
 - `android/ft-perf-test-app/perf-test-app`: single Android application module.
 - `android/ft-perf-test-app/tools/perf`: host-side scripts for collecting device
   metrics and generating HTML reports from run outputs.
-- `docs/en/performance-test-app-target.md`: product/technical target for
+- `docs/android/performance-test-app-target.md`: product/technical target for
   the performance test app.
 
 The app package is `com.ft.perftest`. It records compatibility and stress-test
@@ -257,7 +266,7 @@ new result fields.
 - Do not hard-code real client tokens, RUM app IDs, Dataway/Datakit addresses, or
   user/private data.
 - Avoid adding runtime dependencies unless they are needed for a test dimension
-  from `docs/en/performance-test-app-target.md`.
+  from `docs/android/performance-test-app-target.md`.
 - When adding a new scenario, update both the runner output and report generation
   if the new data needs to be visible in HTML.
 - Prefer explicit JSON keys and backward-compatible result fields so historical

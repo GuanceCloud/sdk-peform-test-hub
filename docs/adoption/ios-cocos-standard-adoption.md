@@ -1,8 +1,8 @@
 # iOS and Cocos Standard Adoption
 
 This is the maintained adoption/acceptance record for
-[Performance Project Standard v1](performance-project-standard.md), using the
-[onboarding template](new-performance-project-template.md). It records an explicit
+[Performance Project Standard v1](../standards/performance-project-standard.md), using the
+[onboarding template](../templates/new-performance-project-template.md). It records an explicit
 input/runner migration. It does not certify all existing reports or device performance.
 
 ## Identity and evidence status
