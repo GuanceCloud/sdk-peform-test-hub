@@ -48,8 +48,10 @@ existing SDKs have independently switchable modules or that migration is complet
 ## Shared Capabilities
 
 The [shared test runner](tools/perf/README.md) exposes common platform/framework,
-device, mode and workload arguments for native Android and iOS. Its capability
+device, mode and workload arguments for native Android, native iOS and Cocos. Its capability
 table records which additional matrix/functional modes each adapter supports.
+Versioned iOS/Cocos input adapters and their current acceptance boundaries are
+documented in the [standard adoption record](docs/ios-cocos-standard-adoption.md).
 
 - Structured run output, including JSON, JSONL, SDK inner logs, and resource
   summaries.

@@ -4,25 +4,27 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
+import os
 import sys
 import tempfile
+import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/perf'))
-from runner_cli import add_common_arguments, normalize, apply_workload_overrides, validate_workload
+from runner_cli import add_common_arguments, normalize
+from profile_contract import resolve_profile, validate_capability, write_resolution
 SUITES = ('core', 'modules', 'sampling', 'storage', 'privacy')
 
 
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
     add_common_arguments(p, default_platform='ios')
-    p.set_defaults(profile=ROOT / 'ios/configs/native-default.json')
     return p
 
 
 def command(args, profile):
     """Build argv without a shell or changing test semantics for the target."""
-    matrix = args.suite is not None
+    matrix = args.suite is not None or args.full_comparison
     script = 'run_' + args.target + ('_matrix' if matrix else '') + '.py'
     result = [sys.executable, str(ROOT / 'ios/tools' / script), '--profile', str(profile)]
     result += ['--device', args.device or 'booted'] if args.target == 'simulator' or args.device else []
@@ -31,7 +33,7 @@ def command(args, profile):
     if args.output:
         result += ['--output', str(args.output.resolve())]
     if matrix:
-        result += ['--suite', args.suite]
+        result += ['--suite', args.suite or 'core']
         if args.plan_only:
             result += ['--plan-only']
     else:
@@ -65,21 +67,15 @@ def main(argv=None):
         if value is not None and not low <= value <= high:
             p.error(f'--{name} must be {low}–{high}')
     try:
-        profile = json.loads(args.profile.read_text())
-        apply_workload_overrides(args, profile['workload'])
-        validate_workload(profile['workload'])
-        for name, group in [('log_sample_rate', 'FTLoggerConfig'), ('trace_sample_rate', 'FTTraceConfig')]:
-            if getattr(args, name) is not None:
-                profile['sdk_config'][group]['sampleRate'] = getattr(args, name)
-        # Apply overrides identically to both targets; preserve configured warmup.
-        from run_device import reject_unknown_fields
-        from validate_configs import validate
-        reject_unknown_fields(profile, json.loads((ROOT / 'ios/configs/native-default.json').read_text()))
-        validate(profile)
-        if profile.get('platform') != 'ios':
-            p.error('Expected an iOS profile')
-        if args.target == 'device' and args.suite and profile['workload']['duration_seconds'] < 60:
+        validate_capability(args)
+        profile, evidence = resolve_profile(args)
+        if not args.plan_only:
+            from profile_contract import validate_native_connection
+            validate_native_connection(profile, os.environ)
+        if args.target == 'device' and args.mode in ('compare', 'matrix') and profile['workload']['duration_seconds'] < 60:
             p.error('Physical matrix measurements require at least 60 seconds')
+        args.output = args.output or ROOT / 'perf-results/ios' / str(uuid.uuid4())
+        write_resolution(args.output / 'invocations' / str(uuid.uuid4()), evidence)
         with tempfile.TemporaryDirectory(prefix='ft-perf-profile-') as temporary:
             path = Path(temporary) / 'profile.json'
             path.write_text(json.dumps(profile))

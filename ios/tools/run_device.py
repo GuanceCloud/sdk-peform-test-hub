@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 import uuid
-from upload_boundary import require_disposable_storage
+from upload_boundary import require_disposable_storage, collection_budget
 
 ROOT=Path(__file__).resolve().parents[2]
 BUNDLE='com.ft.perftest.ios'
@@ -269,10 +269,10 @@ def main():
                       'fresh_install':args.fresh_install,'profile_sha256':hashlib.sha256(json.dumps(profile,sort_keys=True).encode()).hexdigest(),
                       'acceptance_status':'pending'};save(path,manifest)
             start(core,args,manifest,path,profile)
-            wait=args.wait_seconds or (75 if args.compatibility or args.network_probe else profile['workload']['duration_seconds']+profile['workload']['warmup_seconds']+150)
+            wait=args.wait_seconds or (75 if args.compatibility or args.network_probe else collection_budget(profile['workload']))
             if args.full_comparison and args.wait_seconds is None:
                 cases=4*profile['workload']['repetitions']
-                wait=cases*(profile['workload']['duration_seconds']+profile['workload']['warmup_seconds']+150)+(cases-1)*profile['workload']['cooldown_seconds']
+                wait=collection_budget(profile['workload'],cases)
             result=collect(core,manifest,path,wait)
         print(json.dumps({'status':result['native_status'],'run_dir':result['run_dir'],'report':result['report'],'launch_manifest':str(path),'acceptance_status':'pending'},indent=2))
         return 0 if result['native_status']=='completed' else 1

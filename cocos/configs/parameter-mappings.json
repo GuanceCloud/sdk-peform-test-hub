@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "profile_schema_version": 2,
+  "adapter_profile_schema_version": 1,
+  "implementation": "tools/perf/profile_contract.py",
+  "precedence": [
+    "explicit_cli",
+    "explicit_profile",
+    "shared_and_project_defaults"
+  ],
+  "parameters": [
+    {
+      "cli": "--duration-seconds",
+      "profile": "workload.duration_seconds",
+      "host": "workload.duration_seconds",
+      "conversion": "identity",
+      "default": 60
+    },
+    {
+      "cli": "--warmup-seconds",
+      "profile": "workload.warmup_seconds",
+      "host": "workload.warmup_seconds",
+      "conversion": "identity",
+      "default": 10
+    },
+    {
+      "cli": "--cooldown-seconds",
+      "profile": "workload.cooldown_seconds",
+      "host": "workload.cooldown_seconds",
+      "conversion": "identity",
+      "default": 15
+    },
+    {
+      "cli": "--repetitions",
+      "profile": "workload.repetitions",
+      "host": "workload.repetitions",
+      "conversion": "identity",
+      "default": 3
+    },
+    {
+      "cli": "--baseline-rate",
+      "profile": "workload.baseline_rate_per_second",
+      "host": "--baseline-rate",
+      "conversion": "identity",
+      "default": 20
+    },
+    {
+      "cli": "--light-rate",
+      "profile": "workload.light_rate_per_second",
+      "host": "workload.light_rate_per_second",
+      "conversion": "identity",
+      "default": 20
+    },
+    {
+      "cli": "--medium-rate",
+      "profile": "workload.medium_rate_per_second",
+      "host": "workload.medium_rate_per_second",
+      "conversion": "identity",
+      "default": 80
+    },
+    {
+      "cli": "--threads",
+      "profile": "workload.thread_count",
+      "host": "workload.thread_count",
+      "conversion": "identity",
+      "default": 1
+    },
+    {
+      "cli": "--log-sample-rate",
+      "profile": "sampling.log_percent",
+      "host": "sdk_config.logger.sampleRate",
+      "conversion": "percent_divided_by_100",
+      "default": 100
+    },
+    {
+      "cli": "--trace-sample-rate",
+      "profile": "sampling.trace_percent",
+      "host": "sdk_config.trace.sampleRate",
+      "conversion": "percent_divided_by_100",
+      "default": 100
+    }
+  ],
+  "routing": {
+    "--platform": "OS; CLI required at shared entry",
+    "--framework": "native or cocos; CLI selects adapter",
+    "--target": "device or simulator; CLI required at shared entry",
+    "--device": "explicit device identity, or uniquely resolved iOS booted simulator",
+    "--mode": "single, compare, matrix, compatibility, network; validate capabilities.json",
+    "--suite": "core default in matrix mode; see capabilities.json",
+    "--scenario": "sdk_light default in single mode",
+    "--profile": "v2 normalized or v1 legacy JSON; partial profiles supported",
+    "--app": "existing artifact for selected target",
+    "--output": "ignored result directory; default perf-results/cocos",
+    "--plan-only": "matrix planning without devices",
+    "--fresh-install": "rejected until SDK storage preservation is implemented"
+  },
+  "extensions_namespace": "extensions.cocos",
+  "applied_evidence": "resolved-config.json is a request, not SDK readback; inspect raw host effective_config independently",
+  "sampling_policy": "SDK Log selection and Trace sampling use distinct SDK populations; equal percentages do not imply equal counts"
+}

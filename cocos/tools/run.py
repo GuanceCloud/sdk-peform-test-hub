@@ -19,6 +19,8 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/perf'))
 from validate_configs import validate
+from runner_cli import add_common_arguments, add_cocos_arguments, normalize
+from profile_contract import resolve_profile, validate_capability, write_resolution
 
 DEFAULT_PROFILE = ROOT / 'cocos/configs/standalone-default.json'
 DEFAULT_OUTPUT = ROOT / 'perf-results/cocos-runs'
@@ -97,9 +99,10 @@ def android_package_id(app):
 
 
 class AndroidAdapter:
-    def __init__(self, serial, invoke=invoke):
+    def __init__(self, serial, invoke=invoke, target='device'):
         self.serial = serial
         self.invoke = invoke
+        self.target = target
 
     def command(self, *arguments, **kwargs):
         return self.invoke(['adb', '-s', self.serial, *arguments], **kwargs)
@@ -120,6 +123,9 @@ class AndroidAdapter:
         devices = self.invoke(['adb', 'devices'])
         if f'{self.serial}\tdevice' not in devices.splitlines():
             raise RunError('The selected adb device is not connected and authorized')
+        virtual = self.command('shell', 'getprop', 'ro.kernel.qemu') == '1'
+        if virtual != (self.target == 'simulator'):
+            raise RunError('--target does not match the selected Android device')
         if fresh_install:
             installed = self.command('shell', 'pm', 'path', BUNDLE, check=False).startswith('package:')
             if installed:
@@ -381,7 +387,7 @@ def runtime_environment(run_spec, source):
     keys = ('FT_PERF_DATAKIT_URL', 'FT_PERF_RUM_APP_ID', 'FT_PERF_HTTP_URL', 'FT_PERF_HTTP_WORKLOAD_ID')
     result = {key: source[key] for key in keys if source.get(key)}
     for key in ('FT_PERF_HTTP_URL', 'FT_PERF_DATAKIT_URL'):
-        if result.get(key) and urlparse(result[key]).scheme not in ('http', 'https'):
+        if result.get(key) and (urlparse(result[key]).scheme not in ('http', 'https') or not urlparse(result[key]).hostname):
             raise RunError(f'{key} must be an HTTP(S) URL')
     if not result.get('FT_PERF_HTTP_URL') or not result.get('FT_PERF_HTTP_WORKLOAD_ID'):
         raise RunError('FT_PERF_HTTP_URL and FT_PERF_HTTP_WORKLOAD_ID are required')
@@ -473,25 +479,19 @@ def generate_reports(paths, output, full):
     return report
 
 
-def parser():
+def parser(shared=False):
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument('--platform', choices=('android', 'ios'), required=True)
-    result.add_argument('--device', help='Explicit adb serial or CoreDevice identifier')
-    result.add_argument('--app', type=Path, help='Built APK or signed physical-device .app')
-    result.add_argument('--profile', type=Path, default=DEFAULT_PROFILE)
-    result.add_argument('--ios-gate', type=Path, help='Verified ios-gate.json required by both native targets')
-    result.add_argument('--scenario', choices=('baseline', 'sdk_light', 'sdk_medium'), default='sdk_light')
-    result.add_argument('--replay', choices=('on', 'off'), default='on')
-    result.add_argument('--baseline-rate', type=int)
-    result.add_argument('--full-comparison', action='store_true',
-                        help='Run the current profile baseline/light/medium comparison in one app launch')
-    result.add_argument('--fresh-install', action='store_true')
-    result.add_argument('--wait-seconds', type=int)
-    result.add_argument('--output', type=Path, default=DEFAULT_OUTPUT)
+    # Legacy direct invocations default to physical devices. The shared entry
+    # requires --target explicitly; both use exactly the same vocabulary.
+    add_common_arguments(result, default_framework='cocos', require_target=shared)
+    add_cocos_arguments(result)
+    if not shared:
+        result.set_defaults(output=DEFAULT_OUTPUT)
     return result
 
 
 def build_run_spec(profile, args):
+    normalize(parser(), args)
     validate(profile)
     if profile.get('platform') != 'cocos':
         raise RunError('Expected a Cocos profile')
@@ -515,8 +515,8 @@ def build_run_spec(profile, args):
         baseline_rate = work[f'{tier}_rate_per_second']
     if not 1 <= baseline_rate <= 500:
         raise RunError('baseline-rate must be 1–500')
-    return {'mode': mode, 'native_platform': args.platform, 'scenario': args.scenario,
-            'replay_enabled': args.replay == 'on', 'baseline_rate': baseline_rate,
+    return {'mode': mode, 'native_platform': args.platform, 'scenario': args.scenario or 'sdk_light',
+            'replay_enabled': args.replay != 'off', 'baseline_rate': baseline_rate,
             'expected_cases': expected, 'wait_seconds': wait, 'fresh_install': args.fresh_install,
             'launch_id': str(uuid.uuid4()), 'repetitions': work['repetitions'],
             'profile_replay': bool(profile['sdk_config'].get('replay')),
@@ -559,11 +559,28 @@ def run_workflow(adapter, run_spec, profile, gate, app, output, runtime,
             'report': str(report) if report is not None else None}
 
 
-def main(argv=None):
-    args = parser().parse_args(argv)
+def main(argv=None, shared=False):
+    p = parser(shared=shared)
+    args = normalize(p, p.parse_args(argv))
     directory = None
     try:
-        profile = read_json(args.profile, 65536)
+        if args.framework != 'cocos':
+            raise RunError('This adapter requires --framework cocos')
+        validate_capability(args)
+        if args.replay is not None and args.mode != 'single':
+            raise RunError('--replay applies only to single mode; comparisons include Replay off/on')
+        if args.wait_seconds is not None and args.plan_only:
+            raise RunError('--wait-seconds applies only to execution')
+        profile, evidence = resolve_profile(args)
+        if args.mode == 'matrix':
+            from plan_matrix import build_plan, write_plan
+            matrix, profiles = build_plan(profile, args.suite, platforms=(args.platform,))
+            directory = (args.output or ROOT / 'perf-results/cocos').resolve() / (
+                time.strftime('%Y%m%d-%H%M%S') + '-' + args.suite + '-' + uuid.uuid4().hex[:6])
+            manifest = write_plan(directory, matrix, profiles)
+            write_resolution(directory, evidence)
+            print(manifest)
+            return 0
         run_spec = build_run_spec(profile, args)
         if not args.device or not args.app or not args.ios_gate:
             raise RunError('device, app and ios-gate are required to run tests')
@@ -573,8 +590,9 @@ def main(argv=None):
         gate_document = validate_gate(gate)
         run_spec['gate_digest'] = gate_document['evidence_digest']
         runtime = runtime_environment(run_spec, os.environ)
-        directory = args.output.resolve() / (time.strftime('%Y%m%d-%H%M%S') + '-' + args.platform + '-' + uuid.uuid4().hex[:6])
-        adapter = AndroidAdapter(args.device) if args.platform == 'android' else IOSAdapter(args.device)
+        directory = (args.output or ROOT / 'perf-results/cocos').resolve() / (time.strftime('%Y%m%d-%H%M%S') + '-' + args.platform + '-' + uuid.uuid4().hex[:6])
+        write_resolution(directory, evidence)
+        adapter = AndroidAdapter(args.device, target=args.target) if args.platform == 'android' else IOSAdapter(args.device)
         result = run_workflow(adapter, run_spec, profile, gate, app, directory, runtime, generate_reports)
         (directory / 'execution.json').write_text(json.dumps({**result, 'native_platform': args.platform,
             'expected_cases': run_spec['expected_cases'], 'performance_eligible': False}, indent=2) + '\n')

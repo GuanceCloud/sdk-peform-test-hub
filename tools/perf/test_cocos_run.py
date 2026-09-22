@@ -25,12 +25,12 @@ class CocosRunTests(unittest.TestCase):
 
     def test_default_mode_runs_one_scenario_through_the_same_entry_point(self):
         args = runner.parser().parse_args([
-            '--platform', 'ios', '--scenario', 'sdk_medium', '--replay', 'off', '--baseline-rate', '75'
+            '--platform', 'ios', '--scenario', 'baseline', '--replay', 'off', '--baseline-rate', '75'
         ])
         run = runner.build_run_spec(self.profile, args)
         self.assertEqual(run['mode'], 'single')
         self.assertEqual(run['expected_cases'], 1)
-        self.assertEqual(run['scenario'], 'sdk_medium')
+        self.assertEqual(run['scenario'], 'baseline')
         self.assertEqual(run['replay_enabled'], False)
         self.assertEqual(run['baseline_rate'], 75)
 

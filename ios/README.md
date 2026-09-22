@@ -9,6 +9,29 @@ pending. Simulator results do not satisfy the iOS performance gate.
 Shared configuration and reporting requirements: [Performance project standard](../docs/performance-project-standard.md).
 For the framework host, see the [Cocos guide](../cocos/README.md).
 
+## Shared contract adoption
+
+Use [runner-default.json](configs/runner-default.json) for version 2 shared
+inputs. [Capability declarations](configs/capabilities.json) separate SDK,
+execution and collector support; [parameter mappings](configs/parameter-mappings.json)
+record CLI-to-host conversions. The [adoption record](../docs/ios-cocos-standard-adoption.md)
+documents verification and remaining report/acceptance gaps.
+
+Explicit CLI values override the selected profile, followed by shared/project
+defaults. The native default now uses **2 producer threads**, matching the shared
+contract and the bundled UI profile. Existing profiles explicitly selecting 8
+remain supported. Version 2 uses `platform: ios`, `framework: native`, integer
+`sampling.log_percent` / `trace_percent`, and SDK settings under `extensions.ios`.
+Version 1 `native-*.json` inputs remain supported through an explicit adapter;
+the app still receives that validated format. Do not import v2 directly into the app.
+
+Each shared invocation retains `invocations/<id>/resolved-config.json` beneath
+its output root, including requested inputs, resolved values and their sources.
+`applied_config` remains null until actual host observation is available; this
+file is not proof that an SDK setting took effect. Routing fields (`platform`,
+`framework`, `target`, mode and device) remain CLI arguments. Runtime credentials
+remain environment-only. Local profile copies belong in `configs/local/`.
+
 ## App configuration and run status
 
 The home screen separates run controls from configuration. It shows the selected
@@ -314,7 +337,7 @@ A built Release app is required; physical apps must be signed. Rebuild the app
 after this update so physical full comparisons publish their launch status.
 
 ```sh
-# One in-app comparison: four cases, one process, one repetition.
+# One isolated comparison: four cases, four fresh processes, one repetition.
 python3 tools/perf/run.py --platform ios --framework native \
   --target simulator --device booted --mode compare --repetitions 1
 python3 tools/perf/run.py --platform ios --framework native \
@@ -344,11 +367,13 @@ Both targets accept `--profile`, `--duration-seconds`, `--warmup-seconds`, `--ap
 matrices retain their minimum 60-second measurement requirement. Functional modes
 still require their matching profiles and runtime collector configuration.
 
-Full comparisons run all baselines before SDK initialization in one process.
-`--fresh-install` resets caches once before that comparison. Suites back up and
-reinstall before **each case**. Same-process comparisons remain exploratory even
-on physical devices; simulator results do not establish physical performance.
-Physical comparisons export a host matrix report beside the launch manifest.
+Shared `compare` routes to the isolated `core` matrix on both targets. Each
+baseline and SDK case gets a fresh installation after the preceding SDK queues
+are safe to clear. `matrix` extends this workflow with additional suites.
+The 120-second upload drain is included in every case's collection budget.
+Simulator results do not establish physical performance. Old same-process
+comparison artifacts remain exploratory and are not relabeled.
+Comparisons export a host matrix report beneath the matrix directory.
 For physical recovery use the retained `run_device.py --resume <launch.json>` or
 `run_device_matrix.py --resume <matrix.json>` workflow below; do not start another
 unified command to recover an uncertain launch.

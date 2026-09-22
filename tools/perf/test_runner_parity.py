@@ -64,8 +64,8 @@ class RunnerParityTests(unittest.TestCase):
             self.assertEqual(profile['sdk_config']['FTLoggerConfig']['sampleRate'], 25)
             self.assertEqual(profile['sdk_config']['FTTraceConfig']['sampleRate'], 50)
             return argparse.Namespace(returncode=0)
-        with patch.object(ios.subprocess, 'run', side_effect=execute):
-            self.assertEqual(ios.main(['--target', 'simulator', *options]), 0)
+        with tempfile.TemporaryDirectory() as temporary, patch.object(ios.subprocess, 'run', side_effect=execute):
+            self.assertEqual(ios.main(['--target', 'simulator', '--output', temporary, *options]), 0)
 
     def test_invalid_profile_and_cli_fail_before_adb(self):
         with tempfile.TemporaryDirectory() as temporary:

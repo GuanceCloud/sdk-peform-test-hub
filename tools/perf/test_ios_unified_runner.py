@@ -70,9 +70,10 @@ class UnifiedRunnerTests(unittest.TestCase):
                 self.assertEqual(profile['workload']['cooldown_seconds'], 0)
                 self.assertEqual(profile['workload']['warmup_seconds'], 10)
                 return argparse.Namespace(returncode=0)
-            with patch.object(unified.subprocess, 'run', side_effect=execute):
+            with tempfile.TemporaryDirectory() as temporary, patch.object(unified.subprocess, 'run', side_effect=execute):
                 self.assertEqual(unified.main(['--target', target, '--device', DEVICE, '--app', '/test.app',
-                    '--full-comparison', '--seconds', '65', '--repetitions', '1', '--cooldown', '0']), 0)
+                    '--full-comparison', '--seconds', '65', '--repetitions', '1', '--cooldown', '0',
+                    '--output', temporary]), 0)
 
     def test_invalid_modes_fail_before_device_access(self):
         for arguments in (['--suite', 'core', '--full-comparison'], ['--plan-only'],

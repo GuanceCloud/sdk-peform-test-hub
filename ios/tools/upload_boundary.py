@@ -1,6 +1,12 @@
 """Permit isolated test continuation after SDK queues drain, not server ingestion."""
 
 
+def collection_budget(workload, cases=1):
+    """Allow the host's 120-second drain and collection slack for every case."""
+    return (cases * (workload['duration_seconds'] + workload['warmup_seconds'] + 150)
+            + ((cases - 1) * workload['cooldown_seconds'] if cases > 1 else 0))
+
+
 def require_disposable_storage(run, summary):
     boundary = summary.get('upload_completion')
     if summary.get('status') == 'upload_pending':

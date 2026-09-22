@@ -13,12 +13,17 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'ios/tools'))
 import run_device as device
 import run_simulator as simulator
-from upload_boundary import require_disposable_storage
+from upload_boundary import require_disposable_storage, collection_budget
 
 RUN = '1789422446757-9c248245-a9f3-4575-aabf-5af8207562c3'
 
 
 class UploadBoundaryTests(unittest.TestCase):
+    def test_collection_budget_preserves_full_drain_for_every_case(self):
+        work = {'duration_seconds': 60, 'warmup_seconds': 10, 'cooldown_seconds': 15}
+        self.assertEqual(collection_budget(work), 220)
+        self.assertEqual(collection_budget(work, 4), 925)
+
     def test_native_numeric_boolean_allows_only_sdk_off_baseline(self):
         for value in (True, 1, False, 0, None, '1', 'true', 2, 1.0, [], {}):
             for scenario in ('baseline', 'sdk_light', 'sdk_medium'):

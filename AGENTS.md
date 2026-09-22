@@ -63,7 +63,8 @@ empty directories or relocate working entry points solely to match a diagram.
   are `docs/performance-project-standard.md`,
   `docs/new-performance-project-template.md`,
   `docs/en/performance-test-app-target.md`, and
-  `docs/en/performance-test-app-operation-guide.md`. Git continues to track their
+  `docs/en/performance-test-app-operation-guide.md`, and
+  `docs/ios-cocos-standard-adoption.md`. Git continues to track their
   edits despite the ignore rule.
 - New durable guidance may be promoted individually after checking its ongoing
   value, references and sensitive content: use `git add -f docs/<specific-file>`
@@ -95,7 +96,7 @@ empty directories or relocate working entry points solely to match a diagram.
   local paths with `git check-ignore -v --no-index <path>`. Stage explicit source
   paths; never use force-add for temporary files, run output or private config.
 - `.gitignore` does not untrack existing files. Check tracked ignored paths with
-  `git ls-files -ci --exclude-standard`; the four selected docs above are expected.
+  `git ls-files -ci --exclude-standard`; the selected docs above are expected.
   Investigate any other match before deliberately removing it from the index;
   preserve the local file and do not rewrite history as part of cleanup.
 - Promote reusable scratch code by moving it to its owning tool directory,

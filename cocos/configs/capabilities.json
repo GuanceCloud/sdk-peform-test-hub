@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "framework": "cocos",
+  "adapters": {
+    "ios": {
+      "targets": [
+        "device"
+      ],
+      "execution_modes": [
+        "single",
+        "compare"
+      ],
+      "plan_modes": [
+        "matrix"
+      ],
+      "suites": [
+        "core",
+        "replay",
+        "engine",
+        "cocos",
+        "extended",
+        "full"
+      ],
+      "fresh_install": false,
+      "performance_acceptance": "pending",
+      "thread_count": {
+        "min": 1,
+        "max": 1
+      },
+      "comparison_isolation": "same_process_exploratory"
+    },
+    "android": {
+      "targets": [
+        "device",
+        "simulator"
+      ],
+      "execution_modes": [
+        "single",
+        "compare"
+      ],
+      "plan_modes": [
+        "matrix"
+      ],
+      "suites": [
+        "core",
+        "replay",
+        "engine",
+        "cocos",
+        "extended",
+        "full"
+      ],
+      "fresh_install": false,
+      "performance_acceptance": "pending",
+      "thread_count": {
+        "min": 1,
+        "max": 1
+      },
+      "comparison_isolation": "same_process_exploratory"
+    }
+  },
+  "sdk": {
+    "uninitialized_baseline": true,
+    "log": true,
+    "rum": true,
+    "trace": true,
+    "replay": true,
+    "independent_module_switches": false,
+    "replay_requires_rum": true,
+    "whole_run_delivery_confirmation": false
+  },
+  "collection": {
+    "cpu": "all_active_cores",
+    "memory": [
+      "ios_phys_footprint_bytes",
+      "android_pss_kb"
+    ],
+    "frames": "Cocos_after_draw_callbacks",
+    "sdk_transport": "optional_run_scoped_receipts",
+    "missing_metric_policy": "null_with_reason"
+  },
+  "limitations": [
+    "Physical-device performance acceptance is pending.",
+    "Queue drain, API return and workload HTTP success do not certify server ingestion.",
+    "Verified iOS gate required before either native target can launch.",
+    "Automated fresh install is disabled until pending SDK uploads can be preserved.",
+    "Matrix execution uses the existing manual plan/stage/register workflow.",
+    "JS logical lanes are not producer threads; battle_3d is unsupported."
+  ]
+}

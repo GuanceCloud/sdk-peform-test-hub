@@ -8,33 +8,15 @@ import subprocess
 import sys
 import time
 import uuid
-from urllib.parse import urlsplit
 
 from runner_cli import add_common_arguments, normalize, apply_workload_overrides, validate_workload
+from profile_contract import validate_native_connection as validate_connection
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = ROOT / 'android/ft-perf-test-app'
 PACKAGE = 'com.ft.perftest'
 REMOTE = f'/sdcard/Android/data/{PACKAGE}/files/ft-perf'
 DEFAULT = ROOT / 'android/configs/native-default.json'
-
-
-def validate_connection(profile, environment):
-    datakit, dataway = environment.get('FT_PERF_DATAKIT_URL', ''), environment.get('FT_PERF_DATAWAY_URL', '')
-    if datakit and dataway:
-        raise ValueError('Choose Datakit or Dataway, not both')
-    if dataway and not environment.get('FT_PERF_CLIENT_TOKEN'):
-        raise ValueError('Dataway requires FT_PERF_CLIENT_TOKEN')
-    http = environment.get('FT_PERF_HTTP_URL', 'https://example.com/')
-    if not http:
-        raise ValueError('A workload HTTP URL is required')
-    for value in (datakit, dataway, http):
-        if value:
-            url = urlsplit(value)
-            if url.scheme.lower() not in ('http', 'https') or not url.hostname:
-                raise ValueError('Runtime URLs must use HTTP(S) with a host')
-    if profile['modules']['rum'] and not environment.get('FT_PERF_RUM_APP_ID', 'perf_offline_rum_app'):
-        raise ValueError('RUM app ID is required')
 
 
 def profile_for(args):

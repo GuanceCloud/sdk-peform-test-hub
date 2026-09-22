@@ -56,16 +56,25 @@ def validate(config):
     require(config['measurement']['physical_device_required'] is True, 'physical device required')
     sdk = config['sdk_config']
     if config['platform'] == 'ios':
+        reference = json.loads((ROOT / 'ios/configs/native-default.json').read_text())
+        require(config['sdk_reference_version'] == reference['sdk_reference_version'],
+                'profile SDK version must match the pinned native build')
         require(set(sdk) == {'FTSDKConfig', 'FTLoggerConfig', 'FTRumConfig', 'FTTraceConfig',
                              'FTSessionReplayConfig'}, 'unexpected iOS config group')
         for group in ('FTLoggerConfig', 'FTRumConfig', 'FTTraceConfig', 'FTSessionReplayConfig'):
             number(sdk[group]['sampleRate'], 0, 100, group + '.sampleRate', True)
         number(sdk['FTRumConfig']['sessionOnErrorSampleRate'], 0, 100, 'RUM error sample', True)
         number(sdk['FTSessionReplayConfig']['sessionReplayOnErrorSampleRate'], 0, 100, 'Replay error sample', True)
-        number(sdk['FTSDKConfig']['syncPageSize'], 5, 2147483647, 'syncPageSize', True)
+        number(sdk['FTSDKConfig']['syncPageSize'], 5, 10000, 'syncPageSize', True)
         number(sdk['FTSDKConfig']['syncSleepTime'], 0, 5000, 'syncSleepTime', True)
         require('useFileDataStore' not in sdk['FTSDKConfig'], 'iOS has no Android FileDataStore switch')
         require(config['modules']['rum'] or not config['modules']['replay'], 'Replay requires RUM')
+        for group, key in (('FTSDKConfig', 'remoteConfiguration'), ('FTSDKConfig', 'enableSDKDebugLog'),
+                           ('FTSessionReplayConfig', 'externalRecorderMode'),
+                           ('FTRumConfig', 'enableTraceUserResource'), ('FTTraceConfig', 'enableAutoTrace')):
+            require(sdk[group][key] is False, f'{group}.{key} must remain off for the native host')
+        require(sdk['FTTraceConfig']['networkTraceType'] == reference['sdk_config']['FTTraceConfig']['networkTraceType'],
+                'native host does not implement the requested trace type')
         require(not {'captureFps', 'imagePolicy'} & set(sdk['FTSessionReplayConfig']),
                 'native iOS Replay does not expose Cocos image policy')
         number(sdk['FTSDKConfig'].get('dbCacheLimit', 104857600), 30*1024*1024, 1024*1024*1024, 'dbCacheLimit', True)
@@ -148,10 +157,23 @@ def main():
     parser.add_argument('profiles', nargs='*', type=Path)
     args = parser.parse_args()
     paths = args.profiles or [ROOT / 'ios/configs/native-default.json', ROOT / 'ios/configs/native-compatibility.json', ROOT / 'ios/configs/native-network.json', ROOT / 'ios/configs/native-rum-network.json',
-                             ROOT / 'cocos/configs/standalone-default.json']
+                             ROOT / 'cocos/configs/standalone-default.json',
+                             ROOT / 'ios/configs/runner-default.json',
+                             ROOT / 'cocos/configs/runner-ios.json', ROOT / 'cocos/configs/runner-android.json']
     for path in paths:
         try:
-            validate(json.loads(path.read_text()))
+            from profile_contract import read_object, resolve_profile
+            value = read_object(path)
+            if value.get('schema_version') == 2:
+                from runner_cli import add_common_arguments, normalize
+                common = argparse.ArgumentParser()
+                add_common_arguments(common)
+                request = normalize(common, common.parse_args([
+                    '--platform', value['platform'], '--framework', value['framework'],
+                    '--target', 'device', '--profile', str(path)]))
+                resolve_profile(request)
+            else:
+                validate(value)
         except (ValueError, KeyError, TypeError, OSError) as error:
             print(f'INVALID {path}: {error}', file=sys.stderr)
             return 1

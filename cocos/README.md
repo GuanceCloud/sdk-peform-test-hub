@@ -5,6 +5,53 @@ The Creator 3.8.8 project is implemented using **both** official npm packages,
 `0.1.0-alpha.7`. Initial iOS Release and Android Debug native builds passed.
 Physical-device measurements have not run: the iOS acceptance gate remains pending.
 
+## Shared contract adoption
+
+Use the shared runner with `--framework cocos` and an operating-system
+`--platform ios|android`. Version 2 examples are
+[runner-ios.json](configs/runner-ios.json) and
+[runner-android.json](configs/runner-android.json). SDK/engine settings belong
+under `extensions.cocos`; common workload and sampling fields stay outside that
+namespace. [Capabilities](configs/capabilities.json),
+[parameter mappings](configs/parameter-mappings.json), and the
+[adoption record](../docs/ios-cocos-standard-adoption.md) distinguish implemented
+interfaces from pending native acceptance.
+
+```sh
+# Plan without a device, app or acceptance gate.
+python3 tools/perf/run.py --platform android --framework cocos --target device \
+  --profile cocos/configs/runner-android.json --mode matrix --suite full \
+  --plan-only --repetitions 1 --output perf-results/cocos/full-plan
+
+# Execute only after the iOS gate is verified and runtime variables are supplied.
+python3 tools/perf/run.py --platform android --framework cocos --target device \
+  --device "$ANDROID_SERIAL" --app /path/to/integrated.apk \
+  --ios-gate /path/to/verified-ios-gate.json --mode compare --repetitions 1
+```
+
+Single/compare execution supports physical iOS and Android targets, plus Android
+emulators with `--target simulator`. iOS simulator transport, compatibility,
+network and automatic matrix execution are unavailable and rejected before
+device operations. Planning does not bypass the gate for later execution.
+The direct `cocos/tools/run.py` shortcut retains its physical-device default and
+legacy `--full-comparison` alias; use canonical `--mode compare` in new commands.
+
+CLI > selected profile > shared/project defaults. `--threads` means actual
+producer threads and must be **1**. Logical lanes and capacity remain
+`extensions.cocos.workload.producer_count` / `max_inflight_samples`; they do not
+change that thread count. Common sampling is an integer percentage (0–100),
+explicitly converted to Cocos SDK fractions (0–1). Unknown fields, private
+connection fields, unsupported scenes and conflicting common options fail before
+installation. Partial v2 and legacy standalone v1 profiles are supported; the
+native bridge still receives v1. Existing raw `platform: cocos` artifacts are
+preserved and are not silently relabeled as OS-native runs.
+
+`resolved-config.json` accompanies each plan or execution, with input sources
+and an unknown `applied_config`; requested settings are not verified application.
+Shared results default to `perf-results/cocos/<invocation>/`; the direct legacy
+shortcut retains `perf-results/cocos-runs/`. Existing result locations
+and manual plan/stage/register commands remain readable.
+
 ## Configuration
 
 - [Standalone profile](configs/standalone-default.json)
@@ -246,32 +293,32 @@ export FT_PERF_HTTP_WORKLOAD_ID='<stable-fixture-id>'
 Run all current-profile comparison cases on Android:
 
 ```sh
-python3 cocos/tools/run.py \
-  --platform android \
+python3 tools/perf/run.py \
+  --platform android --framework cocos --target device \
   --device "$ANDROID_SERIAL" \
   --app <path-to-integrated.apk> \
   --ios-gate <path-to-verified-ios-gate.json> \
-  --full-comparison
+  --mode compare
 ```
 
 Run the same full comparison on a signed physical-device iOS build:
 
 ```sh
-python3 cocos/tools/run.py \
-  --platform ios \
+python3 tools/perf/run.py \
+  --platform ios --framework cocos --target device \
   --device "$IOS_DEVICE_ID" \
   --app <path-to-signed-iphoneos.app> \
   --ios-gate <path-to-verified-ios-gate.json> \
-  --full-comparison
+  --mode compare
 ```
 
-Omit `--full-comparison` to run one case through this same entry point; choose it
+Use `--mode single` to run one case through this same entry point; choose it
 with `--scenario baseline|sdk_light|sdk_medium`, `--replay on|off`, and optional
-`--baseline-rate`. Add `--fresh-install` to isolate the comparison as a whole
-from an earlier installation. It does not reinstall between the cases inside a
-full comparison; those cases intentionally retain same-process caches. Before
-uninstalling, the runner backs up and verifies existing run history; a failed or
-incomplete backup aborts the reinstall.
+`--baseline-rate` for a baseline. Compare cases retain same-process caches and
+remain exploratory. `--fresh-install` is rejected: a verified history backup
+does not preserve pending SDK uploads, and the Cocos adapter does not yet have
+the native iOS host's queue-drain evidence. Preserve the installation and its
+upload storage until an explicit delivery-preserving isolation workflow exists.
 
 The controller reads runtime values into in-memory private fields. On Android,
 the runner transfers them through a one-use file that the native bridge deletes

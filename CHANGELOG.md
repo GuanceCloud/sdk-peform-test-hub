@@ -9,6 +9,17 @@ history.
 
 ### Shared
 
+- Added version 2 iOS/Cocos input adapters with shared workload ranges, strict
+  namespaced configuration, explicit sampling conversions and retained resolution
+  evidence. Registered execution/SDK/collector capabilities and parameter mappings.
+- Integrated Cocos single/compare runs and offline matrix planning into the shared
+  runner. Unsupported transports, scenes and modes fail before device operations;
+  legacy host profiles and raw artifacts remain readable.
+- Aligned iOS default producer threads with the shared preset and routed shared
+  comparisons through isolated cases on both targets. Unified collection budgets
+  include each case's 120-second upload drain. Cocos automated reinstall is disabled
+  until pending SDK uploads can be preserved independently of run-history backups.
+
 - Displayed raw byte amounts alongside readable binary units in exported HTML
   tables and memory overviews, including absolute deltas and Replay limits,
   without changing numeric JSON evidence.

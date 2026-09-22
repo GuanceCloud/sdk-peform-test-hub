@@ -172,7 +172,8 @@ def run_case(args, profile):
     mode_args = ['--network-probe'] if args.network_probe else ['--compatibility'] if args.compatibility else []
     command('xcrun', 'simctl', 'launch', '--terminate-running-process', args.device, BUNDLE,
             '--config', str(profile_path), '--scenario', args.scenario, '--baseline-rate', str(args.baseline_rate), '--autostart', *mode_args, env=environment)
-    budget = profile['workload']['duration_seconds'] + profile['workload']['warmup_seconds'] + 150
+    from upload_boundary import collection_budget
+    budget = collection_budget(profile['workload'])
     deadline = time.monotonic() + (55 if args.compatibility or args.network_probe else budget)
     started = time.monotonic(); directory = None; summary = None
     while time.monotonic() < deadline:

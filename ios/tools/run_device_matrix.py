@@ -217,7 +217,7 @@ def execute(core,path,matrix,profiles,app,identifier,wait_seconds=None):
                 args=argparse.Namespace(device=identifier,app=app,fresh_install=True,compatibility=False,network_probe=False,
                                         scenario=case['scenario'],baseline_rate=case['rate'])
                 device.start(core,args,launch,attempt,profile,runtime_environment=environment)
-                device.collect(core,launch,attempt,wait_seconds or profile['workload']['duration_seconds']+profile['workload']['warmup_seconds']+60)
+                device.collect(core,launch,attempt,wait_seconds or device.collection_budget(profile['workload']))
             directory,run_id,hashes=verify_result(case,profile,launch,attempt,baseline_id)
             if run_id in run_ids:raise device.DeviceError('A run was reused for more than one matrix case')
             run_ids.add(run_id)
