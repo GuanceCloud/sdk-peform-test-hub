@@ -27,6 +27,13 @@ policy before changing iOS project settings.
 
 ## Documentation Model
 
+New platform/framework projects and changes to configuration, measurements, or
+reports must follow the repository-wide
+[Performance project standard](docs/performance-project-standard.md) and
+[New project onboarding template](docs/new-performance-project-template.md).
+These define the target contract and migration gates; they do not imply that
+existing SDKs have independently switchable modules or that migration is complete.
+
 - Root [README.md](README.md): repository overview, platform index, and common
   navigation.
 - Platform README files: platform-specific setup, build, run, export, and report
@@ -37,26 +44,12 @@ policy before changing iOS project settings.
 - Platform-specific changelogs should only be added when a platform needs an
   independent release cadence. Link them from the root changelog if that happens.
 
-## Release And Tagging
-
-- Use repository-level tags by default, even when a release only changes one
-  platform.
-- Tag format: `v<major>.<minor>.<patch>`, for example `v0.1.0`.
-- Tags must point to a commit whose [CHANGELOG.md](CHANGELOG.md) contains the
-  matching `## <version> - YYYY-MM-DD` section.
-- Use annotated tags:
-
-```bash
-git tag -a v0.1.0 -m "Release v0.1.0"
-```
-
-- Keep `Unreleased` at the top of the changelog. When cutting a release, move
-  completed entries into the new version section and leave empty platform
-  sections out unless they are useful placeholders.
-- If a future platform needs an independent release cadence, document that in the
-  platform README before introducing platform-specific tags.
 
 ## Shared Capabilities
+
+The [shared test runner](tools/perf/README.md) exposes common platform/framework,
+device, mode and workload arguments for native Android and iOS. Its capability
+table records which additional matrix/functional modes each adapter supports.
 
 - Structured run output, including JSON, JSONL, SDK inner logs, and resource
   summaries.
@@ -95,7 +88,7 @@ output separates sample, SDK call-fragment and HTTP durations, with scope, count
 quantile method. Legacy api_call fields retain their platform-specific meaning.
 Legacy or mismatched runs remain readable but cannot establish isolated SDK overhead.
 
-Detailed local guidance: [measurement contract](docs/en/measurement-contract-p0.md).
+Shared requirements: [Result and measurement contract](docs/performance-project-standard.md#5-result-and-measurement-contract).
 
 ## Performance report presentation
 

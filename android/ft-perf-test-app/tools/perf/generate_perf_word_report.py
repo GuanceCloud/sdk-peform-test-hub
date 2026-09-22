@@ -1019,6 +1019,8 @@ def fill_resource_values(values, resource_summary, scenario, prefix):
 
 def build_placeholder_values(run_dir, lang):
     run = read_json(run_dir / "run.json")
+    if run.get("mode") == "compare":
+        raise ValueError("The legacy Word template supports three-scenario runs only. Use report.html for paired/repeated compare runs.")
     summary = read_json(run_dir / "summary.json")
     stress = read_jsonl(run_dir / "stress.jsonl")
     resource_summary = read_json(run_dir / "resource_summary.json")

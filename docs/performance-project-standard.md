@@ -1,0 +1,313 @@
+# Performance Test Project Standard
+
+Standard version: 1. Scope: all current and future operating systems, framework
+hosts, test scripts, and reports in this repository.
+
+This standard governs new projects and subsequent changes. It does not certify
+existing implementations; migrate them using Section 8. “Must” denotes an
+acceptance requirement. Recommendations may be adjusted with a recorded reason.
+Version this standard separately from each file's `schema_version` and
+`measurement_contract.version`; these versions are not interchangeable.
+
+## 1. Goals and Boundaries
+
+Standardize test inputs, execution semantics, evidence, and reports while allowing
+SDK implementations and capabilities to differ.
+
+- `platform` identifies the operating system, such as Android, iOS, or Windows.
+  `framework` identifies the host integration: native, cocos, unity, or flutter.
+  Register an adapter and capability mapping when adding a supported value.
+- SDKs need not follow an incremental base/RUM/Replay architecture or expose a
+  common native API.
+- Log-only, RUM-only, and independently disabled Replay configurations are not
+  universally required. Compare coupled configurations as complete configurations;
+  do not attribute their difference to the independent cost of one module.
+- Record SDK package versions, underlying native SDK versions, framework version,
+  build mode, and architecture.
+- Declare SDK capabilities, execution adapter capabilities, and metric collection
+  capabilities separately. An unimplemented adapter does not mean an unsupported SDK.
+
+## 2. Responsibilities and Required Deliverables
+
+The shared layer owns parameter definitions and validation, case planning, result
+normalization, comparison eligibility, report data, and presentation. OS adapters
+own installation, launch, collection, export, and environment evidence. Framework
+hosts own scenarios, SDK calls, and framework metrics. Report generators must not
+operate devices or manufacture execution evidence.
+
+Follow the existing root layout for new projects. Do not move existing projects
+solely for directory consistency. Each project must provide:
+
+1. A README with supported combinations, build/run/export commands, evidence
+   status, and limitations.
+2. `configs/` with credential-free default profiles, capability mappings, and
+   parameter mappings.
+3. An adapter for the shared runner. Platform scripts may be thin wrappers but
+   must not define a separate vocabulary for common parameters.
+4. Stable case IDs, versions, workload definitions, execution status, and structured
+   raw results.
+5. A normalization adapter and shared report integration, with sanitized fixtures
+   for valid results, missing metrics, unsupported cases, and failures.
+6. An acceptance record based on the onboarding template. Build or simulator smoke
+   success alone does not establish physical-device performance acceptance.
+
+Write all engineering documentation in English, including standards, design notes,
+implementation guidance, onboarding records, and READMEs. Keep project guidance in
+root `docs/` and platform operation guides in project READMEs. Update references
+when changing this standard. Generated reports may retain their supported language
+options; report localization is separate from engineering documentation language.
+
+## 3. Parameter Contract
+
+### 3.1 Common Parameters
+
+Reuse the vocabulary in `tools/perf/runner_cli.py`. The table fixes semantics;
+the shared layer continues to own range validation. When adding parameters, update
+shared definitions, profile validation, adapter mappings, help, documentation, and
+verification together. Do not duplicate defaults.
+
+| CLI | Normalized profile key | Unit / meaning | Default |
+| --- | --- | --- | --- |
+| `--platform` | `platform` | Operating system | Required |
+| `--framework` | `framework` | Host integration | native |
+| `--target` | `target` | device / simulator; a physical desktop is device | Required |
+| `--device` | `device` | Target identifier uniquely resolved by the adapter | Adapter validation; no guessing among devices |
+| `--mode` | `mode` | single / compare / matrix / compatibility / network | single; matrix when only suite is supplied |
+| `--suite` | `suite` | Case collection; matrix only | core in matrix mode |
+| `--scenario` | `scenario` | baseline / sdk_light / sdk_medium in single mode | sdk_light |
+| `--duration-seconds` | `workload.duration_seconds` | Seconds in the measured phase | 60 |
+| `--warmup-seconds` | `workload.warmup_seconds` | Warmup seconds | 10 |
+| `--cooldown-seconds` | `workload.cooldown_seconds` | Seconds between cases; compare/matrix | 15 |
+| `--repetitions` | `workload.repetitions` | Repetitions per configuration; compare/matrix | 3 |
+| `--baseline-rate` | `workload.baseline_rate_per_second` | Workload samples/second for a single baseline | 20 |
+| `--light-rate` | `workload.light_rate_per_second` | Total workload samples/second across producers | 20 |
+| `--medium-rate` | `workload.medium_rate_per_second` | Total workload samples/second across producers | 80 |
+| `--threads` | `workload.thread_count` | Producer threads that execute the workload | 2 |
+| `--log-sample-rate` | `sampling.log_percent` | Integer percentage, 0–100 | 100 |
+| `--trace-sample-rate` | `sampling.trace_percent` | Integer percentage, 0–100 | 100 |
+
+These profile keys define the target normalized interface, not a claim that legacy
+profiles can already run in this format. `--profile`, `--app`, `--output`,
+`--plan-only`, and `--fresh-install` retain their shared entry-point semantics.
+Reserved targets such as Windows require implementation before documentation may
+present their commands as executable and supported.
+
+Defaults form a steady-state preset, not a universal protocol. Startup, burst, and
+soak cases must override it explicitly through versioned suites/profiles. Adapters
+must not silently change duration, rate, or repetitions. Frameworks supporting only
+one producer must explicitly select 1 in their profiles and reject a request for 2.
+Do not reinterpret threads as tasks or per-thread rates, or silently reduce them.
+
+### 3.2 Precedence and Mapping
+
+- Common field precedence: explicit CLI > explicit profile > shared defaults.
+- UI inputs use the same semantics and validation. Saved UI settings apply only
+  to UI-launched runs and must not affect CLI runs.
+- Supply credentials and private endpoints through runtime environment variables
+  or secure input. Exclude them from shareable profiles, reports, and logs.
+- Put native SDK settings under `extensions.<platform_or_framework_or_sdk_name>`;
+  extensions must not override common keys. For a native API using fractional
+  sampling, explicitly map `sampleRate=1` to 100% and record the sampling population
+  and policy. Equal percentages do not imply equal event counts. Reject common
+  requests that cannot be translated without changing semantics.
+- Save sanitized `requested_config`, `resolved_config`, `applied_config`, and their
+  sources. Mark unverifiable applied values as unknown with an evidence level;
+  never present requested values as verified applied values.
+- Reject unknown fields, out-of-range values, conflicting arguments, and unsupported
+  combinations before device operations. Normalize legacy aliases before validation.
+- Define each workload's sample contents, payload size, API calls per sample,
+  random seed, network fixture, scheduler policy, and version. Record planned rate,
+  actual rate, and missed scheduling opportunities, not just light/medium labels.
+
+## 4. Cases and Configuration Groups
+
+Each case defines at least `case_id`, `case_version`, purpose, preconditions,
+required capabilities, workload, configuration groups, phases, repetitions,
+required metrics, correctness assertions, comparison rules, and termination criteria.
+`case_id` identifies a stable logical case; `variant_id` identifies a parameter
+combination; `run_id` identifies one execution; `repetition` identifies its repeat
+index. Display titles must not be the sole basis for baseline association.
+
+Declare the comparison type explicitly:
+
+| Type | Required conditions | Permitted conclusion |
+| --- | --- | --- |
+| Total SDK overhead | Matched workload; uninitialized-SDK baseline and complete SDK configuration | Cost of this SDK configuration relative to its host |
+| Configuration difference | Explicit differences between two complete applied configurations | Overall difference between those configurations |
+| Module increment | Independently switchable capability; all other conditions and settings match with evidence | Increment caused by that switch under these conditions |
+| Version regression | Same target and workload; recorded old/new SDK versions and build differences | Regression or improvement associated with the version change |
+
+If the SDK cannot remain entirely uninitialized, declare the baseline limitation;
+results establish configuration differences or exploratory findings only. Do not
+sum module costs to infer total cost. Do not subtract unlike native/framework
+workloads and label the difference as bridge cost. Version comparisons permit SDK
+version and necessary build artifact changes; do not apply overhead pairing rules
+that require identical SDK versions to such comparisons.
+
+Standard phases: prepare → warmup → measured → drain → finalize. Cooldown occurs
+between cases. Special cases such as cold startup must define their timing boundaries
+separately so generic warmup does not exclude the operation being measured.
+Keep upload drain time separate from measured time. A flush return or successful
+workload HTTP request does not prove whole-run SDK delivery. Choose isolation based
+on SDK lifecycle and record evidence; a fresh process does not prove clean disk
+caches. Reinstallation or database cleanup must satisfy existing upload preservation
+rules before proceeding. Never delete unconfirmed SDK data to enable automation.
+
+## 5. Result and Measurement Contract
+
+Preserve existing raw files such as `run.json`, `summary.json`, `stress.jsonl`, and
+`compatibility.jsonl`; do not require historical files to be rewritten. Versioned
+adapters normalize them into a shared report model containing at least:
+
+| Object | Required contents |
+| --- | --- |
+| identity | Run/case/variant IDs, repetition, platform, framework, SDK and build identities |
+| configuration | Requested, resolved, and applied configuration with sources/evidence |
+| environment | Device, OS, architecture, thermal/power state, physical/virtual target, collector version |
+| execution | Phase times, workload status, errors, termination reason |
+| metrics | Metric ID, value, unit, scope, source, method, sample count, coverage, availability reason |
+| comparison | Comparison type, baseline run ID, matching conditions, eligibility and reasons |
+| delivery | Delivery status/evidence; observable generated, called, received, dropped, and acknowledged counts |
+| verdict | Decision, threshold version, validity, and failure/inconclusive reasons |
+
+Record four status dimensions independently instead of using one success flag:
+
+- Execution: completed / stopped / failed / skipped / unsupported.
+- Measurement: valid / exploratory / invalid.
+- Delivery: confirmed / pending / unknown / not_required.
+- Verdict: pass / fail / inconclusive / not_applicable.
+
+This is the target vocabulary. Adapters explicitly map historical aliases; missing
+evidence cannot be upgraded. Results without thresholds may display data but cannot
+receive a pass verdict. Declare in advance whether delivery confirmation is required
+for the case to pass.
+
+Metrics must follow these rules:
+
+- Missing values are null with a reason, never zero. Distinguish N/A from true zero
+  in every output.
+- Specify single-core/all-core CPU denominators. Preserve specific memory metric
+  IDs such as PSS, footprint, and working set.
+- Distinguish frame callbacks, rendered frames, and presented frames rather than
+  labeling all of them actual FPS. Record frame timing, jank definitions, and refresh rate.
+- Identify network scope: workload requests, SDK transport, process/UID, or device.
+  Separate disk occupancy from actual I/O.
+- Record sample, SDK call-fragment, and HTTP duration scopes separately; do not
+  combine them into a purported single-API latency.
+- Include units in time fields and use monotonic clocks for durations. Record
+  quantile algorithms and sample counts.
+- Weight steady-state resource means by valid measured-phase duration. Show peaks,
+  sampling intervals, and coverage alongside means.
+- Show repeated-run medians, min–max, and valid/planned counts. Preserve failed runs
+  without including them in valid aggregates. Compute valid paired differences
+  before aggregating; averaging quantiles does not produce a pooled quantile.
+- Preserve platform-specific measurement definitions. Do not rank absolute values
+  from different memory types or frame sources as equivalent measurements.
+
+## 6. Report Contract
+
+This contract and the metric rules in Section 5 apply to every generated
+performance report in this repository, across all of the following dimensions:
+
+- Hosts: Android, iOS, Cocos and every future platform/framework integration.
+- Presentations: HTML, Word, in-app reports and any additional export format.
+- Operations: single runs, baseline comparisons, repeated runs, matrices,
+  compatibility checks and other specialized reports.
+- Entry points: shared tools, platform-specific scripts, app export actions,
+  automated workflows and one-off report generators.
+- Uses: actual runs, previews, demos and sample reports, in every supported
+  language and output location.
+
+Preview status does not permit alternate metric calculations, missing-data
+semantics, baseline eligibility, status decisions or section order. Identify
+synthetic/sample inputs and limitations visibly; a preview cannot establish
+performance acceptance. Unsupported or unavailable sections retain their place
+with an explicit reason. Formatting and pagination may adapt to each medium.
+
+Normative requirements live in this tracked standard. Reusable implementation,
+templates and assets live with the maintained report tools. Local preview bundles
+are ignored artifacts; their names and source platform do not restrict this
+contract's scope. Use `perf-results/<platform-or-framework>/report-preview-<topic>/`
+for retained previews, preserving internal case/run IDs and relative references.
+
+This clarification does not certify existing generators or rewrite historical
+artifacts. Inventory generation entry points, record gaps and migrate explicitly
+under Section 8. For the same normalized input and options, verify agreement on
+numbers, units, missing values, comparisons, statuses and conclusions across
+supported presentations, including preview generation.
+
+Use one shared report data model and calculation path. HTML, Word, and in-app
+reports are presentations of that model. Reuse normalization, comparison, and
+presentation assets in `tools/perf`. Pagination and interaction may differ, but
+conclusions must agree. New projects must not duplicate metric calculations,
+baseline matching, translations, or status decisions.
+
+Use this section order in all reports. Retain sections with no data and explain why:
+
+1. Summary: target, execution/measurement/delivery/verdict status, findings, limitations.
+2. Environment and versions: device, OS, framework, SDK, build, collector, configuration identity.
+3. Cases and configuration: workload, phases, groups, requested/applied differences,
+   capabilities, missing items.
+4. Core performance: CPU, memory, frames where applicable, throughput, duration, disk, network.
+5. Comparisons: baseline association, comparison type, absolute/relative differences,
+   valid pair counts, ineligibility reasons.
+6. Specialized results: framework/OS metrics using the same metric row structure.
+7. Correctness and stability: completion, drops, backlog, delivery, soak behavior, errors.
+8. Evidence and reproduction: sanitized configuration, raw file references, commands,
+   rule/model/report generator versions.
+
+Standardize units, metric names, N/A semantics, precision, and status colors. Color
+must not be the only status indicator. English and Chinese report views share
+translation keys. Charts identify axis units, phases, series, and missing intervals;
+do not fabricate data across gaps. Avoid misleading percentages when baselines
+approach zero. Version thresholds by device tier, case, and metric definition.
+Compare releases only for matching targets; mark conclusions inconclusive when
+measurement noise prevents a defensible decision.
+
+## 7. New Project Acceptance
+
+Provide the following checks and evidence. Record blockers where checks cannot run;
+pending verification is not a pass:
+
+- Equivalent CLI/profile values resolve identically. Verify precedence, unit
+  conversion, and rejection of unknown fields and conflicts.
+- Unsupported combinations fail before installation/launch. Record actual applied
+  configuration and capabilities after execution.
+- Valid, failed, unsupported, and missing-metric fixtures generate shared reports;
+  historical fixtures remain readable.
+- The same fixture produces consistent numbers, statuses, comparisons, and section
+  order in HTML, Word, and in-app reports where provided.
+- Reject mismatched baselines. Missing values stay missing, absent thresholds cannot
+  pass, and coupled configuration differences are not attributed to one module.
+- Complete build/export smoke checks. Formal performance conclusions additionally
+  require target-device evidence, the appropriate build, and repeated measurements.
+
+Initial enforcement is through documentation and review. Executable schemas,
+capability registries, and consistency tests must be implemented as migration work;
+do not claim automated enforcement before they exist.
+
+## 8. Current State and Migration Order
+
+At the time of this repository review, the shared CLI supports some Android/native
+and iOS/native modes. Cocos has a separate plan/stage/register workflow. Common
+parameters do not yet cover all profiles, UI settings, and native SDK configuration.
+Shared reporting tools and assets coexist with legacy Android, specialized iOS,
+and in-app report paths.
+
+| Order | Work | Completion criteria |
+| --- | --- | --- |
+| P0 | This standard, AGENTS rules, onboarding template | One reference entry point for new projects; delivered in this change |
+| P1 | Versioned common configuration schema, capability registry, mappings | Existing three projects normalize inputs; default/precedence checks pass |
+| P2 | Shared report model and legacy adapters | The same fixtures produce matching values and verdicts across formats |
+| P3 | Runner integration and real execution evidence | Supported combinations pass acceptance; automation explicitly rejects unsupported requests |
+| P4 | Windows/Unity/Flutter integration | Reuse P1/P2 and pass the same checklist before publishing performance conclusions |
+
+Current Android same-process comparisons cannot be upgraded automatically to
+isolated overhead evidence. iOS physical-device acceptance and delivery evidence,
+and Cocos measurement gates, retain the status documented in their project READMEs.
+This standard does not waive those requirements.
+
+Migration must retain readers for legacy formats and preserve raw evidence. Add
+new fields to adapters, models, and fixtures before report integration. Document
+replacement commands and deprecation scope before removing old entry points.
+Do not rename all historical fields or rebuild every host in a single migration.

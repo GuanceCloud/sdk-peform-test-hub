@@ -6,7 +6,8 @@ UIKit/WKWebView functional navigation and bridge probes are available separately
 Physical-device acceptance and the full compatibility/network matrix remain
 pending. Simulator results do not satisfy the iOS performance gate.
 
-Start here: [iOS → Cocos configuration and report design](../docs/zh/ios-cocos-performance-design.md).
+Shared configuration and reporting requirements: [Performance project standard](../docs/performance-project-standard.md).
+For the framework host, see the [Cocos guide](../cocos/README.md).
 
 ## App configuration and run status
 
@@ -302,6 +303,59 @@ python3 ios/tools/run_simulator.py --scenario baseline --baseline-rate 80
 # Process interruption/recovery check:
 python3 ios/tools/run_simulator.py --scenario sdk_light --seconds 20 --stop-after 4
 ```
+
+### Unified simulator and physical-device entry point
+
+Use `tools/perf/run.py --platform ios --framework native` from the repository
+root (or the compatible shortcut `ios/tools/run.py`). `--target` chooses the device
+transport; both targets support the same scenarios, full comparison, five matrix
+suites, UI compatibility and network probes. Existing scripts remain compatible.
+A built Release app is required; physical apps must be signed. Rebuild the app
+after this update so physical full comparisons publish their launch status.
+
+```sh
+# One in-app comparison: four cases, one process, one repetition.
+python3 tools/perf/run.py --platform ios --framework native \
+  --target simulator --device booted --mode compare --repetitions 1
+python3 tools/perf/run.py --platform ios --framework native \
+  --target device --device '<coredevice-id>' \
+  --app '/path/to/signed/FTPerfTestApp.app' --mode compare --repetitions 1
+
+# The same fresh-install matrix is available on either target.
+python3 ios/tools/run.py --target simulator --mode matrix --suite core --repetitions 1
+python3 ios/tools/run.py --target device --device '<coredevice-id>' \
+  --app '/path/to/signed/FTPerfTestApp.app' --mode matrix --suite core --repetitions 1
+
+# Plan any suite without accessing a device.
+python3 ios/tools/run.py --target device --suite storage --repetitions 1 --plan-only
+```
+
+Choose `--mode single|compare|matrix|compatibility|network`.
+Single mode accepts `--scenario baseline|sdk_light|sdk_medium`; matrix mode accepts
+`--suite core|modules|sampling|storage|privacy` (default: core).
+With no mode, the default is a single `sdk_light` run; legacy `--suite` alone
+selects matrix mode. `--full-comparison`, `--compatibility` and `--network-probe`
+remain compatibility aliases for the corresponding modes.
+Both targets accept `--profile`, `--duration-seconds`, `--warmup-seconds`, `--app`, `--output`,
+`--baseline-rate` and `--fresh-install`. Comparison and suite modes also accept
+`--repetitions` and `--cooldown-seconds`. Overrides have the same meaning on both targets;
+`--duration-seconds` changes measurement duration and preserves profile warmup.
+`--seconds` and `--cooldown` remain legacy aliases. Physical
+matrices retain their minimum 60-second measurement requirement. Functional modes
+still require their matching profiles and runtime collector configuration.
+
+Full comparisons run all baselines before SDK initialization in one process.
+`--fresh-install` resets caches once before that comparison. Suites back up and
+reinstall before **each case**. Same-process comparisons remain exploratory even
+on physical devices; simulator results do not establish physical performance.
+Physical comparisons export a host matrix report beside the launch manifest.
+For physical recovery use the retained `run_device.py --resume <launch.json>` or
+`run_device_matrix.py --resume <matrix.json>` workflow below; do not start another
+unified command to recover an uncertain launch.
+
+The shared CLI vocabulary and adapter support table are documented in
+[`tools/perf/README.md`](../tools/perf/README.md). Selecting a reserved framework
+name does not enable an adapter that has not yet been implemented.
 
 ### Physical-device launch and recovery
 
@@ -942,4 +996,4 @@ Legacy or mismatched runs remain readable but cannot establish isolated SDK over
 
 App comparison CPU uses active-core normalization; displayed timings use ms.
 
-Detailed local guidance: [measurement contract](../docs/en/measurement-contract-p0.md).
+Shared requirements: [Result and measurement contract](../docs/performance-project-standard.md#5-result-and-measurement-contract).

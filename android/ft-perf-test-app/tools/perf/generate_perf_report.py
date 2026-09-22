@@ -707,7 +707,7 @@ def as_float(value, default=None):
 
 def completed_stress_rows(stress_rows):
     return {
-        str(row.get("scenario", "")): row
+        str(row.get("case_id", row.get("scenario", ""))): row
         for row in stress_rows
         if row.get("metric") == "scenario.completed" and row.get("measurement_phase", "measured") == "measured"
     }
@@ -1110,7 +1110,7 @@ def build_data_overview_html(run, summary, compat_rows, stress_rows, resource_su
     completed = completed_stress_rows(stress_rows)
     sdk_rows = sdk_completed_rows(completed)
     records_per_sample = estimate_records_per_sample(sdk_rows)
-    baseline = completed.get("baseline", {})
+    baseline = completed.get("baseline", next((row for row in completed.values() if row.get("scenario") == "baseline"), {}))
     baseline_ratio = stress_ratio(baseline)
     ceiling_name, ceiling_row = max_actual_stress_row(sdk_rows)
     tier, tier_reason = device_tier(device, lang)
@@ -1451,7 +1451,8 @@ def main(argv=None):
     resource_summary = android_resource_summary(resource_samples, resource_summary, run)
     measurement = {"generator_version": GENERATOR_VERSION, "measurement_contract": contract(run),
                    "comparison": resource_summary["comparison_eligibility"],
-                   "duration_statistics": [{"scenario": row.get("scenario"), **duration_statistics(row, "android")}
+                   "duration_statistics": [{"scenario": row.get("scenario"), "case_id": row.get("case_id", row.get("scenario")),
+                                            "repetition": row.get("repetition"), **duration_statistics(row, "android")}
                                            for row in stress if row.get("phase") == "complete"]}
     (out.parent / "report_measurement.json").write_text(json.dumps(measurement, ensure_ascii=False, indent=2) + "\n")
     measurement_note = local_text(lang,
@@ -1468,7 +1469,7 @@ def main(argv=None):
     )
     stress_rows = "\n".join(
         "<tr>"
-        f"<td>{html.escape(row.get('scenario', ''))}</td>"
+        f"<td>{html.escape(row.get('case_id', row.get('scenario', '')))}</td>"
         f"<td>{html.escape(row.get('phase', ''))}</td>"
         f"<td>{html.escape(row.get('metric', ''))}</td>"
         f"<td>{html.escape(str(row.get('value', '')))}</td>"

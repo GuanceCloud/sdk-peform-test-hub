@@ -2,6 +2,7 @@
 #import "SDKAdapter.h"
 #import "PerfReport.h"
 #import "PerfReportPresentation.h"
+#import <TargetConditionals.h>
 
 static NSDictionary *ReadJSON(NSURL *url) {
     NSData *data = [NSData dataWithContentsOfURL:url];
@@ -103,9 +104,15 @@ static NSDictionary *ReportRepeated(NSArray *values) {
     self.config.datakitURL = config.datakitURL; self.config.datawayURL = config.datawayURL; self.config.clientToken = config.clientToken;
     self.config.rumAppID = config.rumAppID; self.config.requestURL = config.requestURL;
     self.cases = [NSMutableArray new]; for (NSDictionary *row in [PerfComparison plan:config]) [self.cases addObject:row.mutableCopy];
-    self.store = [[RunStore alloc] initWithRunID:[NSString stringWithFormat:@"%@-comparison-%@",PerfWallTime(),NSUUID.UUID.UUIDString.lowercaseString] launchID:nil];
+    self.store = [[RunStore alloc] initWithRunID:[NSString stringWithFormat:@"%@-comparison-%@",PerfWallTime(),NSUUID.UUID.UUIDString.lowercaseString]];
     self.index = 0; self.cooldownUntil = 0; self.stopped = NO; self.running = YES;
-    [self.store write:@"run.json" object:@{@"schema_version":@1,@"run_id":self.store.runID,@"kind":@"comparison",@"platform":@"ios",@"requested_config":config.redacted,@"start_time_ms":PerfWallTime(),@"performance_eligible":@NO}];
+#ifdef DEBUG
+    NSString *buildType = @"debug";
+#else
+    NSString *buildType = @"release";
+#endif
+    [self.store write:@"run.json" object:@{@"schema_version":@1,@"run_id":self.store.runID,@"kind":@"comparison",@"platform":@"ios",@"requested_config":config.redacted,@"start_time_ms":PerfWallTime(),@"performance_eligible":@NO,
+        @"device":@{@"simulator":TARGET_OS_SIMULATOR ? @YES : @NO},@"build_type":buildType}];
     [self.store write:@"summary.json" object:@{@"run_id":self.store.runID,@"status":@"running",@"kind":@"comparison"}];
     [self savePlan];
     if (self.store.writeError) { [self finish:@"failed"]; return YES; }
@@ -173,13 +180,17 @@ static NSDictionary *ReportRepeated(NSArray *values) {
     [self.timer invalidate]; self.timer = nil;
     NSUInteger completed = 0; for (NSDictionary *row in self.cases) if ([row[@"status"] isEqual:@"completed"]) completed++;
     [self savePlan];
-    [self.store write:@"summary.json" object:@{@"run_id":self.store.runID,@"kind":@"comparison",@"status":self.store.writeError ? @"failed" : status,
-        @"completed_cases":@(completed),@"total_cases":@(self.cases.count),@"end_time_ms":PerfWallTime(),@"performance_eligible":@NO}];
+    NSMutableDictionary *summary = [@{@"run_id":self.store.runID,@"kind":@"comparison",@"status":self.store.writeError ? @"failed" : status,
+        @"completed_cases":@(completed),@"total_cases":@(self.cases.count),@"end_time_ms":PerfWallTime(),@"performance_eligible":@NO} mutableCopy];
+    // The renderer needs the final summary, but the host must only see terminal
+    // launch status after every report artifact is ready for immutable export.
     NSError *error;
-    if (![PerfComparison writeReportAtURL:self.store.directory error:&error]) {
-        NSMutableDictionary *summary = [ReadJSON([self.store.directory URLByAppendingPathComponent:@"summary.json"]) mutableCopy];
-        summary[@"status"] = @"failed"; summary[@"report_error"] = error.localizedDescription ?: @"Report could not be written"; [self.store write:@"summary.json" object:summary];
+    NSData *summaryData = [NSJSONSerialization dataWithJSONObject:summary options:NSJSONWritingPrettyPrinted error:&error];
+    if (![summaryData writeToURL:[self.store.directory URLByAppendingPathComponent:@"summary.json"] options:NSDataWritingAtomic error:&error] ||
+        ![PerfComparison writeReportAtURL:self.store.directory error:&error]) {
+        summary[@"status"] = @"failed"; summary[@"report_error"] = error.localizedDescription ?: @"Report could not be written";
     }
+    [self.store write:@"summary.json" object:summary];
     self.running = NO; [self notify];
 }
 + (BOOL)writeReportAtURL:(NSURL *)directory error:(NSError **)error {

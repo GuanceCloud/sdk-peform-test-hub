@@ -3,6 +3,29 @@
 .idea/
 *.iml
 
+# Agent scratch work (persistent tools belong in tools/, guidance in docs/)
+/.tmp/
+
+# Machine-local profiles and environment files; examples remain shareable
+**/configs/local/
+**/configs/*.local.*
+.env
+.env.*
+!.env.example
+!.env.template
+
+# Local Python environments, caches and test output
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
 # Gradle and Android build output
 .gradle/
 **/.gradle/
@@ -21,8 +44,11 @@ local.properties
 *.class
 *.hprof
 
-# Performance test generated output
+# Documentation is local by default. Selected tracked guides stay tracked.
+# See AGENTS.md before force-adding an individual durable document.
 /docs/
+
+# Performance evidence and generated reports (including retained raw exports)
 perf-results/
 **/perf-results/
 perf-metrics/
@@ -42,7 +68,6 @@ DerivedData/
 xcuserdata/
 *.ipa
 *.dSYM/
-__pycache__/
 
 # Creator generated content
 node_modules/

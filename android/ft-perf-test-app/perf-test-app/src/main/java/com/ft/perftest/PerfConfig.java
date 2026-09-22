@@ -29,7 +29,12 @@ class PerfConfig {
     int pageSize = 10;
     int syncSleepTimeMs = 0;
     int durationSeconds = 60;
-    int warmupSeconds = 0;
+    int warmupSeconds = 10;
+    int cooldownSeconds = 15;
+    int repetitions = 3;
+    int baselineRatePerSecond = -1;
+    String mode = "";
+    String launchId = "";
     int lightRatePerSecond = 20;
     int mediumRatePerSecond = 80;
     int threadCount = 8;
@@ -113,6 +118,12 @@ class PerfConfig {
         httpRequestUrl = intentHttpUrl != null ? intentHttpUrl : httpRequestUrl;
         rumAppId = intent.getStringExtra("rum_app_id") != null ? intent.getStringExtra("rum_app_id") : rumAppId;
         scenario = intent.getStringExtra("scenario") != null ? intent.getStringExtra("scenario") : scenario;
+        mode = intent.getStringExtra("mode") != null ? intent.getStringExtra("mode") : mode;
+        launchId = intent.getStringExtra("launch_id") != null ? intent.getStringExtra("launch_id") : launchId;
+        if ("single".equals(mode) && !intent.hasExtra("scenario")) scenario = "sdk_light";
+        repetitions = intent.getIntExtra("repetitions", repetitions);
+        cooldownSeconds = intent.getIntExtra("cooldown_seconds", cooldownSeconds);
+        baselineRatePerSecond = intent.getIntExtra("baseline_rate_per_second", baselineRatePerSecond);
         enableLog = intent.getBooleanExtra("enable_log", enableLog);
         enableRum = intent.getBooleanExtra("enable_rum", enableRum);
         enableTrace = intent.getBooleanExtra("enable_trace", enableTrace);
@@ -153,6 +164,9 @@ class PerfConfig {
         lightRatePerSecond = Math.max(1, lightRatePerSecond);
         mediumRatePerSecond = Math.max(1, mediumRatePerSecond);
         threadCount = Math.max(1, Math.min(8, threadCount));
+        repetitions = Math.max(1, Math.min(20, repetitions));
+        cooldownSeconds = Math.max(0, Math.min(120, cooldownSeconds));
+        if (baselineRatePerSecond < 1) baselineRatePerSecond = lightRatePerSecond;
         logSamplingRate = clampSamplingRate(logSamplingRate);
         traceSamplingRate = clampSamplingRate(traceSamplingRate);
     }
@@ -182,6 +196,10 @@ class PerfConfig {
         json.put("thread_count", threadCount);
         json.put("allow_destructive", allowDestructive);
         json.put("scenario", scenario);
+        json.put("mode", mode);
+        json.put("repetitions", repetitions);
+        json.put("cooldown_seconds", cooldownSeconds);
+        json.put("baseline_rate_per_second", baselineRatePerSecond);
         return json;
     }
 
