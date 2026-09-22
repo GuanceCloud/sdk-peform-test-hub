@@ -164,6 +164,36 @@ required for the test.
 
 ## ADB Automation
 
+For reproducible cross-platform runs, prefer the [shared entry point](../tools/perf/README.md).
+It supports `--platform android --framework native` with the same single/compare
+workloads, duration, warmup, rates, thread count and sampling percentage arguments
+as iOS. Matrix/network modes and history-backed fresh-install are not yet supported
+by the Android adapter and fail explicitly before device access.
+
+Rebuild/install the current APK before using `mode=compare` or host launch IDs.
+`mode=compare` executes four cases per repetition: light and medium SDK-off
+baselines first, followed by matching SDK-on loads. With multiple repetitions,
+all baselines finish before SDK initialization. Defaults match iOS: 60-second
+measurements, 10-second warmup, 15-second cooldown, three repetitions, 20/80 samples
+per second and two producer threads. Existing saved Android UI settings are retained;
+the shared launcher explicitly supplies profile settings to avoid inheriting them.
+Comparison events include `case_id`, `repetition` and `baseline_case_id`; the report
+keeps different baseline loads and repetitions separate. These same-process results
+remain exploratory, and their SDK overhead is not marked as isolated evidence.
+
+Legacy `scenario=all` still means compatibility plus the original three stress
+scenarios, and `scenario=stress` still means those three scenarios. Explicit
+`scenario=baseline`, `sdk_light` or `sdk_medium` now runs **only** that scenario
+(previously the runner incorrectly executed all three). Unknown scenario/mode
+values are rejected rather than expanded to all tests.
+
+Additional native intent extras are `mode=single|compare|compatibility`,
+`repetitions`, `cooldown_seconds`, `warmup_seconds`, and `baseline_rate_per_second`.
+Repetitions and cooldown apply to compare mode. `baseline_rate_per_second` applies
+to a single baseline; paired comparisons use their light/medium rates instead.
+The legacy Android intent sampling fields remain fractions (0–1); shared CLI
+`--log-sample-rate` and `--trace-sample-rate` use percentages (0–100).
+
 Run the full test set:
 
 ```bash

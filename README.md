@@ -44,26 +44,12 @@ existing SDKs have independently switchable modules or that migration is complet
 - Platform-specific changelogs should only be added when a platform needs an
   independent release cadence. Link them from the root changelog if that happens.
 
-## Release And Tagging
-
-- Use repository-level tags by default, even when a release only changes one
-  platform.
-- Tag format: `v<major>.<minor>.<patch>`, for example `v0.1.0`.
-- Tags must point to a commit whose [CHANGELOG.md](CHANGELOG.md) contains the
-  matching `## <version> - YYYY-MM-DD` section.
-- Use annotated tags:
-
-```bash
-git tag -a v0.1.0 -m "Release v0.1.0"
-```
-
-- Keep `Unreleased` at the top of the changelog. When cutting a release, move
-  completed entries into the new version section and leave empty platform
-  sections out unless they are useful placeholders.
-- If a future platform needs an independent release cadence, document that in the
-  platform README before introducing platform-specific tags.
 
 ## Shared Capabilities
+
+The [shared test runner](tools/perf/README.md) exposes common platform/framework,
+device, mode and workload arguments for native Android and iOS. Its capability
+table records which additional matrix/functional modes each adapter supports.
 
 - Structured run output, including JSON, JSONL, SDK inner logs, and resource
   summaries.

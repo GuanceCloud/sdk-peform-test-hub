@@ -57,12 +57,34 @@ public class MainActivity extends Activity {
 
     private void runFromIntentScenario() {
         String scenario = config.scenario == null ? "all" : config.scenario.toLowerCase(Locale.US);
+        if ("compare".equals(config.mode)) {
+            startRun(PerfTestRunner.Mode.COMPARE);
+            return;
+        }
+        if ("compatibility".equals(config.mode)) {
+            startRun(PerfTestRunner.Mode.COMPATIBILITY);
+            return;
+        }
+        if ("single".equals(config.mode)) {
+            if (!"baseline".equals(scenario) && !"sdk_light".equals(scenario) && !"sdk_medium".equals(scenario)) {
+                Toast.makeText(this, "Single mode requires baseline, sdk_light or sdk_medium", Toast.LENGTH_LONG).show();
+                return;
+            }
+            startRun(PerfTestRunner.Mode.SINGLE);
+            return;
+        }
+        if (!PerfConfig.isBlank(config.mode)) {
+            Toast.makeText(this, "Unsupported mode: " + config.mode, Toast.LENGTH_LONG).show();
+            return;
+        }
         if ("compatibility".equals(scenario) || "compat".equals(scenario)) {
             startRun(PerfTestRunner.Mode.COMPATIBILITY);
-        } else if ("stress".equals(scenario) || scenario.startsWith("sdk_") || "baseline".equals(scenario)) {
-            startRun(PerfTestRunner.Mode.STRESS);
-        } else {
+        } else if ("stress".equals(scenario) || "sdk_light".equals(scenario) || "sdk_medium".equals(scenario) || "baseline".equals(scenario)) {
+            startRun("stress".equals(scenario) ? PerfTestRunner.Mode.STRESS : PerfTestRunner.Mode.SINGLE);
+        } else if ("all".equals(scenario)) {
             startRun(PerfTestRunner.Mode.ALL);
+        } else {
+            Toast.makeText(this, "Unknown scenario: " + scenario, Toast.LENGTH_LONG).show();
         }
     }
 

@@ -56,6 +56,8 @@ class PerfTestRunner {
     enum Mode {
         ALL,
         COMPATIBILITY,
+        COMPARE,
+        SINGLE,
         STRESS
     }
 
@@ -77,6 +79,7 @@ class PerfTestRunner {
     private Future<?> currentRun;
     private volatile OkHttpClient baselineHttpClient;
     private volatile OkHttpClient sdkHttpClient;
+    private PerfScenarioPlan.Case activeCase;
 
     PerfTestRunner(Context context, PerfConfig config, Listener listener) {
         this.appContext = context.getApplicationContext();
@@ -120,6 +123,10 @@ class PerfTestRunner {
         int stressGenerated = 0;
         try {
             String runId = newRunId();
+            if (!PerfConfig.isBlank(config.launchId)) {
+                if (!config.launchId.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")) throw new IllegalArgumentException("Invalid launch_id");
+                runId = config.launchId;
+            }
             store = new RunStore(appContext, runId);
             listener.onRunStarted(runId, store.getRunDir());
             writeRunStart(store, mode, startMs);
@@ -140,9 +147,9 @@ class PerfTestRunner {
                 compatibilitySkipped = counts[4];
             }
 
-            if (!stopRequested.get() && (mode == Mode.ALL || mode == Mode.STRESS)) {
+            if (!stopRequested.get() && (mode == Mode.ALL || mode == Mode.STRESS || mode == Mode.COMPARE || mode == Mode.SINGLE)) {
                 listener.onProgress("Running stress scenarios");
-                int[] stress = runStress(store, resourceSampler);
+                int[] stress = runStress(store, resourceSampler, mode);
                 stressScenarios = stress[0];
                 stressGenerated = stress[1];
             }
@@ -174,6 +181,12 @@ class PerfTestRunner {
                 resourceSampler.stopAndBuildSummary();
             }
             safeShutdownSdk();
+            if (store != null) {
+                try {
+                    store.writeJson("summary.json", new JSONObject().put("run_id", store.getRunId()).put("status", "failed")
+                            .put("reason", "Execution failed; inspect app diagnostics"));
+                } catch (Exception ignored) { }
+            }
             String runId = store == null ? "" : store.getRunId();
             listener.onRunFailed("Run failed " + runId + ": " + throwable.getMessage(), throwable);
         }
@@ -320,28 +333,33 @@ class PerfTestRunner {
         return counters.toArray();
     }
 
-    private int[] runStress(RunStore store, ResourceSampler resourceSampler) throws Exception {
+    private int[] runStress(RunStore store, ResourceSampler resourceSampler, Mode mode) throws Exception {
         int scenarios = 0;
         int generated = 0;
         safeShutdownSdk();
-        generated += runScenario(store, resourceSampler, "baseline", false, config.lightRatePerSecond, Math.max(1, config.threadCount));
-        scenarios++;
-        if (stopRequested.get()) {
-            return new int[]{scenarios, generated};
+        String selection = mode == Mode.COMPARE ? "compare" : mode == Mode.ALL ? "all" : mode == Mode.STRESS ? "stress" : config.scenario.toLowerCase(Locale.US);
+        List<PerfScenarioPlan.Case> plan = PerfScenarioPlan.create(selection, config.lightRatePerSecond,
+                config.mediumRatePerSecond, config.baselineRatePerSecond, config.repetitions);
+        boolean installed = false;
+        for (PerfScenarioPlan.Case testCase : plan) {
+            if (stopRequested.get()) break;
+            if (mode == Mode.COMPARE && scenarios > 0) {
+                resourceSampler.setPhase("cooldown");
+                long until = SystemClock.elapsedRealtime() + config.cooldownSeconds * 1000L;
+                while (!stopRequested.get() && SystemClock.elapsedRealtime() < until) Thread.sleep(100);
+                if (stopRequested.get()) break;
+            }
+            activeCase = testCase;
+            if (testCase.usesSdk() && !installed) { installSdk(store); installed = true; }
+            generated += runScenario(store, resourceSampler, testCase.scenario, testCase.usesSdk(), testCase.rate, config.threadCount);
+            scenarios++;
         }
-        installSdk(store);
-        generated += runScenario(store, resourceSampler, "sdk_light", true, config.lightRatePerSecond, config.threadCount);
-        scenarios++;
-        if (stopRequested.get()) {
-            return new int[]{scenarios, generated};
-        }
-        generated += runScenario(store, resourceSampler, "sdk_medium", true, config.mediumRatePerSecond, config.threadCount);
-        scenarios++;
+        activeCase = null;
         return new int[]{scenarios, generated};
     }
 
     private int runScenario(RunStore store, ResourceSampler resourceSampler, String scenario, boolean useSdk, int ratePerSecond, int threadCount) throws Exception {
-        resourceSampler.setScenario(scenario);
+        resourceSampler.setScenario(activeCase != null ? activeCase.id : scenario);
         if (useSdk) startPerfRunView(store, "stress." + scenario);
         if (config.warmupSeconds > 0) {
             runScenarioPhase(store, resourceSampler, scenario, useSdk, ratePerSecond, threadCount, "warmup", config.warmupSeconds);
@@ -698,6 +716,11 @@ class PerfTestRunner {
         JSONObject json = new JSONObject();
         json.put("run_id", runId);
         json.put("scenario", scenario);
+        if (activeCase != null) {
+            json.put("case_id", activeCase.id);
+            json.put("repetition", activeCase.repetition);
+            json.put("baseline_case_id", activeCase.baselineCaseId == null ? JSONObject.NULL : activeCase.baselineCaseId);
+        }
         json.put("phase", phase);
         json.put("time_ms", System.currentTimeMillis());
         json.put("metric", metric);

@@ -24,7 +24,7 @@ ROOT=Path(__file__).resolve().parents[2]
 BUNDLE='com.ft.perftest.ios'
 sys.path.insert(0,str(ROOT/'tools/perf'))
 from validate_configs import validate
-RUN_ID=re.compile(r'\d{13}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
+RUN_ID=re.compile(r'\d{13}-(?:comparison-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
 RUNTIME_KEYS=('FT_PERF_DATAKIT_URL','FT_PERF_DATAWAY_URL','FT_PERF_CLIENT_TOKEN','FT_PERF_RUM_APP_ID',
               'FT_PERF_HTTP_URL','FT_PERF_HTTP_WORKLOAD_ID','FT_PERF_MATRIX_CASE_ID','FT_PERF_BASELINE_RUN_ID')
 TERMINAL=('completed','failed','stopped','interrupted','upload_pending')
@@ -186,11 +186,18 @@ def collect(core,manifest,path,wait_seconds,poll_seconds=3):
         run,summary=import_run(directory,destination,last_status['run_id'],identifier)
         if summary['status']!=last_status['status']:
             raise DeviceError('Downloaded summary and launch status disagree; artifacts were retained')
-        result=subprocess.run([sys.executable,str(ROOT/'tools/perf/generate_report.py'),str(destination)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
-        if result.returncode:raise DeviceError('Artifacts saved, but report generation failed')
+        report=destination/'report.html'
+        if manifest.get('mode')=='comparison':
+            if run.get('kind')!='comparison':raise DeviceError('Expected the original comparison run')
+            from export_latest import validate_run, generate
+            validate_run(destination)
+            report,_=generate(destination,path.parent/'reports')
+        else:
+            result=subprocess.run([sys.executable,str(ROOT/'tools/perf/generate_report.py'),str(destination)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60)
+            if result.returncode:raise DeviceError('Artifacts saved, but report generation failed')
         if run.get('platform')!='ios' or run.get('device',{}).get('simulator') is not False or run.get('build_type')!='release':
             raise DeviceError('Artifacts saved, but they do not establish a physical Release run')
-        manifest.update(phase='finished',native_status=summary['status'],run_dir=str(destination),report=str(destination/'report.html'),acceptance_status='pending')
+        manifest.update(phase='finished',native_status=summary['status'],run_dir=str(destination),report=str(report),acceptance_status='pending')
         save(path,manifest);return manifest
 
 
@@ -212,7 +219,7 @@ def start(core,args,manifest,path,profile,runtime_environment=None):
     filename='perf-profile-'+manifest['launch_id']+'.json';profile_path=path.parent/filename
     save(profile_path,profile);core.transfer('to',device,profile_path,'Documents/'+filename)
     manifest['phase']='profile_copied';save(path,manifest)
-    mode=['--compatibility'] if args.compatibility else ['--network-probe'] if args.network_probe else []
+    mode=['--full-comparison'] if getattr(args,'full_comparison',False) else ['--compatibility'] if args.compatibility else ['--network-probe'] if args.network_probe else []
     # Persist this phase before launching: an uncertain launch response must never
     # authorize another launch, install or cache reset on resume.
     manifest['phase']='launch_requested';save(path,manifest)
@@ -230,6 +237,7 @@ def main():
     parser.add_argument('--scenario',choices=['baseline','sdk_light','sdk_medium'],default='sdk_light')
     parser.add_argument('--baseline-rate',type=int,default=20)
     modes=parser.add_mutually_exclusive_group();modes.add_argument('--compatibility',action='store_true');modes.add_argument('--network-probe',action='store_true')
+    modes.add_argument('--full-comparison',action='store_true',help='Run the same in-app comparison as the simulator (same-process isolation)')
     parser.add_argument('--fresh-install',action='store_true',help='Back up this test app run history before removing its SDK caches')
     parser.add_argument('--preflight',action='store_true',help='Read-only device/signing check, no install or launch')
     parser.add_argument('--resume',type=Path,help='Collect a saved launch without installing, copying configuration or launching again')
@@ -257,11 +265,14 @@ def main():
             if profile.get('platform')!='ios':raise DeviceError('Expected an iOS profile')
             identifier=str(uuid.uuid4());directory=args.output.resolve()/identifier;directory.mkdir(parents=True,exist_ok=False);path=directory/'launch.json'
             manifest={'schema_version':1,'launch_id':identifier,'device_id':args.device,'bundle_id':BUNDLE,'phase':'prepared',
-                      'scenario':args.scenario,'mode':'compatibility' if args.compatibility else 'network_probe' if args.network_probe else 'performance',
+                      'scenario':args.scenario,'mode':'comparison' if args.full_comparison else 'compatibility' if args.compatibility else 'network_probe' if args.network_probe else 'performance',
                       'fresh_install':args.fresh_install,'profile_sha256':hashlib.sha256(json.dumps(profile,sort_keys=True).encode()).hexdigest(),
                       'acceptance_status':'pending'};save(path,manifest)
             start(core,args,manifest,path,profile)
             wait=args.wait_seconds or (75 if args.compatibility or args.network_probe else profile['workload']['duration_seconds']+profile['workload']['warmup_seconds']+60)
+            if args.full_comparison and args.wait_seconds is None:
+                cases=4*profile['workload']['repetitions']
+                wait=cases*(profile['workload']['duration_seconds']+profile['workload']['warmup_seconds']+35)+(cases-1)*profile['workload']['cooldown_seconds']
             result=collect(core,manifest,path,wait)
         print(json.dumps({'status':result['native_status'],'run_dir':result['run_dir'],'report':result['report'],'launch_manifest':str(path),'acceptance_status':'pending'},indent=2))
         return 0 if result['native_status']=='completed' else 1
