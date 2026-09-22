@@ -129,7 +129,7 @@ def main():
             environment = {key: value for key, value in os.environ.items() if not key.startswith(('FT_PERF_', 'SIMCTL_CHILD_FT_PERF_'))}
             environment['FT_PERF_DATAKIT_URL'] = collector.url
             collector.set_mode(mode); started = int(time.time() * 1000)
-            command = [sys.executable, str(ROOT / 'ios/tools/run_simulator.py'), '--network-probe', '--device', args.device,
+            command = [sys.executable, str(ROOT / 'ios/tools/run.py'), '--target', 'simulator', '--network-probe', '--device', args.device,
                        '--app', str(args.app.resolve()), '--profile', str(path), '--output', str(directory / 'runs')]
             if fresh:
                 command.append('--fresh-install')

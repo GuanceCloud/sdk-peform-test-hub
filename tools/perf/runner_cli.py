@@ -10,6 +10,13 @@ from profile_contract import WORKLOAD_OPTIONS, WORKLOAD_RANGES, WORKLOAD_DEFAULT
 MODES = ('single', 'compare', 'matrix', 'compatibility', 'network')
 
 
+def add_ios_arguments(parser):
+    parser.add_argument('--resume', type=Path, help='Physical launch.json (single) or matrix.json (matrix) checkpoint')
+    parser.add_argument('--preflight', action='store_true', help='Read-only physical device/signing check')
+    parser.add_argument('--wait-seconds', type=int, help='Physical collection deadline override, 1–7200 seconds')
+    parser.add_argument('--stop-after', type=float, help='Simulator single/compatibility/network interruption check after this many seconds')
+
+
 def add_cocos_arguments(parser):
     parser.add_argument('--ios-gate', type=Path, help='Verified iOS acceptance evidence for either Cocos native target')
     parser.add_argument('--replay', choices=('on', 'off'), help='Replay switch for a single Cocos run')

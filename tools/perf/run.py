@@ -14,10 +14,14 @@ def main(argv=None):
     add_common_arguments(parser)
     selector = argparse.ArgumentParser(add_help=False)
     selector.add_argument('--framework', default='native')
+    selector.add_argument('--platform')
     selected, _ = selector.parse_known_args(argv)
     if selected.framework == 'cocos':
         from runner_cli import add_cocos_arguments
         add_cocos_arguments(parser)
+    elif selected.framework == 'native' and selected.platform == 'ios':
+        from runner_cli import add_ios_arguments
+        add_ios_arguments(parser)
     args = normalize(parser, parser.parse_args(argv))
     if args.framework == 'cocos':
         from profile_contract import validate_capability

@@ -68,7 +68,9 @@ cannot repeat/override common workload or Log/Trace sampling fields. Cocos engin
 image policy, producer lanes and capacity remain framework-specific. The native
 v1 files remain build resources and adapter targets; do not feed v2 directly to
 UIKit or the Creator import bridge. Saved UI settings do not participate in CLI
-profile resolution. Direct UI/legacy tool validation is not yet fully centralized.
+profile resolution. iOS script launches now use only the unified input path; host UI validation
+is still separate. Physical preflight and checkpoint recovery are exposed through
+the same entry without resolving replacement profiles.
 
 Log selection and Trace sampling have SDK-specific populations/policies. Equal
 percentages do not imply equal accepted/uploaded event counts. Runtime endpoints,

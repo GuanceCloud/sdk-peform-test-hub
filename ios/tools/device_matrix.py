@@ -17,9 +17,10 @@ import sys
 import time
 import uuid
 
-import run_device as device
-from run_simulator_matrix import build_cases, suite_profiles
+import device_runner as device
+from simulator_matrix import build_cases, suite_profiles
 from generate_report import load_run
+from validate_configs import validate
 
 ROOT=device.ROOT
 SUITES=('core','modules','sampling','storage','privacy')
@@ -38,7 +39,7 @@ def read(path,limit=8*1024*1024):
 
 
 def validate_profile(profile):
-    device.validate(profile)
+    validate(profile)
     device.reject_unknown_fields(profile,read(ROOT/'ios/configs/native-default.json'))
     if profile.get('platform')!='ios':raise device.DeviceError('Expected an iOS configuration')
     if profile['workload']['duration_seconds']<60:
@@ -241,25 +242,14 @@ def execute(core,path,matrix,profiles,app,identifier,wait_seconds=None):
     return matrix
 
 
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--profile',type=Path,default=ROOT/'ios/configs/native-default.json')
-    parser.add_argument('--suite',choices=SUITES,default='core')
-    parser.add_argument('--device',help='Explicit CoreDevice identifier for a new execution')
-    parser.add_argument('--app',type=Path,help='Original signed iphoneos Release .app for pending cases')
-    parser.add_argument('--plan-only',action='store_true')
-    parser.add_argument('--resume',type=Path,help='Existing matrix.json; only collect attempted launches')
-    parser.add_argument('--wait-seconds',type=int)
-    parser.add_argument('--output',type=Path,default=ROOT/'perf-results/ios-device-matrix')
-    args=parser.parse_args();path=None
-    if args.wait_seconds is not None and not 1<=args.wait_seconds<=7200:parser.error('--wait-seconds must be 1–7200')
-    if args.resume and args.plan_only:parser.error('--resume and --plan-only cannot be combined')
-    if not args.resume and not args.plan_only and (not args.device or not args.app):parser.error('New execution requires --device and --app')
+def execute_request(args, profile=None):
+    """Plan, execute or recover a matrix from the unified entry."""
+    path=None
     try:
         if args.resume:path=args.resume.resolve()
         else:
             directory=args.output.resolve()/(time.strftime('%Y%m%d-%H%M%S')+'-'+args.suite+'-'+uuid.uuid4().hex[:6])
-            path=plan(read(args.profile),args.suite,directory)
+            path=plan(profile,args.suite,directory)
         if args.plan_only:print(path);return 0
         with lock(path.with_suffix('.lock')):
             matrix,profiles=load_plan(path);identifier=args.device or matrix.get('device_id')
@@ -273,6 +263,3 @@ def main():
     except (device.DeviceError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,KeyboardInterrupt) as error:
         message=str(error) if isinstance(error,device.DeviceError) else 'Matrix interrupted or invalid; inspect retained checkpoints before continuing'
         print(json.dumps({'status':'needs_attention','matrix':str(path) if path else None,'reason':message}),file=sys.stderr);return 1
-
-
-if __name__=='__main__':sys.exit(main())

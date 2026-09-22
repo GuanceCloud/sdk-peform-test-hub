@@ -10,8 +10,8 @@ import uuid
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'ios/tools'))
-import run_device as device
-import run_device_matrix as scheduler
+import device_runner as device
+import device_matrix as scheduler
 
 
 class FakeRuns:

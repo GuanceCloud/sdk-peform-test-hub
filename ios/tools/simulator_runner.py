@@ -5,7 +5,6 @@ Requires a booted simulator and a built Release .app. Results never satisfy the
 physical-device performance gate. Profiles and private credentials are not copied
 to exported run artifacts.
 """
-import argparse
 from contextlib import closing
 import fcntl
 import hashlib
@@ -55,7 +54,7 @@ def backup_history(root, destination):
 
 
 def launch_environment(source, launch_id, fresh):
-    from run_device import launch_environment as device_environment
+    from device_runner import launch_environment as device_environment
     return {key.replace('DEVICECTL_CHILD_', 'SIMCTL_CHILD_', 1): value
             for key, value in device_environment(source, launch_id, fresh).items()}
 
@@ -106,35 +105,8 @@ def command(*args, env=None):
     return result.stdout.strip()
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--device', default='booted')
-    parser.add_argument('--app', type=Path, default=ROOT / 'ios/FTPerfTestApp/build/DerivedData/Build/Products/Release-iphonesimulator/FTPerfTestApp.app')
-    parser.add_argument('--profile', type=Path, default=ROOT / 'ios/configs/native-default.json')
-    parser.add_argument('--scenario', choices=['baseline', 'sdk_light', 'sdk_medium'], default='sdk_light')
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--full-comparison', action='store_true', help='Run the host matrix with a fresh installation and process for every case')
-    mode.add_argument('--compatibility', action='store_true', help='Run UIKit/WKWebView functional evidence instead of a performance workload')
-    mode.add_argument('--network-probe', action='store_true', help='Run a Log-only or RUM+Trace transport probe; requires the matching profile and collector')
-    parser.add_argument('--baseline-rate', type=int, default=20)
-    parser.add_argument('--seconds', type=int, help='Override duration for functional smoke checks')
-    parser.add_argument('--fresh-install', action='store_true', help='Back up run history, then reinstall this test app to isolate SDK caches')
-    parser.add_argument('--output', type=Path, default=ROOT / 'perf-results/ios-simulator')
-    parser.add_argument('--stop-after', type=float, help='Terminate mid-run to verify interrupted recovery')
-    args = parser.parse_args()
-    if args.full_comparison:
-        if args.stop_after is not None:
-            parser.error('--stop-after applies to a single run, not an isolated comparison')
-        matrix_command = [sys.executable, str(ROOT / 'ios/tools/run_simulator_matrix.py'),
-                          '--device', args.device, '--app', str(args.app), '--profile', str(args.profile),
-                          '--output', str(args.output)]
-        if args.seconds is not None:
-            matrix_command += ['--seconds', str(args.seconds)]
-        return subprocess.call(matrix_command)
-    profile = json.loads(args.profile.read_text())
-    if args.seconds:
-        profile['workload']['duration_seconds'] = args.seconds
-        profile['workload']['warmup_seconds'] = 1
+def execute(args, profile):
+    """Execute a normalized single case; the shared entry owns all CLI semantics."""
     # Performance runs must never inherit the preceding case's SDK storage.
     args.fresh_install = args.fresh_install or not (args.compatibility or args.network_probe)
     info = plistlib.loads((args.app / 'Info.plist').read_bytes())
@@ -178,7 +150,7 @@ def run_case(args, profile):
     started = time.monotonic(); directory = None; summary = None
     while time.monotonic() < deadline:
         if status_path.exists():
-            from run_device import check_status
+            from device_runner import check_status
             status = check_status(json.loads(status_path.read_text()), launch_id)
             directory = run_root / status['run_id']
             summary_path = directory / 'summary.json'
@@ -214,11 +186,3 @@ def run_case(args, profile):
                       'upload_completion': summary.get('upload_completion'),
                       'sdk_storage_retained': not disposable}, indent=2))
     return 0 if disposable and summary['status'] in ('completed', 'interrupted') else 1
-
-
-if __name__ == '__main__':
-    try:
-        sys.exit(main())
-    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
-        print(str(error), file=sys.stderr)
-        sys.exit(1)

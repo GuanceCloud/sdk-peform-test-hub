@@ -84,8 +84,8 @@ undo SDK hooks or restart its own process. The in-app button explains how to use
 the computer-side runner instead of starting the old shared-process sequence.
 Each repetition pairs baseline 20/s → SDK light and baseline 80/s → SDK medium;
 defaults produce 12 isolated cases and one combined report. Use
-`python3 ios/tools/run_simulator.py --full-comparison` for the simulator or
-`ios/tools/run_device_matrix.py` for a physical device. Duration, warmup,
+`python3 ios/tools/run.py --target simulator --full-comparison` for the simulator or
+`ios/tools/run.py --target device --mode matrix` for a physical device. Duration, warmup,
 repetitions and cooldown come from the supplied profile.
 
 Previously exported `same_process_preserved` reports remain readable in History;
@@ -319,12 +319,12 @@ quantile upper-edge bin error is at most 5%.
 
 ```sh
 # From repository root, with a booted simulator (functional smoke only):
-python3 ios/tools/run_simulator.py --scenario baseline --seconds 3
-python3 ios/tools/run_simulator.py --scenario sdk_light --seconds 3
+python3 ios/tools/run.py --target simulator --scenario baseline --duration-seconds 3 --warmup-seconds 1
+python3 ios/tools/run.py --target simulator --scenario sdk_light --duration-seconds 3 --warmup-seconds 1
 # Separate medium baseline, using the same profile and controlled HTTP fixture:
-python3 ios/tools/run_simulator.py --scenario baseline --baseline-rate 80
+python3 ios/tools/run.py --target simulator --scenario baseline --baseline-rate 80
 # Process interruption/recovery check:
-python3 ios/tools/run_simulator.py --scenario sdk_light --seconds 20 --stop-after 4
+python3 ios/tools/run.py --target simulator --scenario sdk_light --duration-seconds 20 --warmup-seconds 1 --stop-after 4
 ```
 
 ### Unified simulator and physical-device entry point
@@ -359,11 +359,26 @@ Single mode accepts `--scenario baseline|sdk_light|sdk_medium`; matrix mode acce
 With no mode, the default is a single `sdk_light` run; legacy `--suite` alone
 selects matrix mode. `--full-comparison`, `--compatibility` and `--network-probe`
 remain compatibility aliases for the corresponding modes.
+The former standalone device/simulator launch and matrix scripts have been removed.
+`device_runner.py`, `simulator_runner.py`, `device_matrix.py` and
+`simulator_matrix.py` are internal modules without command-line parsers. Use
+`ios/tools/run.py`, or `tools/perf/run.py --platform ios`, for all host launches.
+Transport verification suites call this same entry; their assertions remain
+specific to Log, RUM, UI or Replay. Export/report tools remain separate utilities.
+
+Physical `--preflight` performs read-only device/signing checks. Use
+`--target device --resume <launch.json>` to collect an existing single launch, or
+`--target device --mode matrix --resume <matrix.json>` to recover a matrix.
+Recovery rejects workload/profile/output overrides and keeps original case identities.
+`--wait-seconds` changes only the physical collection deadline. Simulator single, compatibility
+and network runs support `--stop-after` for interruption-recovery checks.
+
 Both targets accept `--profile`, `--duration-seconds`, `--warmup-seconds`, `--app`, `--output`,
 `--baseline-rate` and `--fresh-install`. Comparison and suite modes also accept
 `--repetitions` and `--cooldown-seconds`. Overrides have the same meaning on both targets;
 `--duration-seconds` changes measurement duration and preserves profile warmup.
-`--seconds` and `--cooldown` remain legacy aliases. Physical
+`--seconds` and `--cooldown` remain legacy aliases. Short smoke checks that need
+a one-second warmup must explicitly pass `--warmup-seconds 1`. Physical
 matrices retain their minimum 60-second measurement requirement. Functional modes
 still require their matching profiles and runtime collector configuration.
 
@@ -374,9 +389,9 @@ The 120-second upload drain is included in every case's collection budget.
 Simulator results do not establish physical performance. Old same-process
 comparison artifacts remain exploratory and are not relabeled.
 Comparisons export a host matrix report beneath the matrix directory.
-For physical recovery use the retained `run_device.py --resume <launch.json>` or
-`run_device_matrix.py --resume <matrix.json>` workflow below; do not start another
-unified command to recover an uncertain launch.
+For physical recovery use `run.py --target device --resume <launch.json>` or
+`run.py --target device --mode matrix --resume <matrix.json>` workflow below. These operations read the original checkpoints;
+they do not resolve a new profile or relaunch an attempted case.
 
 The shared CLI vocabulary and adapter support table are documented in
 [`tools/perf/README.md`](../tools/perf/README.md). Selecting a reserved framework
@@ -384,7 +399,7 @@ name does not enable an adapter that has not yet been implemented.
 
 ### Physical-device launch and recovery
 
-`run_device.py` adds a host-side workflow using Xcode's `devicectl` JSON interface.
+`run.py --target device` selects the internal device adapter using Xcode's `devicectl` JSON interface.
 The native configuration/status protocol has simulator integration coverage;
 physical install, copy and launch remain pending a connected, trusted iPhone and
 a correctly signed Release app. Read-only preflight currently rejects the local
@@ -392,10 +407,10 @@ unavailable device. The unsigned build output is not installable.
 
 ```sh
 # From repository root; obtain the identifier from xcrun devicectl list devices.
-python3 ios/tools/run_device.py --device '<coredevice-id>' --preflight
-python3 ios/tools/run_device.py --device '<coredevice-id>' \
+python3 ios/tools/run.py --target device --device '<coredevice-id>' --preflight
+python3 ios/tools/run.py --target device --device '<coredevice-id>' \
   --app '/path/to/signed/FTPerfTestApp.app' --preflight
-python3 ios/tools/run_device.py --device '<coredevice-id>' \
+python3 ios/tools/run.py --target device --device '<coredevice-id>' \
   --app '/path/to/signed/FTPerfTestApp.app' \
   --profile ios/configs/native-default.json --scenario baseline --baseline-rate 20
 ```
@@ -433,7 +448,7 @@ stderr are discarded. Persistent launch manifests contain no runtime values.
 ```sh
 # After a timeout/disconnection, collect the SAME launch without reinstalling,
 # changing configuration, terminating the app, or starting a second run:
-python3 ios/tools/run_device.py --resume '<attempt-dir>/launch.json' --wait-seconds 180
+python3 ios/tools/run.py --target device --resume '<attempt-dir>/launch.json' --wait-seconds 180
 ```
 
 A timeout leaves the app alone and records `awaiting_resume`. Resume only polls
@@ -446,7 +461,7 @@ reports. Changed native files or symbolic links are rejected.
 
 ### Physical-device matrix scheduler
 
-`run_device_matrix.py` executes the same core/modules/sampling/storage/privacy
+`run.py --target device --mode matrix` executes the same core/modules/sampling/storage/privacy
 variants as the simulator scheduler. The default core plan has 12 launches:
 three repetitions of baseline 20/s → SDK light 20/s and baseline 80/s → SDK
 medium 80/s. Each case gets its own fresh installation, with the existing history
@@ -455,19 +470,19 @@ Repetitions, warmup and cooldown come from the input profile.
 
 ```sh
 # Planning is local and does not access a device or initialize an SDK.
-python3 ios/tools/run_device_matrix.py --plan-only
-python3 ios/tools/run_device_matrix.py --suite sampling --plan-only
+python3 ios/tools/run.py --target device --mode matrix --plan-only
+python3 ios/tools/run.py --target device --mode matrix --suite sampling --plan-only
 
 # Execute a new matrix; provide the runtime FT_PERF_* connection variables above.
-python3 ios/tools/run_device_matrix.py --device '<coredevice-id>' \
+python3 ios/tools/run.py --target device --mode matrix --device '<coredevice-id>' \
   --app '/path/to/signed/FTPerfTestApp.app' --suite core
 
 # Execute an existing unstarted plan, or continue after disconnection.
-python3 ios/tools/run_device_matrix.py --resume '<matrix-dir>/matrix.json' \
+python3 ios/tools/run.py --target device --mode matrix --resume '<matrix-dir>/matrix.json' \
   --device '<coredevice-id>' --app '/path/to/signed/FTPerfTestApp.app'
 
 # With no --app, collect an already attempted launch, then stop before pending cases.
-python3 ios/tools/run_device_matrix.py --resume '<matrix-dir>/matrix.json' \
+python3 ios/tools/run.py --target device --mode matrix --resume '<matrix-dir>/matrix.json' \
   --wait-seconds 180
 ```
 
@@ -504,10 +519,10 @@ tracking. The entry uses the current profile unchanged; a profile with automatic
 view tracking disabled starts one explicit manual RUM view for the whole sequence.
 
 ```sh
-python3 ios/tools/run_simulator.py --compatibility \
+python3 ios/tools/run.py --target simulator --compatibility \
   --profile ios/configs/native-compatibility.json --fresh-install
 # Verify process interruption recovery during the sequence:
-python3 ios/tools/run_simulator.py --compatibility \
+python3 ios/tools/run.py --target simulator --compatibility \
   --profile ios/configs/native-compatibility.json --stop-after 2
 ```
 
@@ -608,7 +623,7 @@ The complete local simulator workflow starts and stops its own loopback collecto
 ```sh
 python3 ios/tools/run_transport_suite.py
 # Or run a probe against your explicitly configured test collector:
-python3 ios/tools/run_simulator.py --network-probe \
+python3 ios/tools/run.py --target simulator --network-probe \
   --profile ios/configs/native-network.json
 ```
 
@@ -685,7 +700,7 @@ The default CLI invocation runs **one** scenario. `--full-comparison` instead
 runs the isolated host matrix and exports its aggregate report:
 
 ```sh
-python3 ios/tools/run_simulator.py --full-comparison
+python3 ios/tools/run.py --target simulator --full-comparison
 ```
 
 It accepts the same `FT_PERF_*` environment variables. The simulator matrix scheduler applies
@@ -693,16 +708,16 @@ It accepts the same `FT_PERF_*` environment variables. The simulator matrix sche
 case with a baseline at the same rate. It stops on the first failed run.
 After all cases complete, it writes `aggregate/matrix_summary.json` and
 `aggregate/matrix_report.html` beside the matrix manifest.
-Physical-device scheduling uses `run_device_matrix.py`; cooldown alone does not
+Physical-device scheduling uses `run.py --target device --mode matrix`; cooldown alone does not
 prove thermal recovery.
 
 ```sh
-python3 ios/tools/run_simulator_matrix.py --plan-only
-python3 ios/tools/run_simulator_matrix.py --seconds 3 --repetitions 1 --cooldown 0
-python3 ios/tools/run_simulator_matrix.py --suite modules --plan-only
-python3 ios/tools/run_simulator_matrix.py --suite sampling --plan-only
-python3 ios/tools/run_simulator_matrix.py --suite storage --plan-only
-python3 ios/tools/run_simulator_matrix.py --suite privacy --plan-only
+python3 ios/tools/run.py --target simulator --mode matrix --plan-only
+python3 ios/tools/run.py --target simulator --mode matrix --duration-seconds 3 --warmup-seconds 1 --repetitions 1 --cooldown 0
+python3 ios/tools/run.py --target simulator --mode matrix --suite modules --plan-only
+python3 ios/tools/run.py --target simulator --mode matrix --suite sampling --plan-only
+python3 ios/tools/run.py --target simulator --mode matrix --suite storage --plan-only
+python3 ios/tools/run.py --target simulator --mode matrix --suite privacy --plan-only
 ```
 
 Generated plans include individual JSON profiles that can also be imported into

@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from run_device import BUNDLE, ROOT, CoreDevice, DeviceError, select_device
+from device_runner import BUNDLE, ROOT, CoreDevice, DeviceError, select_device
 
 HISTORY = 'Library/Application Support/ft-perf'
 RUN_ID = re.compile(r'\d{13}-(?:comparison-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')

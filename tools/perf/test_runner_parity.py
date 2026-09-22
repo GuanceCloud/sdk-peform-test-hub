@@ -57,14 +57,13 @@ class RunnerParityTests(unittest.TestCase):
                    '--warmup-seconds', '2', '--cooldown-seconds', '0', '--light-rate', '30',
                    '--medium-rate', '100', '--threads', '4', '--log-sample-rate', '25', '--trace-sample-rate', '50']
         android = android_runner.profile_for(arguments(options))
-        def execute(command):
-            profile = json.loads(Path(command[command.index('--profile') + 1]).read_text())
+        def execute(args, profile):
             for key, value in android['workload'].items():
                 self.assertEqual(value, profile['workload'][key], key)
             self.assertEqual(profile['sdk_config']['FTLoggerConfig']['sampleRate'], 25)
             self.assertEqual(profile['sdk_config']['FTTraceConfig']['sampleRate'], 50)
-            return argparse.Namespace(returncode=0)
-        with tempfile.TemporaryDirectory() as temporary, patch.object(ios.subprocess, 'run', side_effect=execute):
+            return 0
+        with tempfile.TemporaryDirectory() as temporary, patch.object(ios, 'executor', return_value=execute):
             self.assertEqual(ios.main(['--target', 'simulator', '--output', temporary, *options]), 0)
 
     def test_invalid_profile_and_cli_fail_before_adb(self):

@@ -68,8 +68,10 @@ Unsupported combinations fail before any device operation. Legacy Android
 New adapters should use
 `runner_cli.add_common_arguments` and `normalize`, preserving this contract.
 The iOS shortcut `ios/tools/run.py` defaults to `--platform ios --framework native`.
-Physical resume/recovery remains available through the legacy launch/matrix
-scripts documented in `ios/README.md`.
+Physical preflight and recovery use the same entry: `--preflight`,
+`--resume <launch.json>`, or `--mode matrix --resume <matrix.json>`.
+The former standalone iOS launch/matrix scripts have been removed; device
+transports are internal modules. See `ios/README.md` for recovery constraints.
 
 ## Android/iOS behavior alignment
 

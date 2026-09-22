@@ -9,6 +9,12 @@ history.
 
 ### Shared
 
+- Removed standalone iOS device/simulator launch and matrix CLIs. The unified
+  runner now calls internal adapters, owns parameter semantics, and exposes
+  physical preflight/checkpoint recovery and simulator interruption checks.
+  Transport suites use the same entry; comparisons remain isolated per case,
+  and duration overrides never implicitly change warmup.
+
 - Added version 2 iOS/Cocos input adapters with shared workload ranges, strict
   namespaced configuration, explicit sampling conversions and retained resolution
   evidence. Registered execution/SDK/collector capabilities and parameter mappings.

@@ -6,7 +6,7 @@ import unittest
 from validate_configs import validate
 
 ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location('ios_matrix', ROOT / 'ios/tools/run_simulator_matrix.py')
+spec = importlib.util.spec_from_file_location('ios_matrix', ROOT / 'ios/tools/simulator_matrix.py')
 matrix = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(matrix)
 

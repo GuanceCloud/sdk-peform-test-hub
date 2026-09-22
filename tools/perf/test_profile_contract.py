@@ -179,9 +179,8 @@ class ProfileContractTests(unittest.TestCase):
         spec.loader.exec_module(runner)
         for target in ('device', 'simulator'):
             args = arguments('ios', ['--mode', 'compare', '--target', target])
-            command = runner.command(args, Path('/profile.json'))
-            self.assertTrue(command[1].endswith('run_' + target + '_matrix.py'))
-            self.assertEqual(command[command.index('--suite') + 1], 'core')
+            sys.path.insert(0, str(ROOT / 'ios/tools'))
+            self.assertEqual(runner.executor(args).__module__, target + '_matrix')
 
 
 if __name__ == '__main__':

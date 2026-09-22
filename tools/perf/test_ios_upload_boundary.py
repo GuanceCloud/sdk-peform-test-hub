@@ -11,8 +11,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'ios/tools'))
-import run_device as device
-import run_simulator as simulator
+import device_runner as device
+import simulator_runner as simulator
 from upload_boundary import require_disposable_storage, collection_budget
 
 RUN = '1789422446757-9c248245-a9f3-4575-aabf-5af8207562c3'
