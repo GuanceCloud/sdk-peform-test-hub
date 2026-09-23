@@ -8,8 +8,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'ios/tools'))
-import run_simulator as runner
-import run_simulator_matrix as matrix
+import simulator_runner as runner
+import simulator_matrix as matrix
 
 
 class IOSIsolationTests(unittest.TestCase):
@@ -84,13 +84,6 @@ class IOSIsolationTests(unittest.TestCase):
             (directory / 'resource_samples.jsonl').write_text('{"run_id":"previous-run"}\n')
             with self.assertRaisesRegex(ValueError,'another run'):verify()
 
-    def test_full_comparison_delegates_to_isolated_host_matrix(self):
-        with patch.object(sys,'argv',['run_simulator.py','--full-comparison','--seconds','3']), \
-                patch.object(runner.subprocess,'call',return_value=0) as launch, \
-                patch.object(runner,'command') as device:
-            self.assertEqual(runner.main(),0)
-            self.assertIn(str(ROOT / 'ios/tools/run_simulator_matrix.py'),launch.call_args.args[0])
-            device.assert_not_called()
 
 
 if __name__ == '__main__':

@@ -17,6 +17,7 @@ from validate_configs import validate
 
 DEFAULT = ROOT / 'cocos/configs/standalone-default.json'
 PRESETS = ROOT / 'cocos/configs/replay-presets.json'
+SUITES = ('core', 'replay', 'engine', 'cocos', 'extended')
 
 
 def encode(value):
@@ -37,6 +38,13 @@ def bounded_json(path):
 def variants(profile, suite):
     """Keep game settings fixed for Replay scans, and vice versa."""
     presets = bounded_json(PRESETS)
+    if suite == 'full':
+        edits = [
+            (f'{source_suite}-{name}', value)
+            for source_suite in SUITES
+            for name, value in variants(profile, source_suite).items()
+        ]
+        return dict(edits)
     if suite == 'core':
         edits = [('core', {}, {})]
     elif suite == 'replay':
@@ -45,6 +53,9 @@ def variants(profile, suite):
     elif suite == 'engine':
         edits = [(f'game-{fps}-{quality}', dict(target_fps=fps, quality=quality), {})
                  for fps, quality in itertools.product((30, 60), ('low', 'medium', 'high'))]
+    elif suite == 'cocos':
+        edits = [(f'{scene}-game-{fps}', dict(scene=scene, target_fps=fps), {})
+                 for scene, fps in itertools.product(('static_ui', 'moving_2d', 'node_churn'), (30, 60))]
     elif suite == 'extended':
         edits = [(f'{scene}-game-{fps}-{quality}', dict(scene=scene, target_fps=fps, quality=quality), {})
                  for scene, fps, quality in itertools.product(('static_ui', 'moving_2d'), (90, 120), ('low', 'medium', 'high'))]
@@ -63,8 +74,10 @@ def variants(profile, suite):
     return result
 
 
-def build_plan(profile, suite='core', platforms=('ios', 'android'), tiers=('light',), repetitions=None):
+def build_plan(profile, suite='core', platforms=('ios', 'android'), tiers=None, repetitions=None):
     validate(profile)
+    if tiers is None:
+        tiers = ('light', 'medium') if suite == 'full' else ('light',)
     if not platforms or len(set(platforms)) != len(platforms) or not set(platforms) <= {'ios', 'android'}:
         raise ValueError('Select distinct native platforms: ios, android')
     if not tiers or len(set(tiers)) != len(tiers) or not set(tiers) <= {'light', 'medium'}:
@@ -109,7 +122,7 @@ def build_plan(profile, suite='core', platforms=('ios', 'android'), tiers=('ligh
                   performance_eligible=False, native_platforms=list(platforms), workload_tiers=list(tiers),
                   repetitions=repeats, cooldown_seconds=work['cooldown_seconds'],
                   estimated_serial_seconds=count * per_run + max(0, count-1) * work['cooldown_seconds'],
-                  estimate_excludes=['build', 'install', 'export', 'device thermal recovery', 'manual interaction'],
+                  estimate_excludes=['build', 'install', 'export', 'device thermal recovery', 'manual interaction', 'in-flight HTTP tails'],
                   cases=cases)
     return matrix, profiles
 
@@ -200,9 +213,9 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     plan = commands.add_parser('plan', help='Write profiles and a pending manifest; no device operations')
     plan.add_argument('--profile', type=Path, default=DEFAULT)
-    plan.add_argument('--suite', choices=('core', 'replay', 'engine', 'extended'), default='core')
+    plan.add_argument('--suite', choices=SUITES + ('full',), default='core')
     plan.add_argument('--platforms', nargs='+', choices=('ios', 'android'), default=['ios', 'android'])
-    plan.add_argument('--tiers', nargs='+', choices=('light', 'medium'), default=['light'])
+    plan.add_argument('--tiers', nargs='+', choices=('light', 'medium'))
     plan.add_argument('--repetitions', type=int)
     plan.add_argument('--output', type=Path, help='New plan directory; existing directories are never overwritten')
     stage = commands.add_parser('stage', help='Validate one planned profile and copy to local next-case.json')

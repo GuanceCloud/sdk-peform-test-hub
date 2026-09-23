@@ -288,11 +288,17 @@ do not claim automated enforcement before they exist.
 
 ## 8. Current State and Migration Order
 
-At the time of this repository review, the shared CLI supports some Android/native
-and iOS/native modes. Cocos has a separate plan/stage/register workflow. Common
-parameters do not yet cover all profiles, UI settings, and native SDK configuration.
+The shared CLI supports Android/native and iOS/native modes plus Cocos single and
+compare execution and matrix planning. iOS/Cocos v2 configuration adapters resolve
+common workload/sampling fields and namespaced extensions into preserved v1 host
+inputs. Routing remains CLI-only and native Android retains its legacy profile
+schema. Cocos matrix execution still uses manual plan/stage/register workflows.
+Common parameters do not yet cover every legacy UI and specialized SDK probe.
 Shared reporting tools and assets coexist with legacy Android, specialized iOS,
 and in-app report paths.
+See the [iOS/Cocos adoption record](../adoption/ios-cocos-standard-adoption.md) for tested
+coverage and remaining work; the following migration milestones are not a blanket
+certification of all implementations.
 
 | Order | Work | Completion criteria |
 | --- | --- | --- |

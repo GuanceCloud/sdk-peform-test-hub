@@ -10,6 +10,7 @@ pre{background:#f7f8fa;padding:12px;overflow:auto;white-space:pre-wrap;overflow-
 .chart-card{border:1px solid #dadce0;border-radius:8px;padding:14px 14px 10px;background:#fff;overflow-x:auto;min-width:0}.chart-card h4{margin:0 0 8px;font-size:15px}.chart-card svg{min-width:640px;width:100%;height:auto;display:block}
 .legend{display:flex;flex-wrap:wrap;gap:10px 16px;color:#3c4043;font-size:12px}.legend span{display:inline-flex;align-items:center;gap:6px}.legend i{display:inline-block;width:10px;height:10px;border-radius:50%}
 .chart-note,.muted{color:#5f6368}.chart-note{font-size:12px;line-height:1.5;margin:10px 0 2px}
+.cocos-comparison .chart-grid{grid-template-columns:1fr}
 .scroll{overflow-x:auto}details{margin:16px 0}summary{cursor:pointer;font-weight:600}p,summary{overflow-wrap:anywhere}nav{display:flex;flex-wrap:wrap;gap:10px 20px;margin:20px 0}a{color:#2563eb}
 @media(max-width:600px){body{margin:16px;font-size:14px}h1{font-size:26px}.chart-grid,.metric-grid{grid-template-columns:1fr}}
 

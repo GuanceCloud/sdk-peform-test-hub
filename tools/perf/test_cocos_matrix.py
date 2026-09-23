@@ -3,6 +3,8 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -60,6 +62,45 @@ class CocosMatrixTests(unittest.TestCase):
         self.assertEqual({p['engine']['target_fps'] for p in values}, {30, 60})
         self.assertTrue(all(p['sdk_config']['replay'] == self.profile['sdk_config']['replay'] for p in values))
         self.assertEqual(self.profile, planner.bounded_json(planner.DEFAULT))
+
+    def test_cocos_scene_suite_preserves_controls_and_concurrency(self):
+        matrix, files = planner.build_plan(self.profile, suite='cocos', platforms=('ios',), tiers=('light','medium'), repetitions=1)
+        self.assertEqual(len(matrix['cases']), 36)
+        values = [json.loads(v) for v in files.values()]
+        self.assertEqual({p['engine']['scene'] for p in values}, {'static_ui','moving_2d','node_churn'})
+        for p in values:
+            self.assertEqual(p['workload']['producer_count'], 8)
+            self.assertEqual(p['workload']['max_inflight_samples'], 256)
+            self.assertEqual(p['workload']['thread_count'], 1)
+        for field, value in [('producer_count',0),('max_inflight_samples',4097)]:
+            bad = copy.deepcopy(self.profile); bad['workload'][field] = value
+            with self.assertRaises(ValueError): planner.build_plan(bad)
+
+    def test_full_suite_combines_every_suite_and_defaults_to_both_tiers(self):
+        matrix, files = planner.build_plan(
+            self.profile, suite='full', platforms=('android',), repetitions=3)
+        self.assertEqual(matrix['suite'], 'full')
+        self.assertEqual(matrix['native_platforms'], ['android'])
+        self.assertEqual(matrix['workload_tiers'], ['light', 'medium'])
+        self.assertEqual(len(matrix['cases']), 666)
+        self.assertEqual(len(files), 666)
+        identifiers = [case['matrix_case_id'] for case in matrix['cases']]
+        self.assertEqual(len(set(identifiers)), 666)
+        self.assertEqual(
+            {identifier.split('-full-', 1)[1].split('-', 1)[0] for identifier in identifiers},
+            {'core', 'replay', 'engine', 'cocos', 'extended'},
+        )
+
+    def test_full_cli_defaults_to_both_workload_tiers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'android-full'
+            subprocess.run([
+                sys.executable, str(ROOT / 'cocos/tools/plan_matrix.py'), 'plan',
+                '--suite', 'full', '--platforms', 'android', '--output', str(output),
+            ], check=True, capture_output=True, text=True)
+            matrix = json.loads((output / 'matrix.json').read_text())
+            self.assertEqual(matrix['workload_tiers'], ['light', 'medium'])
+            self.assertEqual(len(matrix['cases']), 666)
 
     def test_stage_preserves_identity_and_rejects_modified_profile(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -32,10 +32,12 @@ python3 tools/perf/run.py --platform ios --framework native \
 | `--plan-only` | Generate a matrix plan without launching a device |
 | `--output` | Output location; the adapter prints actual result paths |
 
-`single` executes one workload. `compare` pairs SDK-off/on workloads; the current
-native iOS and Android adapters use light and medium tiers in one process (four cases per
-repetition). `matrix` expands a named suite into paired cases with fresh installs
-per case. `compatibility` and `network` select functional checks, requiring the
+`single` executes one workload. `compare` pairs SDK-off/on workloads at light and
+medium rates. Native iOS uses four isolated cases per repetition on either target;
+native Android uses four cases in one process. Cocos uses six cases in one process
+(two baselines and SDK light/medium with Replay off/on), which remains exploratory.
+Native iOS `matrix` expands named suites with fresh installations per case;
+Cocos currently supports matrix planning only. `compatibility` and `network` select functional checks, requiring the
 appropriate profile and runtime endpoints. Neither compare nor core means all
 functional checks or all suites.
 
@@ -56,7 +58,8 @@ Use canonical `--mode` and unit-bearing arguments in new documentation/scripts.
 | --- | --- |
 | iOS/native | Implemented for physical devices and simulators |
 | Android/native | Single, compare and compatibility on physical devices and emulators; matrix/network/fresh-install pending |
-| iOS or Android/Cocos | Existing plan/stage/register workflow remains available; shared adapter pending |
+| iOS/Cocos | Single/compare on physical devices; matrix planning; iOS gate required to execute |
+| Android/Cocos | Single/compare on physical devices and emulators; matrix planning; iOS gate required to execute |
 | iOS or Android/Unity, Flutter | Reserved framework names; adapters pending |
 
 Unsupported combinations fail before any device operation. Legacy Android
@@ -65,15 +68,17 @@ Unsupported combinations fail before any device operation. Legacy Android
 New adapters should use
 `runner_cli.add_common_arguments` and `normalize`, preserving this contract.
 The iOS shortcut `ios/tools/run.py` defaults to `--platform ios --framework native`.
-Physical resume/recovery remains available through the legacy launch/matrix
-scripts documented in `ios/README.md`.
+Physical preflight and recovery use the same entry: `--preflight`,
+`--resume <launch.json>`, or `--mode matrix --resume <matrix.json>`.
+The former standalone iOS launch/matrix scripts have been removed; device
+transports are internal modules. See `ios/README.md` for recovery constraints.
 
 ## Android/iOS behavior alignment
 
 | Behavior | Shared entry point contract | Native/platform distinction |
 | --- | --- | --- |
 | No mode provided | `single`, `sdk_light` | Legacy Android ADB default remains `all` |
-| Compare | 20/s baseline, 80/s baseline, then corresponding SDK loads; 4 cases per repeat | All repetitions of baselines run before any SDK case |
+| Compare | Rate-matched 20/s and 80/s baselines; 4 native cases per repeat | iOS uses a fresh installation per case; Android runs baselines before SDK initialization in one process |
 | Default duration | 60 seconds per case | Excludes warmup, cooldown and finalization |
 | Warmup | 10 seconds per case; range 0–60 | Existing Android UI preferences remain in effect only for UI/legacy ADB |
 | Repetitions / cooldown | 3 / 15 seconds | Only accepted in compare/matrix modes |
@@ -87,13 +92,36 @@ scripts documented in `ios/README.md`.
 | Compatibility | Run platform-specific functional checks | Android dependency/API probes differ from iOS UIKit/WKWebView navigation |
 | Memory / network | Preserve source and units | Android PSS/UID traffic are not iOS footprint/device or workload traffic |
 | Report | Preserve every case ID and repetition, never merge light/medium baselines | Android emits one flat run; iOS emits a parent comparison with nested runs |
-| Finalization | Not counted as measured duration | iOS has a fixed 3-second drain observation; Android currently has no equivalent drain |
+| Finalization | Not counted as measured duration | iOS observes queue drain for up to 120 seconds; Android currently has no equivalent drain |
 
 SDK switch details remain in platform profiles: FileDataStore is Android-specific;
 Replay privacy and iOS cache controls must not be silently reinterpreted on Android.
 The CLI's same sampling percentage does not imply the same SDK sampling unit or
-identical event counts. `compare` is an exploratory same-process measurement,
-not proof of isolated SDK overhead or server ingestion.
+identical event counts. Android/Cocos `compare` remains exploratory because it
+reuses the process. iOS isolation alone is not device acceptance or proof of
+server ingestion.
+
+## Versioned iOS/Cocos profiles
+
+`profile_contract.py` owns the common workload defaults/ranges, v2 configuration
+resolution and v1 host adapters. Canonical examples live under `ios/configs/` and
+`cocos/configs/`; project `capabilities.json` files are read before device access.
+Their `parameter-mappings.json` files are maintained mappings checked against the
+resolver. Native Android retains its existing profile schema in this migration.
+
+V2 separates `platform` (OS) and `framework`; SDK settings live under
+`extensions.ios` or `extensions.cocos`. Log/Trace sampling is 0–100 and Cocos
+receives a fraction after explicit conversion. Cocos must select one producer
+thread; eight logical lanes do not mean eight threads. Unknown or unsupported
+settings fail before installation. Partial profiles inherit validated project
+defaults; explicit CLI values take precedence. Routing stays in CLI arguments.
+
+Each invocation writes `resolved-config.json` with requested/resolved inputs,
+sources and unknown applied values. iOS places it in `invocations/<id>/` beneath
+the output root; Cocos places it beside the plan/execution. Runtime credentials
+are never accepted by these schemas. Raw host formats and historical outputs are
+preserved. See the [adoption record](../../docs/adoption/ios-cocos-standard-adoption.md)
+for report-format migration gaps and acceptance checks.
 
 Android example (rebuild the APK after the runner changes):
 

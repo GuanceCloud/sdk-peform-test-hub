@@ -17,9 +17,12 @@ from generate_report import (METRICS, comparison, display, load_run, numeric,
                              read_json, redact, summarize_frames, summarize_resources, table)
 
 from report_presentation import cards, document, format_bytes, resource_charts, stress_charts, timelines
-from ios_report_presentation import SCENARIOS, align_samples, grid as ios_grid, scenario_rows
+from ios_report_presentation import SCENARIOS, CHARTS as IOS_CHARTS, chart as ios_chart, align_samples, grid as ios_grid, scenario_rows
+from cocos_report_presentation import scenario_panels as cocos_panels, panel_specs, render_specs, timeline_grid
 from ios_perf_transport import summarize as summarize_transport
 
+from report_details import cocos_scene_statistics, cocos_scene_table
+from replay_evidence import replay_statistics, replay_table
 from measurement_contract import GENERATOR_VERSION, contract, duration_statistics, duration_metrics
 
 from report_details import extra_metrics, scenario_table, timing_table, events_table, disk_table, network_table
@@ -33,21 +36,6 @@ def repeated(values):
             'min': min(valid) if valid else None, 'max': max(valid) if valid else None,
             'count': len(valid)}
 
-
-def replay_statistics(rows):
-    rows = [row for row in rows if row.get('phase') == 'measured']
-
-    def total(key):
-        if not rows or not all(numeric(row.get(key)) and row[key] >= 0 for row in rows):
-            return None
-        return sum(row[key] for row in rows)
-
-    saved, byte_count, duration = total('image_saved_count'), total('image_payload_bytes'), total('recorded_duration_ms')
-    window = total('observation_window_ms')
-    return {'replay_saved_fps': saved * 1000 / duration if saved is not None and duration else None,
-            'replay_observed_saved_fps': saved * 1000 / window if saved is not None and window else None,
-            'replay_image_mib_per_min': byte_count * 60000 / duration / 1048576 if byte_count is not None and duration else None,
-            'replay_image_payload_bytes': byte_count}
 
 
 def execution_class(run):
@@ -66,7 +54,7 @@ def conditions(data):
     work = {key: value for key, value in requested.get('workload', {}).items() if key not in ('repetitions', 'scenarios')}
     result = {key: run.get(key) for key in (
         'platform', 'native_platform', 'device', 'build_type', 'sdk_version', 'session_replay_version',
-        'sdk_versions', 'build_identity', 'creator_version', 'scene_hash', 'scenario', 'engine', 'http_workload_id', 'config', 'cache_isolation', 'ios_gate_evidence_digest', 'evidence_kind')}
+        'sdk_versions', 'build_identity', 'creator_version', 'scene_hash', 'scenario', 'engine', 'http_workload_id', 'config', 'cache_isolation', 'ios_gate_evidence_digest', 'evidence_kind', 'synthetic_fixture')}
     duration_definitions = [
         {name: {key: stats[key] for key in ('scope', 'quantile_method', 'relative_error_bound', 'absolute_error_floor_ns')}
          for name, stats in duration_statistics(row, run.get('platform')).items()}
@@ -121,6 +109,8 @@ def run_statistics(data):
     metrics.update({key: event.get(key) if numeric(event.get(key)) else None
                     for key in ('log_count', 'rum_action_count', 'rum_resource_count', 'rum_error_count')})
     metrics.update(extra_metrics(event, resources, data['resource_samples'], run.get('platform'), coverage))
+    if run.get('platform') == 'cocos':
+        metrics.update(cocos_scene_statistics(data['frame_samples']))
     metrics.update(replay_statistics(data['replay_samples']))
     return {'valid': not reasons, 'reasons': reasons, 'metrics': metrics,
             'frame_sources': frames['sources'],
@@ -179,7 +169,7 @@ def summarize(paths, links=None, thresholds=None):
     for identifier, record in records.items():
         data, stats = record['data'], record['statistics']
         if not stats['valid']:
-            excluded.append({'run_id': identifier, 'path': str(record['path']), 'reason': '; '.join(stats['reasons'])})
+            excluded.append({'run_id': identifier, 'path': str(record['path']), 'reason': '; '.join(stats['reasons']), 'metrics': stats['metrics']})
             continue
         manifest_reference = link_value(links, identifier)
         reference = manifest_reference or data['run'].get('baseline_run_id')
@@ -279,7 +269,7 @@ def condition_label(condition):
     if condition.get('platform') == 'cocos':
         replay = (condition.get('sdk_config') or {}).get('replay') or {}
         state = 'on' if condition.get('replay_enabled') is True and condition.get('scenario') != 'baseline' else 'off' if condition.get('replay_enabled') is False or condition.get('scenario') == 'baseline' else 'unrecorded'
-        label += f" / game {engine.get('target_fps', '?')} FPS {engine.get('quality', '?')} / Replay {state} · {replay.get('captureFps', '?')} FPS {replay.get('imagePolicy', {}).get('quality', '?')}"
+        label += f" / {engine.get('scene', '?')} / game {engine.get('target_fps', '?')} FPS {engine.get('quality', '?')} / Replay {state} · {replay.get('captureFps', '?')} FPS {replay.get('imagePolicy', {}).get('quality', '?')}"
     return label
 
 
@@ -320,10 +310,73 @@ def ios_scenario_panels(groups):
 
 
 def ios_scenario_charts(groups):
-    return ''.join(ios_grid('resources', scenario_rows(selected)) for _, selected in ios_scenario_panels(groups))
+    return ''.join('<div class="chart-grid">' + ''.join(ios_chart(spec, scenario_rows(selected)) for spec in IOS_CHARTS['resources'] if not any(item['key'].startswith('network_') for item in spec['series'])) + '</div>' for _, selected in ios_scenario_panels(groups))
 
 
-def ios_timeline_panels(selected, evidence):
+def ios_overview_timelines(rows):
+    return '<div class="chart-grid">' + ''.join(
+        ios_chart(spec, rows, timeline=True) for spec in IOS_CHARTS['timelines']
+        if not any(item['key'].startswith('network_workload_') for item in spec['series'])) + '</div>'
+
+
+def ios_network_comparison(summary, evidence):
+    """Use recorded baseline links, never a single light baseline for both rates."""
+    runs = {row['run_id']: row for row in summary['runs']}
+    groups = [group for group in summary['groups'] if group['conditions'].get('platform') == 'ios'
+              and group['conditions'].get('scenario') in ('sdk_light', 'sdk_medium')]
+    if not groups:
+        return ''
+    out = ['<h3>同负载网络对比 / Matched Workload Network</h3>',
+           '<p class="data-note">Light、Medium 分别使用记录中明确关联的同负载基线。下图仅统计业务 HTTP 请求，包含请求/响应头和编码正文，不含 SDK 上传及 socket/TLS 开销。速率是每轮采集期时长加权均值的中位数。</p>']
+    spec = next(spec for spec in IOS_CHARTS['timelines'] if spec['title'] == 'Workload HTTP Network')
+    for group in groups:
+        scenario = group['conditions']['scenario']
+        rate = group['conditions']['config']['rate_per_second']
+        pairs = [(runs[identifier], runs[runs[identifier]['pair']['baseline_run_id']])
+                 for identifier in group['run_ids'] if runs[identifier]['pair']['eligible']]
+        out += [f'<h4>{display(scenario)} · {display(rate)} requests/s · {len(pairs)} matched pairs</h4>']
+        rows = []
+        for index, label in ((1, 'baseline'), (0, scenario)):
+            row = {'chart_id': f'{label} · {rate}/s', 'scenario': label}
+            for direction in ('rx', 'tx'):
+                key = f'network_workload_{direction}_bytes_per_sec'
+                row[key] = repeated([pair[index]['metrics'].get(key) for pair in pairs])['median']
+                row[direction + '_kib_s'] = row[key] / 1024 if numeric(row[key]) else None
+            rows.append(row)
+        out += [ios_chart({**spec, 'title': f'{scenario} vs matched baseline · {rate}/s'}, rows),
+                table(rows, [('chart_id', 'Scenario / target rate'), ('tx_kib_s', 'Workload TX KiB/s'), ('rx_kib_s', 'Workload RX KiB/s')])]
+        delta = repeated([pair[0]['pair']['metrics'].get('network_workload_tx_bytes_per_sec_delta') for pair in pairs])['median']
+        out.append('<p>配对业务 TX 增量中位数：' + display(delta / 1024 if numeric(delta) else None)
+                   + ' KiB/s。该差值不是 SDK 自身上传量；SDK 会为业务请求添加 Trace 请求头。</p>')
+        for index, (sdk, baseline) in enumerate(pairs, 1):
+            if sdk['run_id'] not in evidence or baseline['run_id'] not in evidence:
+                continue
+            samples = [(label, row['run_id'], evidence[row['run_id']]['resource_samples'])
+                       for label, row in (('baseline', baseline), (scenario, sdk))]
+            out += [f'<details><summary>{display(scenario)} · pair {index} · workload timeline</summary>',
+                    table([{'scenario': label, 'run_id': identifier} for label, identifier, _ in samples], [('scenario', 'Scenario'), ('run_id', 'Source run')]),
+                    '<p>仅拼接这两个独立测试的采集期；不代表连续墙钟时间，不包含预热与排空阶段。</p>',
+                    ios_chart(spec, align_samples(samples), timeline=True), '</details>']
+    out += ['<h4>SDK 上传流量与业务＋SDK 总流量</h4>',
+            '<p class="data-note">本次历史记录未采集 SDK 请求字节数，这两项为 N/A（不是零）。SDK 总上传量应包含采集期与排空期；不能用业务请求增量、数据库大小或宿主接口流量代替。需要新增该指标后重新采集。</p>',
+            '<details><summary>宿主/设备接口流量 · 仅环境参考，不用于 SDK 对比</summary>',
+            '<p>en*/pdp_ip* 接口计数混入其他进程流量，且不包含本地回环业务请求。此处保留各轮明细；下方 Time Series 的 Device Network 按重复轮次合并展示 baseline → sdk_light → sdk_medium，供观察环境流量变化。</p>']
+    device_spec = next(spec for spec in IOS_CHARTS['timelines'] if spec['title'] == 'Device Network')
+    for group in summary['groups']:
+        if group['conditions'].get('platform') != 'ios':
+            continue
+        for identifier in group['run_ids']:
+            if identifier not in evidence:
+                continue
+            run = evidence[identifier]['run']
+            out += [f'<details><summary>{display(run["scenario"])} · {display(run["config"]["rate_per_second"])} /s · {display(identifier)}</summary>',
+                    ios_chart({**device_spec, 'title': 'Environment Interface Traffic'},
+                              align_samples([(run['scenario'], identifier, evidence[identifier]['resource_samples'])]), timeline=True), '</details>']
+    out.append('</details>')
+    return ''.join(out)
+
+
+def ios_timeline_panels(selected, evidence, renderer=None, sample_source='resource_samples', transform=None):
     repetitions = defaultdict(list)
     single = all(not g or len(g['run_ids']) <= 1 for g in selected)
     for scenario, group in zip(SCENARIOS, selected):
@@ -334,7 +387,8 @@ def ios_timeline_panels(selected, evidence):
             case = str(data['run'].get('matrix_case_id') or '')
             match = re.search(r'(?:^|-)r([0-9]+)(?:-|$)', case)
             repetition = ('Repetition ' + match[1]) if match else 'Repetition 1' if single else 'Unassigned repetition: ' + identifier
-            repetitions[repetition].append((scenario, identifier, data['resource_samples']))
+            samples = data[sample_source]
+            repetitions[repetition].append((scenario, identifier, transform(samples) if transform else samples))
     if not repetitions:
         repetitions['Repetition 1'] = []
     result = []
@@ -346,7 +400,7 @@ def ios_timeline_panels(selected, evidence):
             batch.sort(key=lambda s: SCENARIOS.index(s[0]))
             result += [f'<details {"open" if index == 0 else ""}><summary>{display(repetition)} · aligned measured phases</summary>',
                        table([{'scenario': scenario, 'run_id': identifier} for scenario, identifier, _ in batch], [('scenario', 'Scenario'), ('run_id', 'Source run')]),
-                       ios_grid('timelines', align_samples(batch)), '</details>']
+                       (renderer(align_samples(batch)) if renderer else ios_grid('timelines', align_samples(batch))), '</details>']
     return ''.join(result)
 
 
@@ -396,39 +450,79 @@ def render(summary, paths=(), lang="en"):
                     '<h2 id="overview">Scenario Overview</h2>' + scenario_table(overview_rows, repeated=True))
     sections += [timing_table(overview_rows), '<h3>SDK Generated Calls</h3>', events_table(overview_rows)]
     panels = ios_scenario_panels(summary['groups'])
+    cocos = cocos_panels(summary['groups'])
+    def cocos_heading(panel):
+        rows = [{'scenario': name, 'configuration': identifier,
+                 'rate': (group['conditions'].get('config') or {}).get('rate_per_second') if group else None}
+                for name, identifier, group in zip(SCENARIOS, panel['identifiers'], panel['selected'])]
+        return ('<h3>' + display(panel['title']) + '</h3>'
+                + table(rows, [('scenario', 'Scenario'), ('configuration', 'Configuration'), ('rate', 'Target sample/s')]))
     for overview, selected in panels:
         sections += [table(overview, [('scenario', 'Scenario'), ('configuration', 'Configuration'), ('rate', 'Target sample/s')]),
-                     '<p class="muted">All main charts use baseline → sdk_light → sdk_medium. Baseline uses the light-load SDK-off configuration. The medium-load control remains in the detail tables and matched-pair deltas.</p>',
+                     '<p class="muted">Non-network overview charts use baseline → sdk_light → sdk_medium. Network comparisons use matched baselines at each load. Baseline uses the light-load SDK-off configuration. The medium-load control remains in the detail tables and matched-pair deltas.</p>',
                      ios_grid('stress', scenario_rows(selected))]
-    # Non-iOS adapters retain their established charts and configuration IDs.
-    other = [(f'C{index}', group) for index, group in enumerate(summary['groups'], 1) if group['conditions'].get('platform') != 'ios']
+    for panel in cocos:
+        sections += [cocos_heading(panel),
+                     '<p class="muted">Non-network overview charts use baseline → sdk_light → sdk_medium. Network comparisons use matched baselines at each load. Baseline uses the light-load SDK-off configuration. The medium-load control remains in the detail tables and matched-pair deltas.</p>',
+                     '<div class="cocos-comparison">' + render_specs(panel_specs(panel, 'stress')) + '</div>']
+    other = [(f'C{index}', group) for index, group in enumerate(summary['groups'], 1) if group['conditions'].get('platform') not in ('ios', 'cocos')]
     batches = [other[start:start + 8] for start in range(0, len(other), 8)]
     for batch in batches:
-        labels = [label for label, _ in batch]
+        labels = []
+        for label, group in batch:
+            c = group['conditions']; rate = (c.get('config') or {}).get('rate_per_second')
+            tier = 'medium' if c['scenario'] == 'sdk_medium' or rate == (c.get('workload') or {}).get('medium_rate_per_second') else 'light'
+            scene = (c.get('requested_engine') or {}).get('scene', '?')
+            state = 'on' if c.get('replay_enabled') else 'off'
+            labels.append(f"{label} {c['scenario']}\n{tier} {rate} sample/s\n{scene} Replay {state}")
         metrics = [{key: value['median'] for key, value in group['metrics'].items()} for _, group in batch]
         targets = [(group['conditions'].get('config') or {}).get('rate_per_second') for _, group in batch]
         sections.append(stress_charts(labels, metrics, targets))
     sections += ['<h2 id="resources">Resource Evidence</h2>', '<h3>Scenario Comparison</h3>',
                  '<p class="muted">Mean bars show medians of per-run duration-weighted means; peak bars show the highest measured sample across valid completed runs. Per-configuration tables retain ranges and valid counts.</p>']
     sections.append(ios_scenario_charts(summary['groups']))
+    sections.append(ios_network_comparison(summary, evidence))
+    for panel in cocos:
+        sections += [cocos_heading(panel), '<div class="cocos-comparison">' + render_specs(panel_specs(panel, 'resources')) + '</div>']
     for batch in batches:
         sections.append(resource_charts([label for label, _ in batch], [{key: value['median'] for key, value in group['metrics'].items()} for _, group in batch]))
     sections += ['<h3>Estimated Overhead vs Baseline</h3>',
                  '<p class="muted">Deltas require explicitly linked, comparable baseline runs. CPU absolute deltas use percentage points. Same-process cache isolation cannot supply accepted overhead.</p>']
     for _, selected in panels:
         sections.append(ios_grid('overhead', scenario_rows(selected)[1:]))
+    for panel in cocos:
+        selected = panel['selected'][1:]
+        sections += [cocos_heading(panel), resource_charts(list(SCENARIOS[1:]),
+                     [{key: value['median'] for key, value in group['paired_deltas'].items()} if group else {} for group in selected], delta=True)]
     for batch in batches:
         sections.append(resource_charts([label for label, _ in batch], [{key: value['median'] for key, value in group['paired_deltas'].items()} for _, group in batch], delta=True))
     rejected = [{'run_id': row['run_id'], 'reason': '; '.join(row['pair']['reasons'])}
                 for row in summary['runs'] if not row['pair']['eligible']]
     sections.append(table(rejected, [('run_id', 'Unavailable baseline comparison'), ('reason', 'Reason')]))
+    if any(g['conditions'].get('platform') == 'cocos' for g in summary['groups']):
+        sections.append('<h3>Cocos Frame Quality</h3>')
+        for panel in cocos:
+            sections += [cocos_heading(panel), '<div class="cocos-comparison">' + render_specs(panel_specs(panel, 'frames')) + '</div>']
+        sections.append(cocos_scene_table(overview_rows))
+        sections.append(replay_table(overview_rows))
+    failed_rows = [{'label': row.get('run_id'), **row['metrics']} for row in summary.get('excluded', []) if row.get('metrics')]
+    if failed_rows:
+        sections += ['<h3>Excluded Run Load Evidence</h3>', events_table(failed_rows)]
     sections += ['<h3>Disk Evidence</h3>', disk_table(overview_rows),
                  '<h3>Network and Availability</h3>', network_table(overview_rows)]
     sections += ['<h3>Time Series</h3>', '<p class="muted">Measured phase only. Each run uses its own elapsed clock; curves are not joined across runs. Legend values are the last sample, not the run average.</p>']
     if panels:
         sections.append('<p class="muted">Aligned measured phases: baseline → sdk_light → sdk_medium, one panel per recorded repetition. Warmup, cooldown and gaps are omitted; this is not wall-clock time. Paths break at run boundaries and never interpolate between runs.</p>')
     for _, selected in panels:
-        sections.append(ios_timeline_panels(selected, evidence))
+        sections.append(ios_timeline_panels(selected, evidence, ios_overview_timelines))
+    for panel in cocos:
+        from cocos_report_presentation import frame_rows, frame_timeline_grid
+        native = next((g['conditions'].get('native_platform') for g in panel['selected'] if g), None)
+        sections += [cocos_heading(panel), '<p class="muted">Aligned measured phases: baseline → sdk_light → sdk_medium. Warmup and gaps are omitted; this is not wall-clock time.</p>',
+                     '<div class="cocos-comparison">' + ios_timeline_panels(panel['selected'], evidence, lambda rows: timeline_grid(rows, native)) + '</div>']
+        sections += ['<h3>Cocos Frame and Scene Timelines</h3>',
+                     '<div class="cocos-comparison">' + ios_timeline_panels(panel['selected'], evidence, frame_timeline_grid,
+                         sample_source='frame_samples', transform=frame_rows) + '</div>']
     for index, group in enumerate(summary['groups'], 1):
         if group['conditions'].get('platform') == 'ios':
             continue

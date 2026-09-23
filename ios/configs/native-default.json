@@ -10,7 +10,7 @@
     "duration_seconds": 60,
     "light_rate_per_second": 20,
     "medium_rate_per_second": 80,
-    "thread_count": 8,
+    "thread_count": 2,
     "warmup_seconds": 10,
     "cooldown_seconds": 15,
     "repetitions": 3,

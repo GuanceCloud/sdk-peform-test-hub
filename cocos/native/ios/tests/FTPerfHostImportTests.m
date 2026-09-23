@@ -43,6 +43,13 @@ static NSURL *fixtureRoot;
     XCTAssertEqualObjects(loaded[@"data"][@"profile"][@"execution"][@"matrix_case_id"], @"fixture-only");
     XCTAssertEqual([NSFileManager.defaultManager contentsOfDirectoryAtPath:fixtureRoot.path error:nil].count, 1u);
 }
+- (void)testLaunchOptionsDefaultToManualSingleRun {
+    NSString *response = [FTPerfImportFixtureHost invoke:@"{\"action\":\"launch_options\"}"];
+    NSDictionary *result = [NSJSONSerialization JSONObjectWithData:[response dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    XCTAssertEqualObjects(result[@"ok"], @YES);
+    XCTAssertEqualObjects(result[@"data"][@"auto_run"], @NO);
+    XCTAssertEqualObjects(result[@"data"][@"mode"], @"single");
+}
 - (void)testMalformedScalarAndOversizedProfilesAreRejected {
     for (NSString *value in @[@"{", @"[]", @"null", @"12", @""]) {
         [self write:[value dataUsingEncoding:NSUTF8StringEncoding]];

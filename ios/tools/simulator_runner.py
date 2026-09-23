@@ -5,7 +5,7 @@ Requires a booted simulator and a built Release .app. Results never satisfy the
 physical-device performance gate. Profiles and private credentials are not copied
 to exported run artifacts.
 """
-import argparse
+from contextlib import closing
 import fcntl
 import hashlib
 import json
@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -53,7 +54,7 @@ def backup_history(root, destination):
 
 
 def launch_environment(source, launch_id, fresh):
-    from run_device import launch_environment as device_environment
+    from device_runner import launch_environment as device_environment
     return {key.replace('DEVICECTL_CHILD_', 'SIMCTL_CHILD_', 1): value
             for key, value in device_environment(source, launch_id, fresh).items()}
 
@@ -73,13 +74,28 @@ def installed_apps(device):
 
 def require_empty_sdk_storage(container):
     # History may have been deleted independently. Never let a missing report
-    # turn existing SDK storage into disposable data. File presence is a veto,
-    # not proof that any particular record is pending or delivered.
+    # turn existing SDK storage into disposable data. Require recorded drain
+    # evidence and recheck records/files; empty database files may remain.
     files = [container / 'Documents' / ('ZYFMDB.sqlite' + suffix)
              for suffix in ('', '-wal', '-shm', '-journal')]
     files.append(container / 'Library/Caches/com.ft')
     if any(path.exists() or path.is_symlink() for path in files):
-        raise RuntimeError('Existing SDK storage has no complete delivery acknowledgement; refusing to uninstall')
+        history = container / 'Library/Application Support/ft-perf'
+        summaries = list(history.glob('*/summary.json'))
+        if not summaries:
+            raise RuntimeError('Existing SDK storage has no queue-drain evidence; refusing to uninstall')
+        latest = max(summaries, key=lambda path: path.stat().st_mtime)
+        require_disposable_storage(json.loads((latest.parent / 'run.json').read_text()), json.loads(latest.read_text()))
+        database = files[0]
+        if database.exists():
+            with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as connection:
+                if connection.execute('SELECT COUNT(*) FROM trace_event').fetchone()[0]:
+                    raise RuntimeError('SDK database still contains records; refusing to uninstall')
+        for feature in ('session-replay', 'session-replay-resources'):
+            for suffix in ('', '.pending', '.cache'):
+                for path in (files[-1] / (feature + suffix)).rglob('*'):
+                    if path.is_symlink() or path.is_file() and path.stat().st_size:
+                        raise RuntimeError('Replay upload files remain; refusing to uninstall')
 
 
 def command(*args, env=None):
@@ -89,35 +105,8 @@ def command(*args, env=None):
     return result.stdout.strip()
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--device', default='booted')
-    parser.add_argument('--app', type=Path, default=ROOT / 'ios/FTPerfTestApp/build/DerivedData/Build/Products/Release-iphonesimulator/FTPerfTestApp.app')
-    parser.add_argument('--profile', type=Path, default=ROOT / 'ios/configs/native-default.json')
-    parser.add_argument('--scenario', choices=['baseline', 'sdk_light', 'sdk_medium'], default='sdk_light')
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--full-comparison', action='store_true', help='Run the host matrix with a fresh installation and process for every case')
-    mode.add_argument('--compatibility', action='store_true', help='Run UIKit/WKWebView functional evidence instead of a performance workload')
-    mode.add_argument('--network-probe', action='store_true', help='Run a Log-only or RUM+Trace transport probe; requires the matching profile and collector')
-    parser.add_argument('--baseline-rate', type=int, default=20)
-    parser.add_argument('--seconds', type=int, help='Override duration for functional smoke checks')
-    parser.add_argument('--fresh-install', action='store_true', help='Back up run history, then reinstall this test app to isolate SDK caches')
-    parser.add_argument('--output', type=Path, default=ROOT / 'perf-results/ios-simulator')
-    parser.add_argument('--stop-after', type=float, help='Terminate mid-run to verify interrupted recovery')
-    args = parser.parse_args()
-    if args.full_comparison:
-        if args.stop_after is not None:
-            parser.error('--stop-after applies to a single run, not an isolated comparison')
-        matrix_command = [sys.executable, str(ROOT / 'ios/tools/run_simulator_matrix.py'),
-                          '--device', args.device, '--app', str(args.app), '--profile', str(args.profile),
-                          '--output', str(args.output)]
-        if args.seconds is not None:
-            matrix_command += ['--seconds', str(args.seconds)]
-        return subprocess.call(matrix_command)
-    profile = json.loads(args.profile.read_text())
-    if args.seconds:
-        profile['workload']['duration_seconds'] = args.seconds
-        profile['workload']['warmup_seconds'] = 1
+def execute(args, profile):
+    """Execute a normalized single case; the shared entry owns all CLI semantics."""
     # Performance runs must never inherit the preceding case's SDK storage.
     args.fresh_install = args.fresh_install or not (args.compatibility or args.network_probe)
     info = plistlib.loads((args.app / 'Info.plist').read_bytes())
@@ -155,12 +144,13 @@ def run_case(args, profile):
     mode_args = ['--network-probe'] if args.network_probe else ['--compatibility'] if args.compatibility else []
     command('xcrun', 'simctl', 'launch', '--terminate-running-process', args.device, BUNDLE,
             '--config', str(profile_path), '--scenario', args.scenario, '--baseline-rate', str(args.baseline_rate), '--autostart', *mode_args, env=environment)
-    budget = profile['workload']['duration_seconds'] + profile['workload']['warmup_seconds'] + 35
+    from upload_boundary import collection_budget
+    budget = collection_budget(profile['workload'])
     deadline = time.monotonic() + (55 if args.compatibility or args.network_probe else budget)
     started = time.monotonic(); directory = None; summary = None
     while time.monotonic() < deadline:
         if status_path.exists():
-            from run_device import check_status
+            from device_runner import check_status
             status = check_status(json.loads(status_path.read_text()), launch_id)
             directory = run_root / status['run_id']
             summary_path = directory / 'summary.json'
@@ -196,11 +186,3 @@ def run_case(args, profile):
                       'upload_completion': summary.get('upload_completion'),
                       'sdk_storage_retained': not disposable}, indent=2))
     return 0 if disposable and summary['status'] in ('completed', 'interrupted') else 1
-
-
-if __name__ == '__main__':
-    try:
-        sys.exit(main())
-    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
-        print(str(error), file=sys.stderr)
-        sys.exit(1)

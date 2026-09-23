@@ -47,3 +47,10 @@ test('execution metadata rejects invalid baselines and case identities', () => {
   }
   for (const value of [null, false, [], 'baseline']) { const invalid = profile(); invalid.execution = value; assert.throws(() => validateProfile(invalid)); }
 });
+
+test('logical concurrency is independent from the single engine thread', () => {
+  for (const patch of [{producer_count:0},{producer_count:33},{max_inflight_samples:0},{max_inflight_samples:4097},{thread_count:8}]) {
+    const p = profile(); Object.assign(p.workload,patch); assert.throws(()=>validateProfile(p));
+  }
+  const p=profile(); delete p.workload.producer_count; delete p.workload.max_inflight_samples; validateProfile(p);
+});

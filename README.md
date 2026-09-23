@@ -27,10 +27,15 @@ policy before changing iOS project settings.
 
 ## Documentation Model
 
+Start with the [documentation index](docs/README.md). Maintained guides are grouped
+under `standards/`, `templates/`, `adoption/` and platform directories inside
+`docs/`. Historical design, validation and handoff records stay in ignored
+`docs/local/<task>/` directories.
+
 New platform/framework projects and changes to configuration, measurements, or
 reports must follow the repository-wide
-[Performance project standard](docs/performance-project-standard.md) and
-[New project onboarding template](docs/new-performance-project-template.md).
+[Performance project standard](docs/standards/performance-project-standard.md) and
+[New project onboarding template](docs/templates/new-performance-project-template.md).
 These define the target contract and migration gates; they do not imply that
 existing SDKs have independently switchable modules or that migration is complete.
 
@@ -48,8 +53,10 @@ existing SDKs have independently switchable modules or that migration is complet
 ## Shared Capabilities
 
 The [shared test runner](tools/perf/README.md) exposes common platform/framework,
-device, mode and workload arguments for native Android and iOS. Its capability
+device, mode and workload arguments for native Android, native iOS and Cocos. Its capability
 table records which additional matrix/functional modes each adapter supports.
+Versioned iOS/Cocos input adapters and their current acceptance boundaries are
+documented in the [standard adoption record](docs/adoption/ios-cocos-standard-adoption.md).
 
 - Structured run output, including JSON, JSONL, SDK inner logs, and resource
   summaries.
@@ -60,8 +67,9 @@ table records which additional matrix/functional modes each adapter supports.
 ## Useful Links
 
 - [Android app guide](android/README.md)
-- [Performance test app target](docs/en/performance-test-app-target.md)
-- [Operation guide](docs/en/performance-test-app-operation-guide.md)
+- [Documentation index](docs/README.md)
+- [Performance test app target](docs/android/performance-test-app-target.md)
+- [Operation guide](docs/android/performance-test-app-operation-guide.md)
 - [Android Gradle project](android/ft-perf-test-app)
 
 ## Quick Android Build
@@ -88,7 +96,7 @@ output separates sample, SDK call-fragment and HTTP durations, with scope, count
 quantile method. Legacy api_call fields retain their platform-specific meaning.
 Legacy or mismatched runs remain readable but cannot establish isolated SDK overhead.
 
-Shared requirements: [Result and measurement contract](docs/performance-project-standard.md#5-result-and-measurement-contract).
+Shared requirements: [Result and measurement contract](docs/standards/performance-project-standard.md#5-result-and-measurement-contract).
 
 ## Performance report presentation
 

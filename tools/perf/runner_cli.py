@@ -5,16 +5,31 @@ must reject unsupported combinations instead of substituting another test.
 """
 import argparse
 from pathlib import Path
+from profile_contract import WORKLOAD_OPTIONS, WORKLOAD_RANGES, WORKLOAD_DEFAULTS
 
 MODES = ('single', 'compare', 'matrix', 'compatibility', 'network')
 
 
-def add_common_arguments(parser, default_platform=None):
+def add_ios_arguments(parser):
+    parser.add_argument('--resume', type=Path, help='Physical launch.json (single) or matrix.json (matrix) checkpoint')
+    parser.add_argument('--preflight', action='store_true', help='Read-only physical device/signing check')
+    parser.add_argument('--wait-seconds', type=int, help='Physical collection deadline override, 1–7200 seconds')
+    parser.add_argument('--stop-after', type=float, help='Simulator single/compatibility/network interruption check after this many seconds')
+
+
+def add_cocos_arguments(parser):
+    parser.add_argument('--ios-gate', type=Path, help='Verified iOS acceptance evidence for either Cocos native target')
+    parser.add_argument('--replay', choices=('on', 'off'), help='Replay switch for a single Cocos run')
+    parser.add_argument('--wait-seconds', type=int, help='Collection deadline override; execution only')
+
+
+def add_common_arguments(parser, default_platform=None, default_framework='native', require_target=True):
     parser.add_argument('--platform', choices=('ios', 'android'), default=default_platform,
                         required=default_platform is None, help='Operating system')
-    parser.add_argument('--framework', choices=('native', 'cocos', 'unity', 'flutter'), default='native',
-                        help='Host integration (default: native); requires an implemented adapter')
-    parser.add_argument('--target', choices=('device', 'simulator'), required=True,
+    parser.add_argument('--framework', choices=('native', 'cocos', 'unity', 'flutter'), default=default_framework,
+                        help=f'Host integration (default: {default_framework}); requires an implemented adapter')
+    parser.add_argument('--target', choices=('device', 'simulator'), required=require_target,
+                        default=None if require_target else 'device',
                         help='Physical device or virtual device (including Android emulator)')
     parser.add_argument('--device', help='Device identifier; interpreted by the selected platform adapter')
     parser.add_argument('--app', type=Path, help='Built application artifact for this platform/framework/target')
@@ -47,6 +62,9 @@ def add_common_arguments(parser, default_platform=None):
 
 
 def normalize(parser, args):
+    if getattr(args, '_normalized', False):
+        return args
+    args.baseline_rate_explicit = args.baseline_rate is not None
     legacy_mode = ('compare' if args.full_comparison else 'compatibility' if args.compatibility
                    else 'network' if args.network_probe else None)
     if legacy_mode and args.mode and legacy_mode != args.mode:
@@ -68,25 +86,23 @@ def normalize(parser, args):
             ('seconds', 'warmup_seconds', 'light_rate', 'medium_rate', 'threads')):
         parser.error('Workload duration/rate/thread overrides apply only to performance modes')
     if args.baseline_rate is None:
-        args.baseline_rate = 20
+        args.baseline_rate = WORKLOAD_DEFAULTS['baseline_rate_per_second']
     args.full_comparison = args.mode == 'compare'
     args.compatibility = args.mode == 'compatibility'
     args.network_probe = args.mode == 'network'
-    for name, low, high in [('seconds', 1, 1800), ('warmup_seconds', 0, 60), ('cooldown', 0, 120),
-                          ('repetitions', 1, 20), ('baseline_rate', 1, 500), ('light_rate', 1, 500),
-                          ('medium_rate', 1, 500), ('threads', 1, 8), ('log_sample_rate', 0, 100),
-                          ('trace_sample_rate', 0, 100)]:
+    ranges = [(option, *WORKLOAD_RANGES[key]) for option, key in WORKLOAD_OPTIONS.items()]
+    for name, low, high in ranges + [('log_sample_rate', 0, 100), ('trace_sample_rate', 0, 100)]:
         value = getattr(args, name)
         if value is not None and not low <= value <= high:
             parser.error(f'{name}: expected {low}–{high}')
+    args._normalized = True
     return args
 
 
 def apply_workload_overrides(args, workload):
-    for option, key in [('seconds', 'duration_seconds'), ('warmup_seconds', 'warmup_seconds'),
-                        ('cooldown', 'cooldown_seconds'), ('repetitions', 'repetitions'),
-                        ('light_rate', 'light_rate_per_second'), ('medium_rate', 'medium_rate_per_second'),
-                        ('threads', 'thread_count')]:
+    for option, key in WORKLOAD_OPTIONS.items():
+        if option == 'baseline_rate':
+            continue
         value = getattr(args, option)
         if value is not None:
             workload[key] = value
@@ -95,10 +111,9 @@ def apply_workload_overrides(args, workload):
 def validate_workload(workload):
     # Check profiles too, before installing/launching. Native apps must not receive
     # values that they would silently clamp or reject after a host-side install.
-    for key, low, high in [('duration_seconds', 1, 1800), ('warmup_seconds', 0, 60),
-                          ('cooldown_seconds', 0, 120), ('repetitions', 1, 20),
-                          ('light_rate_per_second', 1, 500), ('medium_rate_per_second', 1, 500),
-                          ('thread_count', 1, 8)]:
+    for key, (low, high) in WORKLOAD_RANGES.items():
+        if key == 'baseline_rate_per_second':
+            continue
         value = workload[key]
         if type(value) is not int or not low <= value <= high:
             raise ValueError(f'{key}: expected integer {low}–{high}')

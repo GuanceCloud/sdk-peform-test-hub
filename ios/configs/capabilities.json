@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "framework": "native",
+  "adapters": {
+    "ios": {
+      "targets": [
+        "device",
+        "simulator"
+      ],
+      "execution_modes": [
+        "single",
+        "compare",
+        "matrix",
+        "compatibility",
+        "network"
+      ],
+      "plan_modes": [
+        "matrix"
+      ],
+      "suites": [
+        "core",
+        "modules",
+        "sampling",
+        "storage",
+        "privacy"
+      ],
+      "fresh_install": true,
+      "performance_acceptance": "pending",
+      "thread_count": {
+        "min": 1,
+        "max": 8
+      },
+      "comparison_isolation": "fresh_install_per_case"
+    }
+  },
+  "sdk": {
+    "uninitialized_baseline": true,
+    "log": true,
+    "rum": true,
+    "trace": true,
+    "replay": true,
+    "independent_module_switches": true,
+    "replay_requires_rum": true,
+    "whole_run_delivery_confirmation": false
+  },
+  "collection": {
+    "cpu": "all_active_cores",
+    "memory": [
+      "phys_footprint_bytes",
+      "resident_bytes"
+    ],
+    "frames": "CADisplayLink_callbacks",
+    "sdk_transport": "optional_run_scoped_receipts",
+    "missing_metric_policy": "null_with_reason"
+  },
+  "limitations": [
+    "Physical-device performance acceptance is pending.",
+    "Queue drain, API return and workload HTTP success do not certify server ingestion."
+  ]
+}

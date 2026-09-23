@@ -5,7 +5,6 @@ Uses only devicectl's versioned JSON interface. Runtime credentials travel throu
 DEVICECTL_CHILD_ environment variables, never command arguments or saved logs.
 A timeout leaves the app alone; --resume collects the same launch without reruns.
 """
-import argparse
 import hashlib
 import json
 import os
@@ -18,12 +17,11 @@ import sys
 import tempfile
 import time
 import uuid
-from upload_boundary import require_disposable_storage
+from upload_boundary import require_disposable_storage, collection_budget
 
 ROOT=Path(__file__).resolve().parents[2]
 BUNDLE='com.ft.perftest.ios'
 sys.path.insert(0,str(ROOT/'tools/perf'))
-from validate_configs import validate
 RUN_ID=re.compile(r'\d{13}-(?:comparison-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
 RUNTIME_KEYS=('FT_PERF_DATAKIT_URL','FT_PERF_DATAWAY_URL','FT_PERF_CLIENT_TOKEN','FT_PERF_RUM_APP_ID',
               'FT_PERF_HTTP_URL','FT_PERF_HTTP_WORKLOAD_ID','FT_PERF_MATRIX_CASE_ID','FT_PERF_BASELINE_RUN_ID')
@@ -219,7 +217,7 @@ def start(core,args,manifest,path,profile,runtime_environment=None):
     filename='perf-profile-'+manifest['launch_id']+'.json';profile_path=path.parent/filename
     save(profile_path,profile);core.transfer('to',device,profile_path,'Documents/'+filename)
     manifest['phase']='profile_copied';save(path,manifest)
-    mode=['--full-comparison'] if getattr(args,'full_comparison',False) else ['--compatibility'] if args.compatibility else ['--network-probe'] if args.network_probe else []
+    mode=['--compatibility'] if args.compatibility else ['--network-probe'] if args.network_probe else []
     # Persist this phase before launching: an uncertain launch response must never
     # authorize another launch, install or cache reset on resume.
     manifest['phase']='launch_requested';save(path,manifest)
@@ -229,50 +227,28 @@ def start(core,args,manifest,path,profile,runtime_environment=None):
     manifest['phase']='launched';save(path,manifest)
 
 
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--device',help='Explicit CoreDevice identifier (no implicit device selection)')
-    parser.add_argument('--app',type=Path,help='Signed iphoneos .app; not a simulator app or unsigned build')
-    parser.add_argument('--profile',type=Path,default=ROOT/'ios/configs/native-default.json')
-    parser.add_argument('--scenario',choices=['baseline','sdk_light','sdk_medium'],default='sdk_light')
-    parser.add_argument('--baseline-rate',type=int,default=20)
-    modes=parser.add_mutually_exclusive_group();modes.add_argument('--compatibility',action='store_true');modes.add_argument('--network-probe',action='store_true')
-    modes.add_argument('--full-comparison',action='store_true',help='Run the same in-app comparison as the simulator (same-process isolation)')
-    parser.add_argument('--fresh-install',action='store_true',help='Back up this test app run history before removing its SDK caches')
-    parser.add_argument('--preflight',action='store_true',help='Read-only device/signing check, no install or launch')
-    parser.add_argument('--resume',type=Path,help='Collect a saved launch without installing, copying configuration or launching again')
-    parser.add_argument('--wait-seconds',type=int)
-    parser.add_argument('--output',type=Path,default=ROOT/'perf-results/ios-device')
-    args=parser.parse_args();core=CoreDevice();path=None;manifest=None
-    if args.wait_seconds is not None and not 1<=args.wait_seconds<=7200:parser.error('--wait-seconds must be 1–7200')
-    if not 1<=args.baseline_rate<=500:parser.error('--baseline-rate must be 1–500')
+def execute(args, profile=None):
+    """Launch or recover using arguments validated by the shared entry."""
+    core=CoreDevice();path=None;manifest=None
     try:
         if args.resume:
-            if args.fresh_install or args.preflight or args.app:parser.error('--resume cannot install, preflight or override the app')
             path=args.resume.resolve();manifest=json.loads(path.read_text());validate_resume(manifest)
             if args.device and args.device!=manifest['device_id']:raise DeviceError('Resume must use the original device')
             result=collect(core,manifest,path,args.wait_seconds or 120)
         else:
-            if not args.device:parser.error('--device is required')
             if args.preflight:
                 select_device(core.call('list','devices'),args.device)
                 if args.app:check_app(args.app.resolve())
                 print(json.dumps({'status':'ready','device_id':args.device,'app_checked':args.app is not None,'acceptance_status':'pending'}));return 0
-            if not args.app:parser.error('--app is required for a new physical-device run')
             args.fresh_install = args.fresh_install or not (args.compatibility or args.network_probe)
-            args.app=args.app.resolve();profile=json.loads(args.profile.read_text());validate(profile)
-            reject_unknown_fields(profile,json.loads((ROOT/'ios/configs/native-default.json').read_text()))
-            if profile.get('platform')!='ios':raise DeviceError('Expected an iOS profile')
+            args.app=args.app.resolve()
             identifier=str(uuid.uuid4());directory=args.output.resolve()/identifier;directory.mkdir(parents=True,exist_ok=False);path=directory/'launch.json'
             manifest={'schema_version':1,'launch_id':identifier,'device_id':args.device,'bundle_id':BUNDLE,'phase':'prepared',
-                      'scenario':args.scenario,'mode':'comparison' if args.full_comparison else 'compatibility' if args.compatibility else 'network_probe' if args.network_probe else 'performance',
+                      'scenario':args.scenario,'mode':'compatibility' if args.compatibility else 'network_probe' if args.network_probe else 'performance',
                       'fresh_install':args.fresh_install,'profile_sha256':hashlib.sha256(json.dumps(profile,sort_keys=True).encode()).hexdigest(),
                       'acceptance_status':'pending'};save(path,manifest)
             start(core,args,manifest,path,profile)
-            wait=args.wait_seconds or (75 if args.compatibility or args.network_probe else profile['workload']['duration_seconds']+profile['workload']['warmup_seconds']+60)
-            if args.full_comparison and args.wait_seconds is None:
-                cases=4*profile['workload']['repetitions']
-                wait=cases*(profile['workload']['duration_seconds']+profile['workload']['warmup_seconds']+35)+(cases-1)*profile['workload']['cooldown_seconds']
+            wait=args.wait_seconds or (75 if args.compatibility or args.network_probe else collection_budget(profile['workload']))
             result=collect(core,manifest,path,wait)
         print(json.dumps({'status':result['native_status'],'run_dir':result['run_dir'],'report':result['report'],'launch_manifest':str(path),'acceptance_status':'pending'},indent=2))
         return 0 if result['native_status']=='completed' else 1
@@ -282,6 +258,3 @@ def main():
             manifest['last_error']=message;save(path,manifest)
         print(json.dumps({'status':'needs_attention','reason':message,'launch_manifest':str(path) if path else None}),file=sys.stderr)
         return 1
-
-
-if __name__=='__main__':sys.exit(main())

@@ -1,5 +1,11 @@
 # Android SDK Performance Test App Target
 
+This document defines the Android product and technical target; it is not a
+record of completed acceptance. For the current standalone Maven-based build and
+implemented workflows, use the [Android guide](../../android/README.md).
+Repository-wide requirements are defined by the
+[performance project standard](../standards/performance-project-standard.md).
+
 ## Background
 
 This repository needs a standalone Android performance test host app that can
@@ -563,5 +569,5 @@ The first version does not:
 ## Suggested Next-Session Prompt
 
 ```text
-Implement the :perf-test-app MVP in the current Android SDK repository based on docs/en/performance-test-app-target.md. Create a standalone application module and leave the existing sample app unchanged. For the first version, generate run.json, compatibility.jsonl, stress.jsonl, and summary.json, and implement the baseline/sdk_light/sdk_medium stress scenarios.
+Implement the :perf-test-app MVP in the current Android SDK repository based on docs/android/performance-test-app-target.md. Create a standalone application module and leave the existing sample app unchanged. For the first version, generate run.json, compatibility.jsonl, stress.jsonl, and summary.json, and implement the baseline/sdk_light/sdk_medium stress scenarios.
 ```

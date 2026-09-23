@@ -155,7 +155,7 @@ def main():
             profile['sdk_config']['FTSessionReplayConfig'].update(textAndInputPrivacy=text_privacy,imagePrivacy=image_privacy)
             path=directory/'profiles'/(name+'.json');path.write_text(json.dumps(profile,indent=2)+'\n')
             env={k:v for k,v in os.environ.items() if not k.startswith(('FT_PERF_','SIMCTL_CHILD_FT_PERF_'))};env['FT_PERF_DATAKIT_URL']=collector.url
-            command=[sys.executable,str(ROOT/'ios/tools/run_simulator.py'),'--compatibility','--fresh-install','--device',args.device,'--app',str(args.app.resolve()),'--profile',str(path),'--output',str(directory/'runs')]
+            command=[sys.executable,str(ROOT/'ios/tools/run.py'),'--target','simulator','--compatibility','--fresh-install','--device',args.device,'--app',str(args.app.resolve()),'--profile',str(path),'--output',str(directory/'runs')]
             print(f'{name}: capturing actual Replay transport',flush=True)
             with (directory/(name+'.log')).open('w+') as stream:
                 completed=subprocess.run(command,stdout=stream,stderr=subprocess.STDOUT,env=env,timeout=120);stream.seek(0)

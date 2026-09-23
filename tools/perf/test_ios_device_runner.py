@@ -10,7 +10,7 @@ import uuid
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/'ios/tools'))
-import run_device as runner
+import device_runner as runner
 LAUNCH=str(uuid.uuid4());DEVICE=str(uuid.uuid4())
 RUN='1789422446757-9c248245-a9f3-4575-aabf-5af8207562c3'
 

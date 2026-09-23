@@ -9,6 +9,23 @@ history.
 
 ### Shared
 
+- Removed standalone iOS device/simulator launch and matrix CLIs. The unified
+  runner now calls internal adapters, owns parameter semantics, and exposes
+  physical preflight/checkpoint recovery and simulator interruption checks.
+  Transport suites use the same entry; comparisons remain isolated per case,
+  and duration overrides never implicitly change warmup.
+
+- Added version 2 iOS/Cocos input adapters with shared workload ranges, strict
+  namespaced configuration, explicit sampling conversions and retained resolution
+  evidence. Registered execution/SDK/collector capabilities and parameter mappings.
+- Integrated Cocos single/compare runs and offline matrix planning into the shared
+  runner. Unsupported transports, scenes and modes fail before device operations;
+  legacy host profiles and raw artifacts remain readable.
+- Aligned iOS default producer threads with the shared preset and routed shared
+  comparisons through isolated cases on both targets. Unified collection budgets
+  include each case's 120-second upload drain. Cocos automated reinstall is disabled
+  until pending SDK uploads can be preserved independently of run-history backups.
+
 - Displayed raw byte amounts alongside readable binary units in exported HTML
   tables and memory overviews, including absolute deltas and Replay limits,
   without changing numeric JSON evidence.
@@ -121,6 +138,12 @@ history.
 
 ### Cocos
 
+- Added a single `--suite full` matrix option that combines core, Replay,
+  engine, Cocos-scene and extended coverage; full plans default to both workload
+  tiers and can target Android or iOS independently.
+- Added `--full-comparison` to the shared Cocos Android/iOS runner instead of a
+  full-only script. One launch runs both SDK-off loads before SDK light/medium
+  with Replay off/on, honoring repetitions, cooldown and cancellation.
 - Added atomic result registration against immutable planned profiles and
   freshly audited iOS acceptance evidence, preserving raw runs and both control links.
 

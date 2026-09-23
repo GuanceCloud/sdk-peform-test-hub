@@ -35,13 +35,31 @@
                 NSString *buildType = @"debug";
 #endif
                 data = @{@"native_platform":@"ios", @"model":[NSString stringWithUTF8String:system.machine], @"os_version":UIDevice.currentDevice.systemVersion,
-                         @"build_type":buildType, @"display_maximum_fps":@(UIScreen.mainScreen.maximumFramesPerSecond),
+                         @"build_type":buildType, @"build_identity":@"FT_PERF_BUILD_ID_UNRECORDED", @"display_maximum_fps":@(UIScreen.mainScreen.maximumFramesPerSecond),
                          @"cpu_core_count":@(NSProcessInfo.processInfo.activeProcessorCount),
                          @"cpu_process_ms":cpuOK ? @((usage.ru_utime.tv_sec+usage.ru_stime.tv_sec)*1000.0+(usage.ru_utime.tv_usec+usage.ru_stime.tv_usec)/1000.0) : NSNull.null,
                          @"memory_phys_footprint_bytes":memoryOK ? @(vm.phys_footprint) : NSNull.null,
                          @"memory_resident_bytes":memoryOK ? @(vm.resident_size) : NSNull.null,
                          @"thermal_state":@(NSProcessInfo.processInfo.thermalState), @"low_power_mode":@(NSProcessInfo.processInfo.lowPowerModeEnabled),
                          @"simulator":TARGET_OS_SIMULATOR ? @YES : @NO, @"network_process_rx_bytes":NSNull.null, @"network_process_tx_bytes":NSNull.null};
+            } else if ([action isEqual:@"launch_options"]) {
+                NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
+                BOOL autoRun = [arguments containsObject:@"--ft-perf-autostart"] || [arguments containsObject:@"--autostart"];
+                NSMutableDictionary *options = [@{ @"auto_run":@(autoRun),
+                    @"mode":[arguments containsObject:@"--full-comparison"] ? @"full" : @"single" } mutableCopy];
+                for (NSUInteger index = 0; index < arguments.count; index++) {
+                    NSString *argument = arguments[index];
+                    if ([argument hasPrefix:@"--ft-perf-mode="]) options[@"mode"] = [argument substringFromIndex:@"--ft-perf-mode=".length];
+                    else if ([argument isEqual:@"--ft-perf-mode"] && index + 1 < arguments.count) options[@"mode"] = arguments[++index];
+                    else if ([argument isEqual:@"--scenario"] && index + 1 < arguments.count) options[@"scenario"] = arguments[++index];
+                    else if ([argument isEqual:@"--replay"] && index + 1 < arguments.count) options[@"replay_enabled"] = @([arguments[++index] isEqual:@"on"]);
+                    else if ([argument isEqual:@"--baseline-rate"] && index + 1 < arguments.count) options[@"baseline_rate"] = @([arguments[++index] integerValue]);
+                }
+                NSDictionary<NSString *, NSString *> *environment = NSProcessInfo.processInfo.environment;
+                NSDictionary<NSString *, NSString *> *fields = @{ @"FT_PERF_DATAKIT_URL":@"datakit_url", @"FT_PERF_RUM_APP_ID":@"rum_app_id",
+                    @"FT_PERF_HTTP_URL":@"http_url", @"FT_PERF_HTTP_WORKLOAD_ID":@"http_workload_id", @"FT_PERF_LAUNCH_ID":@"launch_id" };
+                for (NSString *key in fields) if (environment[key]) options[fields[key]] = environment[key];
+                data = options;
             } else if ([action isEqual:@"load_case"]) {
                 NSURL *url = [self.root URLByAppendingPathComponent:@"next-case.json"];
                 if (![NSFileManager.defaultManager fileExistsAtPath:url.path]) {

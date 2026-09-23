@@ -6,8 +6,31 @@ UIKit/WKWebView functional navigation and bridge probes are available separately
 Physical-device acceptance and the full compatibility/network matrix remain
 pending. Simulator results do not satisfy the iOS performance gate.
 
-Shared configuration and reporting requirements: [Performance project standard](../docs/performance-project-standard.md).
+Shared configuration and reporting requirements: [Performance project standard](../docs/standards/performance-project-standard.md).
 For the framework host, see the [Cocos guide](../cocos/README.md).
+
+## Shared contract adoption
+
+Use [runner-default.json](configs/runner-default.json) for version 2 shared
+inputs. [Capability declarations](configs/capabilities.json) separate SDK,
+execution and collector support; [parameter mappings](configs/parameter-mappings.json)
+record CLI-to-host conversions. The [adoption record](../docs/adoption/ios-cocos-standard-adoption.md)
+documents verification and remaining report/acceptance gaps.
+
+Explicit CLI values override the selected profile, followed by shared/project
+defaults. The native default now uses **2 producer threads**, matching the shared
+contract and the bundled UI profile. Existing profiles explicitly selecting 8
+remain supported. Version 2 uses `platform: ios`, `framework: native`, integer
+`sampling.log_percent` / `trace_percent`, and SDK settings under `extensions.ios`.
+Version 1 `native-*.json` inputs remain supported through an explicit adapter;
+the app still receives that validated format. Do not import v2 directly into the app.
+
+Each shared invocation retains `invocations/<id>/resolved-config.json` beneath
+its output root, including requested inputs, resolved values and their sources.
+`applied_config` remains null until actual host observation is available; this
+file is not proof that an SDK setting took effect. Routing fields (`platform`,
+`framework`, `target`, mode and device) remain CLI arguments. Runtime credentials
+remain environment-only. Local profile copies belong in `configs/local/`.
 
 ## App configuration and run status
 
@@ -37,31 +60,43 @@ same run and is excluded from measured-phase performance statistics.
 `workload_status`, `upload_completion` and `upload_boundary.json` record these
 separate boundaries. Unknown pending/acknowledged event counts remain null.
 
-The pinned SDK exposes no whole-run delivery completion callback. A flush return,
-three-second observation, empty SQLite file/queue, or successful workload request
-cannot establish full delivery; some non-2xx responses also remove SDK records.
-Consequently an SDK performance case currently ends observation as
-`upload_pending`, even when `workload_status=completed`. The uploader and original
-SDK storage remain alive, the runner exports measurement evidence, and the matrix
-stops before the next case. Reinstallation also refuses legacy SDK performance
-records without delivery evidence. Offline runs follow the same preservation rule.
-Automatic continuation after SDK cases requires a reliable SDK completion hook
-or independent reconciliation covering Log, RUM and Replay; that integration is
-not available yet. Do not manually relabel pending data as confirmed to continue.
+Performance cases now use **queue drain** as the completion boundary. After
+stopping producers and native Replay recording, the host waits up to 120 seconds
+for zero SDK database records, zero nonempty Replay segment/resource upload files,
+and zero observed SDK HTTP requests in flight, across three one-second polls.
+Empty database files/directories and Replay resource-ID metadata are not pending
+uploads. Queue inspection is pinned to SDK 1.6.8-alpha.5 internals and runs during
+the drain phase. Timeout or unavailable inspection retains storage and yields
+`upload_pending`; successful drain yields `queue_empty` and allows the next case.
+This is a test-continuation condition, not a certificate of server ingestion.
+
+The host observes the SDK HTTP client for Log/RUM and Replay without changing SDK
+source. HTTP 400 status, endpoint path, time and response body are recorded in
+`sdk-upload-errors.jsonl`, displayed in HTML reports and counted in
+`upload_completion.http_400_count`. Configured credentials are redacted, and request
+headers, request bodies and URL query strings are not recorded. A 400 does not
+prevent continuation if the SDK discards that batch and its queues empty.
+`upload-drain.jsonl` records the queue observations. Old `unverified` results are
+not retroactively treated as drained.
 
 **Full comparison** is now executed by the host matrix, because iOS cannot safely
 undo SDK hooks or restart its own process. The in-app button explains how to use
 the computer-side runner instead of starting the old shared-process sequence.
 Each repetition pairs baseline 20/s → SDK light and baseline 80/s → SDK medium;
 defaults produce 12 isolated cases and one combined report. Use
-`python3 ios/tools/run_simulator.py --full-comparison` for the simulator or
-`ios/tools/run_device_matrix.py` for a physical device. Duration, warmup,
+`python3 ios/tools/run.py --target simulator --full-comparison` for the simulator or
+`ios/tools/run.py --target device --mode matrix` for a physical device. Duration, warmup,
 repetitions and cooldown come from the supplied profile.
 
 Previously exported `same_process_preserved` reports remain readable in History;
 they are exploratory and are not retroactively converted into isolated results.
 Simulator device-interface traffic still includes unrelated host activity; clean
 test storage does not make Device Network an SDK-only traffic measurement.
+The matrix report's Time Series includes a combined Device Network chart for
+baseline → sdk_light → sdk_medium in each repetition, using the light-load
+baseline and a shared RX/TX scale. These aligned measured phases show environment
+traffic changes; run boundaries remain separate and do not represent continuous
+wall-clock time. Per-run interface charts remain available in the network details.
 
 **View results** opens the comparison report (CPU, footprint, callback FPS,
 throughput and matched baseline deltas). Completed repeats use medians; failed
@@ -252,8 +287,8 @@ results scroll independently, keeping the animated view visible for Replay
 capture throughout a run on the test screen. Its size and motion are the same
 with the SDK enabled or disabled.
 Stop waits for producers and records the workload as stopped; backgrounding also
-stops production. A three-second drain observation does not authorize SDK shutdown:
-unverified SDK delivery remains `upload_pending` and blocks another case.
+stops production. Queue drain allows the next isolated case; a drain timeout remains
+`upload_pending` and blocks another case.
 No crash/ANR trigger exists.
 
 Use a controlled HTTP fixture server for measurements. The default example.com
@@ -284,12 +319,12 @@ quantile upper-edge bin error is at most 5%.
 
 ```sh
 # From repository root, with a booted simulator (functional smoke only):
-python3 ios/tools/run_simulator.py --scenario baseline --seconds 3
-python3 ios/tools/run_simulator.py --scenario sdk_light --seconds 3
+python3 ios/tools/run.py --target simulator --scenario baseline --duration-seconds 3 --warmup-seconds 1
+python3 ios/tools/run.py --target simulator --scenario sdk_light --duration-seconds 3 --warmup-seconds 1
 # Separate medium baseline, using the same profile and controlled HTTP fixture:
-python3 ios/tools/run_simulator.py --scenario baseline --baseline-rate 80
+python3 ios/tools/run.py --target simulator --scenario baseline --baseline-rate 80
 # Process interruption/recovery check:
-python3 ios/tools/run_simulator.py --scenario sdk_light --seconds 20 --stop-after 4
+python3 ios/tools/run.py --target simulator --scenario sdk_light --duration-seconds 20 --warmup-seconds 1 --stop-after 4
 ```
 
 ### Unified simulator and physical-device entry point
@@ -302,7 +337,7 @@ A built Release app is required; physical apps must be signed. Rebuild the app
 after this update so physical full comparisons publish their launch status.
 
 ```sh
-# One in-app comparison: four cases, one process, one repetition.
+# One isolated comparison: four cases, four fresh processes, one repetition.
 python3 tools/perf/run.py --platform ios --framework native \
   --target simulator --device booted --mode compare --repetitions 1
 python3 tools/perf/run.py --platform ios --framework native \
@@ -324,22 +359,39 @@ Single mode accepts `--scenario baseline|sdk_light|sdk_medium`; matrix mode acce
 With no mode, the default is a single `sdk_light` run; legacy `--suite` alone
 selects matrix mode. `--full-comparison`, `--compatibility` and `--network-probe`
 remain compatibility aliases for the corresponding modes.
+The former standalone device/simulator launch and matrix scripts have been removed.
+`device_runner.py`, `simulator_runner.py`, `device_matrix.py` and
+`simulator_matrix.py` are internal modules without command-line parsers. Use
+`ios/tools/run.py`, or `tools/perf/run.py --platform ios`, for all host launches.
+Transport verification suites call this same entry; their assertions remain
+specific to Log, RUM, UI or Replay. Export/report tools remain separate utilities.
+
+Physical `--preflight` performs read-only device/signing checks. Use
+`--target device --resume <launch.json>` to collect an existing single launch, or
+`--target device --mode matrix --resume <matrix.json>` to recover a matrix.
+Recovery rejects workload/profile/output overrides and keeps original case identities.
+`--wait-seconds` changes only the physical collection deadline. Simulator single, compatibility
+and network runs support `--stop-after` for interruption-recovery checks.
+
 Both targets accept `--profile`, `--duration-seconds`, `--warmup-seconds`, `--app`, `--output`,
 `--baseline-rate` and `--fresh-install`. Comparison and suite modes also accept
 `--repetitions` and `--cooldown-seconds`. Overrides have the same meaning on both targets;
 `--duration-seconds` changes measurement duration and preserves profile warmup.
-`--seconds` and `--cooldown` remain legacy aliases. Physical
+`--seconds` and `--cooldown` remain legacy aliases. Short smoke checks that need
+a one-second warmup must explicitly pass `--warmup-seconds 1`. Physical
 matrices retain their minimum 60-second measurement requirement. Functional modes
 still require their matching profiles and runtime collector configuration.
 
-Full comparisons run all baselines before SDK initialization in one process.
-`--fresh-install` resets caches once before that comparison. Suites back up and
-reinstall before **each case**. Same-process comparisons remain exploratory even
-on physical devices; simulator results do not establish physical performance.
-Physical comparisons export a host matrix report beside the launch manifest.
-For physical recovery use the retained `run_device.py --resume <launch.json>` or
-`run_device_matrix.py --resume <matrix.json>` workflow below; do not start another
-unified command to recover an uncertain launch.
+Shared `compare` routes to the isolated `core` matrix on both targets. Each
+baseline and SDK case gets a fresh installation after the preceding SDK queues
+are safe to clear. `matrix` extends this workflow with additional suites.
+The 120-second upload drain is included in every case's collection budget.
+Simulator results do not establish physical performance. Old same-process
+comparison artifacts remain exploratory and are not relabeled.
+Comparisons export a host matrix report beneath the matrix directory.
+For physical recovery use `run.py --target device --resume <launch.json>` or
+`run.py --target device --mode matrix --resume <matrix.json>` workflow below. These operations read the original checkpoints;
+they do not resolve a new profile or relaunch an attempted case.
 
 The shared CLI vocabulary and adapter support table are documented in
 [`tools/perf/README.md`](../tools/perf/README.md). Selecting a reserved framework
@@ -347,7 +399,7 @@ name does not enable an adapter that has not yet been implemented.
 
 ### Physical-device launch and recovery
 
-`run_device.py` adds a host-side workflow using Xcode's `devicectl` JSON interface.
+`run.py --target device` selects the internal device adapter using Xcode's `devicectl` JSON interface.
 The native configuration/status protocol has simulator integration coverage;
 physical install, copy and launch remain pending a connected, trusted iPhone and
 a correctly signed Release app. Read-only preflight currently rejects the local
@@ -355,10 +407,10 @@ unavailable device. The unsigned build output is not installable.
 
 ```sh
 # From repository root; obtain the identifier from xcrun devicectl list devices.
-python3 ios/tools/run_device.py --device '<coredevice-id>' --preflight
-python3 ios/tools/run_device.py --device '<coredevice-id>' \
+python3 ios/tools/run.py --target device --device '<coredevice-id>' --preflight
+python3 ios/tools/run.py --target device --device '<coredevice-id>' \
   --app '/path/to/signed/FTPerfTestApp.app' --preflight
-python3 ios/tools/run_device.py --device '<coredevice-id>' \
+python3 ios/tools/run.py --target device --device '<coredevice-id>' \
   --app '/path/to/signed/FTPerfTestApp.app' \
   --profile ios/configs/native-default.json --scenario baseline --baseline-rate 20
 ```
@@ -396,7 +448,7 @@ stderr are discarded. Persistent launch manifests contain no runtime values.
 ```sh
 # After a timeout/disconnection, collect the SAME launch without reinstalling,
 # changing configuration, terminating the app, or starting a second run:
-python3 ios/tools/run_device.py --resume '<attempt-dir>/launch.json' --wait-seconds 180
+python3 ios/tools/run.py --target device --resume '<attempt-dir>/launch.json' --wait-seconds 180
 ```
 
 A timeout leaves the app alone and records `awaiting_resume`. Resume only polls
@@ -409,7 +461,7 @@ reports. Changed native files or symbolic links are rejected.
 
 ### Physical-device matrix scheduler
 
-`run_device_matrix.py` executes the same core/modules/sampling/storage/privacy
+`run.py --target device --mode matrix` executes the same core/modules/sampling/storage/privacy
 variants as the simulator scheduler. The default core plan has 12 launches:
 three repetitions of baseline 20/s → SDK light 20/s and baseline 80/s → SDK
 medium 80/s. Each case gets its own fresh installation, with the existing history
@@ -418,19 +470,19 @@ Repetitions, warmup and cooldown come from the input profile.
 
 ```sh
 # Planning is local and does not access a device or initialize an SDK.
-python3 ios/tools/run_device_matrix.py --plan-only
-python3 ios/tools/run_device_matrix.py --suite sampling --plan-only
+python3 ios/tools/run.py --target device --mode matrix --plan-only
+python3 ios/tools/run.py --target device --mode matrix --suite sampling --plan-only
 
 # Execute a new matrix; provide the runtime FT_PERF_* connection variables above.
-python3 ios/tools/run_device_matrix.py --device '<coredevice-id>' \
+python3 ios/tools/run.py --target device --mode matrix --device '<coredevice-id>' \
   --app '/path/to/signed/FTPerfTestApp.app' --suite core
 
 # Execute an existing unstarted plan, or continue after disconnection.
-python3 ios/tools/run_device_matrix.py --resume '<matrix-dir>/matrix.json' \
+python3 ios/tools/run.py --target device --mode matrix --resume '<matrix-dir>/matrix.json' \
   --device '<coredevice-id>' --app '/path/to/signed/FTPerfTestApp.app'
 
 # With no --app, collect an already attempted launch, then stop before pending cases.
-python3 ios/tools/run_device_matrix.py --resume '<matrix-dir>/matrix.json' \
+python3 ios/tools/run.py --target device --mode matrix --resume '<matrix-dir>/matrix.json' \
   --wait-seconds 180
 ```
 
@@ -467,10 +519,10 @@ tracking. The entry uses the current profile unchanged; a profile with automatic
 view tracking disabled starts one explicit manual RUM view for the whole sequence.
 
 ```sh
-python3 ios/tools/run_simulator.py --compatibility \
+python3 ios/tools/run.py --target simulator --compatibility \
   --profile ios/configs/native-compatibility.json --fresh-install
 # Verify process interruption recovery during the sequence:
-python3 ios/tools/run_simulator.py --compatibility \
+python3 ios/tools/run.py --target simulator --compatibility \
   --profile ios/configs/native-compatibility.json --stop-after 2
 ```
 
@@ -571,7 +623,7 @@ The complete local simulator workflow starts and stops its own loopback collecto
 ```sh
 python3 ios/tools/run_transport_suite.py
 # Or run a probe against your explicitly configured test collector:
-python3 ios/tools/run_simulator.py --network-probe \
+python3 ios/tools/run.py --target simulator --network-probe \
   --profile ios/configs/native-network.json
 ```
 
@@ -648,7 +700,7 @@ The default CLI invocation runs **one** scenario. `--full-comparison` instead
 runs the isolated host matrix and exports its aggregate report:
 
 ```sh
-python3 ios/tools/run_simulator.py --full-comparison
+python3 ios/tools/run.py --target simulator --full-comparison
 ```
 
 It accepts the same `FT_PERF_*` environment variables. The simulator matrix scheduler applies
@@ -656,16 +708,16 @@ It accepts the same `FT_PERF_*` environment variables. The simulator matrix sche
 case with a baseline at the same rate. It stops on the first failed run.
 After all cases complete, it writes `aggregate/matrix_summary.json` and
 `aggregate/matrix_report.html` beside the matrix manifest.
-Physical-device scheduling uses `run_device_matrix.py`; cooldown alone does not
+Physical-device scheduling uses `run.py --target device --mode matrix`; cooldown alone does not
 prove thermal recovery.
 
 ```sh
-python3 ios/tools/run_simulator_matrix.py --plan-only
-python3 ios/tools/run_simulator_matrix.py --seconds 3 --repetitions 1 --cooldown 0
-python3 ios/tools/run_simulator_matrix.py --suite modules --plan-only
-python3 ios/tools/run_simulator_matrix.py --suite sampling --plan-only
-python3 ios/tools/run_simulator_matrix.py --suite storage --plan-only
-python3 ios/tools/run_simulator_matrix.py --suite privacy --plan-only
+python3 ios/tools/run.py --target simulator --mode matrix --plan-only
+python3 ios/tools/run.py --target simulator --mode matrix --duration-seconds 3 --warmup-seconds 1 --repetitions 1 --cooldown 0
+python3 ios/tools/run.py --target simulator --mode matrix --suite modules --plan-only
+python3 ios/tools/run.py --target simulator --mode matrix --suite sampling --plan-only
+python3 ios/tools/run.py --target simulator --mode matrix --suite storage --plan-only
+python3 ios/tools/run.py --target simulator --mode matrix --suite privacy --plan-only
 ```
 
 Generated plans include individual JSON profiles that can also be imported into
@@ -984,4 +1036,4 @@ Legacy or mismatched runs remain readable but cannot establish isolated SDK over
 
 App comparison CPU uses active-core normalization; displayed timings use ms.
 
-Shared requirements: [Result and measurement contract](../docs/performance-project-standard.md#5-result-and-measurement-contract).
+Shared requirements: [Result and measurement contract](../docs/standards/performance-project-standard.md#5-result-and-measurement-contract).

@@ -4,7 +4,6 @@
 Each invocation reinstalls only com.ft.perftest.ios, backing up its run history.
 This scheduler never produces a physical-device acceptance certificate.
 """
-import argparse
 import copy
 import json
 import os
@@ -121,28 +120,10 @@ def build_cases(profile, repetitions, suite='core'):
     return cases
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--profile', type=Path, default=ROOT / 'ios/configs/native-default.json')
-    parser.add_argument('--device', default='booted')
-    parser.add_argument('--app', type=Path)
-    parser.add_argument('--seconds', type=int, help='Functional smoke duration; does not qualify as performance evidence')
-    parser.add_argument('--repetitions', type=int)
-    parser.add_argument('--cooldown', type=int)
-    parser.add_argument('--plan-only', action='store_true')
-    parser.add_argument('--suite', choices=['core', 'modules', 'sampling', 'storage', 'privacy'], default='core')
-    parser.add_argument('--output', type=Path, default=ROOT / 'perf-results/ios-matrix')
-    args = parser.parse_args()
-    profile = json.loads(args.profile.read_text())
-    repetitions = args.repetitions if args.repetitions is not None else profile['workload']['repetitions']
-    cooldown = args.cooldown if args.cooldown is not None else profile['workload']['cooldown_seconds']
-    if not 1 <= repetitions <= 20 or not 0 <= cooldown <= 120 or args.seconds is not None and not 1 <= args.seconds <= 1800:
-        parser.error('repetitions: 1–20; cooldown: 0–120; seconds: 1–1800')
-    profile['workload']['repetitions'] = repetitions
-    profile['workload']['cooldown_seconds'] = cooldown
-    if args.seconds is not None:
-        profile['workload']['duration_seconds'] = args.seconds
-        profile['workload']['warmup_seconds'] = 1
+def execute(args, profile):
+    """Run isolated cases using the shared parameter contract."""
+    repetitions = profile['workload']['repetitions']
+    cooldown = profile['workload']['cooldown_seconds']
     profiles = suite_profiles(profile, args.suite)
     matrix = {'schema_version': 1, 'platform': 'ios', 'suite': args.suite, 'simulator': True, 'performance_eligible': False,
               'isolation': 'fresh_install',
@@ -156,27 +137,27 @@ def main():
     manifest.write_text(json.dumps(matrix, indent=2) + '\n')
     if args.plan_only:
         print(manifest); return 0
-    from run_simulator import resolve_device
+    from simulator_runner import resolve_device
     args.device = resolve_device(args.device)
     matrix['device_id'] = args.device
     baseline = None
     seen = set()
     for index, case in enumerate(matrix['cases']):
         case['status'] = 'running'; manifest.write_text(json.dumps(matrix, indent=2) + '\n')
-        command = [sys.executable, str(ROOT / 'ios/tools/run_simulator.py'), '--device', args.device,
-                   '--profile', str(output / case['profile']), '--scenario', case['scenario'], '--baseline-rate', str(case['rate']),
+        command = [sys.executable, str(ROOT / 'ios/tools/run.py'), '--target', 'simulator', '--device', args.device,
+                   '--profile', str(output / case['profile']), '--scenario', case['scenario'],
                    '--fresh-install', '--output', str(output / 'runs')]
         if args.app:
             command += ['--app', str(args.app.resolve())]
-        if args.seconds is not None:
-            command += ['--seconds', str(args.seconds)]
+        if case['scenario'] == 'baseline':
+            command += ['--baseline-rate', str(case['rate'])]
         environment = os.environ.copy(); environment['FT_PERF_MATRIX_CASE_ID'] = case['matrix_case_id']
         environment.pop('FT_PERF_BASELINE_RUN_ID', None)
         if case['scenario'] != 'baseline' and baseline:
             environment['FT_PERF_BASELINE_RUN_ID'] = Path(baseline).name
         try:
             result = subprocess.run(command, text=True, capture_output=True, env=environment,
-                                    timeout=(args.seconds or profile['workload']['duration_seconds']) + profile['workload']['warmup_seconds'] + 180)
+                                    timeout=profile['workload']['duration_seconds'] + profile['workload']['warmup_seconds'] + 180)
             if result.returncode:
                 if result.stdout.strip():
                     pending = json.loads(result.stdout)
@@ -208,7 +189,3 @@ def main():
                              '--matrix', str(manifest), '--output', str(output / 'aggregate')], timeout=60)
     print(manifest)
     return report.returncode
-
-
-if __name__ == '__main__':
-    sys.exit(main())

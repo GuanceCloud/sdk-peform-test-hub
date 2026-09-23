@@ -18,9 +18,9 @@ export interface PerfProfile {
   creator_version: string;
   required_gate: string;
   workload: { duration_seconds: number; light_rate_per_second: number; medium_rate_per_second: number;
-    thread_count: number; warmup_seconds: number; cooldown_seconds: number; repetitions: number; allow_destructive: boolean };
+    thread_count: number; producer_count?: number; max_inflight_samples?: number; warmup_seconds: number; cooldown_seconds: number; repetitions: number; allow_destructive: boolean };
   measurement: { sample_interval_ms: number };
-  engine: { target_fps: number; quality: Quality; scene: 'static_ui' | 'moving_2d' | 'battle_3d'; seed: number; dynamic_resolution: boolean };
+  engine: { target_fps: number; quality: Quality; scene: 'static_ui' | 'moving_2d' | 'node_churn' | 'battle_3d'; seed: number; dynamic_resolution: boolean };
   sdk_config: FTCocosReplayConfig;
   execution?: PerfExecution;
 }
@@ -52,7 +52,9 @@ export function validateProfile(value: unknown): PerfProfile {
   if (p.dependencies['@cloudcare/cocos-sdk'] !== '0.1.0-alpha.7' || p.dependencies['@cloudcare/cocos-session-replay'] !== '0.1.0-alpha.7')
     throw new Error('Profile must match the two pinned 0.1.0-alpha.7 packages');
   if (p.creator_version !== '3.8.8') throw new Error('This project targets Creator 3.8.8');
-  if (p.workload.allow_destructive !== false || p.workload.thread_count !== 1) throw new Error('Single JS producer; destructive triggers disabled');
+  if (p.workload.allow_destructive !== false || p.workload.thread_count !== 1) throw new Error('Single engine thread; destructive triggers disabled');
+  integer(p.workload.producer_count ?? 8, 1, 32, 'producer_count');
+  integer(p.workload.max_inflight_samples ?? 256, 1, 4096, 'max_inflight_samples');
   integer(p.workload.duration_seconds, 1, 1800, 'duration_seconds');
   integer(p.workload.warmup_seconds, 0, 60, 'warmup_seconds');
   integer(p.workload.cooldown_seconds, 0, 120, 'cooldown_seconds');
@@ -63,7 +65,7 @@ export function validateProfile(value: unknown): PerfProfile {
   integer(p.measurement.sample_interval_ms, 1000, 5000, 'sample_interval_ms');
   if (![30, 60, 90, 120].includes(p.engine.target_fps)) throw new Error('Unsupported render FPS');
   if (!Object.hasOwnProperty.call(scenePresets, p.engine.quality)) throw new Error('Unknown game quality');
-  if (!['static_ui', 'moving_2d', 'battle_3d'].includes(p.engine.scene)) throw new Error('Unknown scene');
+  if (!['static_ui', 'moving_2d', 'node_churn', 'battle_3d'].includes(p.engine.scene)) throw new Error('Unknown scene');
   if (p.engine.dynamic_resolution !== false) throw new Error('Adaptive resolution must be off');
   if (p.execution !== undefined) {
     const e = p.execution;

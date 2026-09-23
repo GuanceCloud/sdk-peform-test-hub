@@ -892,13 +892,13 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_mi
     for label_index, label in enumerate(labels):
         group_left = left + label_index * group_width + (group_width - total_bar_width) / 2
         center_x = left + label_index * group_width + group_width / 2
-        parts.append(svg_text(center_x, top + plot_height + 27, label, size=10, color="#3c4043", anchor="middle"))
+        for line_index, line in enumerate(str(label).split("\n")):
+            parts.append(svg_text(center_x, top + plot_height + 20 + line_index*13, line, size=10, color="#3c4043", anchor="middle"))
         for series_index, item in enumerate(prepared):
             value = item["values"][label_index] if label_index < len(item["values"]) else None
             x = group_left + series_index * (bar_width + bar_gap)
             if value is None:
-                if show_missing:
-                    parts.append(svg_text(x + bar_width / 2, zero_y - 6, "N/A", size=9, anchor="middle"))
+                parts.append(svg_text(x + bar_width / 2, zero_y - 7, "N/A", size=9, anchor="middle"))
                 continue
             y = y_pos(max(value, 0))
             zero = y_pos(0)
@@ -915,7 +915,13 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_mi
                 f'rx="2" fill="{item["color"]}"><title>{html.escape(tooltip)}</title></rect>'
             )
             if show_missing:
-                parts.append(svg_text(x + bar_width / 2, y - 8, value_text, size=11, anchor="middle"))
+                caption = value_text
+            else:
+                caption = f"{value:.3g}" if abs(value) >= 10000 or 0 < abs(value) < 0.01 else f"{value:.2f}".rstrip("0").rstrip(".")
+                if label_index < len(partial) and partial[label_index]:
+                    caption = '≥ ' + caption
+            parts.append(svg_text(x + bar_width / 2, y - 7 if value >= 0 else y + height_px + 12,
+                                  caption, size=11 if show_missing else 9, anchor="middle"))
 
     parts.append("</svg>")
     parts.append('<div class="legend">')

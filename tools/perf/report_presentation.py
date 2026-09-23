@@ -71,12 +71,31 @@ def chart_grid(charts, missing='N/A — no valid measurements recorded.'):
             else f'<p class="muted">{html.escape(missing)}</p>')
 
 
+def chart_number(value, unit):
+    # Preserve small nonzero measurements instead of displaying a false zero.
+    number = f'{value:.3g}' if 0 < abs(value) < 0.01 else f'{value:,.2f}'
+    return number + unit
+
+
+def chart_unit(unit, values):
+    """Choose one binary unit for the whole chart, including negative deltas."""
+    known = [abs(value) for value in values if finite(value)]
+    if unit == ' MiB' and known and max(known) < 1:
+        return (' KiB', 1024) if max(known) >= 1 / 1024 else (' B', 1048576)
+    if unit == ' B/s' and known and max(known) >= 1024:
+        return (' MiB/s', 1/1048576) if max(known) >= 1048576 else (' KiB/s', 1/1024)
+    return unit, 1
+
+
 def bars(title, labels, series, unit, note=''):
     # Do not let unavailable, boolean or nonfinite values become zero bars.
     cleaned = [{**item, 'values': [value if finite(value) else None for value in item['values']]}
                for item in series]
+    unit, factor = chart_unit(unit, [value for item in cleaned for value in item['values']])
+    cleaned = [{**item, 'values': [value * factor if value is not None else None for value in item['values']]}
+               for item in cleaned]
     return _android.build_grouped_bar_chart(title, labels, cleaned,
-                                           lambda value: f'{value:,.2f}{unit}', note)
+                                           lambda value: chart_number(value, unit), note)
 
 
 # Deliberately separate memory definitions and CPU denominators.
@@ -107,9 +126,10 @@ def timelines(data):
             ('disk_run_dir_bytes', 'Run directory size', ' MiB', 1 / 1048576),
             ('disk_usable_bytes', 'Free disk space', ' MiB', 1 / 1048576)]:
         clean = [{**row, key: row.get(key) if finite(row.get(key)) else None} for row in rows]
+        unit, factor = chart_unit(unit, [row[key] * scale for row in clean if row[key] is not None])
         charts.append(_android.build_time_series_chart(label, clean,
-                      [{'key': key, 'label': label, 'color': '#2563eb', 'scale': scale}],
-                      lambda value, unit=unit: f'{value:,.2f}{unit}'))
+                      [{'key': key, 'label': label, 'color': '#2563eb', 'scale': scale * factor}],
+                      lambda value, unit=unit: chart_number(value, unit)))
     frame_rows = []
     for row in data['frame_samples']:
         duration, count = row.get('foreground_duration_ms'), row.get('frame_count')
@@ -122,29 +142,38 @@ def timelines(data):
     return chart_grid(charts, 'N/A — no measured samples with recorded elapsed times.')
 
 
-def stress_charts(labels, metrics, targets):
+def stress_chart_data(labels, metrics, targets):
+    """One set of series and units for HTML and Word."""
     def values(key, scale=1):
         return [row[key] * scale if finite(row.get(key)) else None for row in metrics]
-    return chart_grid([
-        bars('Stress Throughput: Target vs Actual', labels, [
+    def chart(title, series, unit, note=''):
+        return dict(title=title, labels=labels, series=series, unit=unit, note=note)
+    return [
+        chart('Stress Throughput: Target vs Actual', [
             {'label': 'Target sample/s', 'color': '#94a3b8', 'values': targets},
-            {'label': 'Actual sample/s', 'color': '#2563eb', 'values': values('actual_rate_per_second')}], '/s'),
-        bars('Stress Completion Ratio', labels, [
-            {'label': 'Actual / target', 'color': '#16a34a', 'values': values('throughput_ratio', 100)}], '%',
-            'Lower throughput is an observation; it does not by itself identify SDK overhead.'),
-        *[bars(title, labels, [
+            {'label': 'Completed sample/s', 'color': '#2563eb', 'values': values('actual_rate_per_second')}], '/s',
+            'Legacy runs without completion counts use attempted throughput; that fallback does not prove success.'),
+        chart('Stress Completion Ratio', [
+            {'label': 'Completed / target', 'color': '#16a34a', 'values': values('throughput_ratio', 100)}], '%',
+            'Completed rate includes in-flight tail time. Local completion does not prove SDK ingestion.'),
+        *[chart(title, [
             {'label': 'P95', 'color': '#2563eb', 'values': values(prefix + '_p95_ms')},
             {'label': 'P99', 'color': '#f97316', 'values': values(prefix + '_p99_ms')}], ' ms',
             'Compare only matching scopes and quantile methods; missing timings are N/A.')
           for prefix, title in [('sample_duration', 'Sample Tail Duration (including HTTP)'),
                                 ('sdk_api_duration', 'SDK Call Group Tail Duration'),
                                 ('http_duration', 'HTTP Tail Duration')]],
-        bars('SDK Generated Calls', labels, [
+        chart('SDK Generated Calls', [
             {'label': label, 'color': color, 'values': values(key)}
             for key, label, color in [('log_count', 'Log', '#2563eb'), ('rum_action_count', 'RUM action', '#059669'),
                                       ('rum_resource_count', 'RUM resource', '#7c3aed'), ('rum_error_count', 'RUM error', '#be123c')]],
             '', 'Generated calls, not delivered events. Repetitions show per-run medians, not sums.'),
-    ])
+    ]
+
+
+def stress_charts(labels, metrics, targets):
+    return chart_grid([bars(**chart) or '<div class="chart-card"><h4>' + html.escape(chart['title']) + '</h4><p>N/A — no recorded values for this chart.</p></div>'
+                       for chart in stress_chart_data(labels, metrics, targets)])
 
 
 def resource_charts(labels, metrics, delta=False):

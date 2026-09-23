@@ -11,11 +11,12 @@ import sys
 
 from report_presentation import bars, byte_field, cards, chart_grid, document, format_bytes, stress_charts, timelines
 from ios_perf_transport import summarize as summarize_transport
+from replay_evidence import replay_statistics, replay_table
 
 from measurement_contract import GENERATOR_VERSION, contract, duration_statistics, duration_metrics, pairing_reasons, weighted_metric
 
 from report_details import (extra_metrics, observation_summary, scenario_table, timing_table,
-                            events_table, disk_table, network_table, timing_details)
+                            events_table, disk_table, network_table, timing_details, cocos_scene_statistics, cocos_scene_table)
 
 ROOT = Path(__file__).resolve().parents[2]
 METRICS = {
@@ -35,6 +36,9 @@ METRICS = {
     'collector_duration_ms': ('Resource collector duration', 'ms'),
     'network_process_rx_bytes': ('Process RX', 'bytes'),
     'network_process_tx_bytes': ('Process TX', 'bytes'),
+    'network_uid_rx_bytes_per_sec': ('App UID RX', 'B/s'),
+    'network_uid_tx_bytes_per_sec': ('App UID TX', 'B/s'),
+    'network_uid_total_bytes_per_sec': ('App UID RX + TX', 'B/s'),
 }
 
 
@@ -81,12 +85,15 @@ def percentile(values, quantile):
 def summarize_frames(rows):
     rows = measured(rows)
     intervals = [dt for row in rows for dt in row.get('frame_times_ms', []) if numeric(dt) and dt > 0]
-    duration = sum(row.get('foreground_duration_ms', 0) for row in rows if numeric(row.get('foreground_duration_ms')))
-    frames = sum(row.get('frame_count', 0) for row in rows if numeric(row.get('frame_count')))
-    slow = sum(row.get('slow_frame_count', 0) for row in rows if numeric(row.get('slow_frame_count')))
+    windows = [row for row in rows if numeric(row.get('foreground_duration_ms')) and row['foreground_duration_ms'] > 0
+               and numeric(row.get('frame_count')) and row['frame_count'] >= 0]
+    duration = sum(row['foreground_duration_ms'] for row in windows)
+    frames = sum(row['frame_count'] for row in windows)
+    slow_known = all(numeric(row.get('slow_frame_count')) and 0 <= row['slow_frame_count'] <= row['frame_count'] for row in windows)
+    slow = sum(row['slow_frame_count'] for row in windows) if slow_known else None
     return {'render_fps': frames * 1000 / duration if duration > 0 else None,
             'frame_time_p95_ms': percentile(intervals, .95), 'frame_time_p99_ms': percentile(intervals, .99),
-            'slow_frame_ratio': slow / frames if frames else None, 'frame_count': frames,
+            'slow_frame_ratio': slow / frames if frames and slow is not None else None, 'frame_count': frames,
             'foreground_duration_ms': duration, 'sources': sorted({r.get('source', 'unknown') for r in rows})}
 
 
@@ -123,6 +130,9 @@ def load_run(path):
         raise ValueError('summary.json must contain an object')
     if summary.get('run_id', run['run_id']) != run['run_id']:
         raise ValueError('summary.json: artifact belongs to another run')
+    if run.get('platform') == 'cocos' and run.get('native_platform') == 'android':
+        from cocos_report_presentation import uid_rates
+        artifact_rows['resource_samples'] = uid_rates(artifact_rows['resource_samples'])
     return {'run': run, 'summary': summary, **artifact_rows}
 
 
@@ -261,9 +271,11 @@ def generate(path, baseline_path=None, lang="en"):
     evidence = {'generator_version': GENERATOR_VERSION, 'measurement_contract': contract(run),
                 'duration_statistics': [duration_statistics(row, run.get('platform')) for row in data['stress'] if row.get('phase') == 'complete'],
                 'disk_statistics': observation_summary(data['resource_samples']),
+                'cocos_scene_statistics': cocos_scene_statistics(data['frame_samples']) if run.get('platform') == 'cocos' else {},
                 'aggregation': 'single_run_duration_weighted_mean_and_peak', 'run_id': run['run_id'], 'resource_statistics': resources, 'frame_statistics': frames, 'comparison': pair,
                 'workload_status': summary.get('workload_status', summary.get('status')),
                 'upload_completion': summary.get('upload_completion')}
+    evidence['replay_statistics'] = replay_statistics(data['replay_samples'])
     evidence['sdk_transport'] = summarize_transport(data['sdk_transport_receipts'], run['run_id'])
     (path / 'report_summary.json').write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + '\n')
     compatibility_only = run.get('run_kind') == 'compatibility'
@@ -280,14 +292,25 @@ def generate(path, baseline_path=None, lang="en"):
                      table([{'workload_status': summary.get('workload_status'), **boundary}],
                            [('workload_status', 'Workload status'), ('status', 'Delivery status'),
                             ('workload_end_time_ms', 'Workload ended (epoch ms)'), ('pending_event_count', 'Pending events'),
-                            ('acknowledged_event_count', 'Acknowledged events'), ('safe_to_clear_sdk_storage', 'Safe to clear SDK storage'),
+                            ('acknowledged_event_count', 'Acknowledged events'), ('http_400_count', 'SDK HTTP 400 responses'), ('safe_to_clear_sdk_storage', 'Safe to clear SDK storage'),
                             ('reason', 'Evidence / limitation')]),
-                     '<p class="data-note">Workload end is not upload completion. Drain traffic belongs to this run and is excluded from measured-phase performance statistics. Unverified delivery blocks the next case and retains the original SDK storage; exporting this report does not back up or acknowledge pending SDK data.</p>']
+                     '<p class="data-note">Workload end is not upload completion. Drain traffic belongs to this run and is excluded from measured-phase performance statistics. Queue-empty completion permits the next case but does not prove server ingestion. A drain timeout retains SDK storage and blocks continuation.</p>']
+    upload_errors_path = path / 'sdk-upload-errors.jsonl'
+    if upload_errors_path.exists():
+        upload_errors = [json.loads(line) for line in upload_errors_path.read_text().splitlines() if line.strip()]
+        sections += ['<h2>SDK HTTP 400 responses</h2>',
+                     table(upload_errors, [('time_ms', 'Time (epoch ms)'), ('endpoint_path', 'Endpoint path'),
+                                           ('status_code', 'HTTP status'), ('response_body', 'Response body'),
+                                           ('body_encoding', 'Body encoding')])]
     if not compatibility_only:
         footprint = resources['memory_phys_footprint_bytes']['avg']
+        cocos_android = run.get('platform') == 'cocos' and run.get('native_platform') == 'android'
+        pss = resources['memory_pss_kb']['avg']
         sections += [cards([
             ('Process CPU / all active cores', display(resources['cpu_process_pct_total']['avg']) + ' %', 'Measured phase · duration-weighted mean'),
-            ('Physical footprint', format_bytes(footprint), 'Distinct from resident memory and Android PSS'),
+            ('Android PSS' if cocos_android else 'Physical footprint',
+             format_bytes(pss * 1024 if numeric(pss) else None) if cocos_android else format_bytes(footprint),
+             'Android PSS and iOS physical footprint are different measures; platforms are never pooled.' if cocos_android else 'Distinct from resident memory and Android PSS'),
             ('Render FPS', display(frames['render_fps']), 'Frames / recorded foreground duration'),
             ('Run status', status, 'Completion does not establish performance acceptance')]),
             '<nav><a href="#overview">Scenario Overview</a><a href="#stress">Stress Evidence</a><a href="#resources">Resource Evidence</a><a href="#compatibility">Compatibility</a><a href="#raw">Raw Tables</a><a href="#json">Raw JSON</a></nav>',
@@ -307,7 +330,7 @@ def generate(path, baseline_path=None, lang="en"):
                             **duration_metrics(row, run.get('platform'))})
         overview = '<h2 id="overview">Scenario Overview</h2>' + scenario_table(metrics)
         sections.insert(next(i for i, section in enumerate(sections) if section == '<h2 id="stress">Stress Evidence</h2>'), overview)
-        sections += [timing_table(metrics), events_table(metrics), stress_charts([row.get('scenario', 'unknown') for row in complete], metrics, [target] * len(complete)),
+        sections += [timing_table(metrics), events_table(metrics), stress_charts([row['label'] for row in metrics], metrics, [target] * len(complete)),
             '<h3>Measurement definitions</h3>', table([contract(run)], [(key, key) for key in contract(run)]),
             table([{'timing': name, **stats} for row in complete for name, stats in duration_statistics(row, run.get('platform')).items()], [('timing', 'Timing'), ('scope', 'Scope'), ('count', 'Count'), ('quantile_method', 'Quantile method'), ('relative_error_bound', 'Relative error bound'), ('absolute_error_floor_ns', 'Absolute error floor ns'), ('availability_reason', 'Availability / provenance')]),
             '<h2 id="resources">Resource Evidence</h2>', '<h3>Summary</h3>',
@@ -315,19 +338,32 @@ def generate(path, baseline_path=None, lang="en"):
             '<h3>Estimated Overhead vs Baseline</h3>', f'<p>{display(pair.get("reasons") or "Comparable workload pair. CPU absolute deltas are percentage points.")}</p>']
         delta_charts = []
         for key, label, divisor, unit in [('cpu_process_pct_total', 'Process CPU / all active cores', 1, ' pp'),
-                                         ('memory_phys_footprint_bytes', 'Physical footprint', 1048576, ' MiB'),
+                                         ('memory_pss_kb', 'Android PSS', 1024, ' MiB') if cocos_android else ('memory_phys_footprint_bytes', 'Physical footprint', 1048576, ' MiB'),
                                          ('memory_resident_bytes', 'Resident memory (RSS)', 1048576, ' MiB')]:
             value = pair['deltas'].get(key, {}).get('absolute')
             delta_charts.append(bars(label + ' delta vs baseline', [run.get('scenario', 'unknown')],
                                 [{'label': 'Absolute delta', 'color': '#f97316', 'values': [value / divisor if numeric(value) else None]}], unit))
+        resource_timeline = timelines(data)
+        if run.get('platform') == 'cocos':
+            from cocos_report_presentation import timeline_grid
+            from ios_report_presentation import align_samples
+            resource_timeline = timeline_grid(align_samples([(run.get('scenario'), run['run_id'], data['resource_samples'])]), run.get('native_platform'))
         sections += [chart_grid(delta_charts, 'N/A — no eligible paired measurements.'),
             table([{'metric': key, **value} for key, value in pair['deltas'].items()], [('metric', 'Metric'), ('absolute', 'Absolute delta'), ('relative_pct', 'Relative %')]),
             '<h3>Disk Evidence</h3>', disk_table(metrics),
             '<h3>Network and Availability</h3>', network_table(metrics),
-            '<h3>Time Series</h3>', '<p class="muted">Measured phase only. Legend values are the last sample, not the run average.</p>', timelines(data),
+            '<h3>Time Series</h3>', '<p class="muted">Measured phase only. Legend values are the last sample, not the run average.</p>', resource_timeline,
             '<h3>Frame Timing</h3>', table([frames], [(key, key) for key in frames]),
             '<h3>Replay Evidence</h3>', table(data['replay_samples'], [(key, key) for key in ('phase', 'capture_target_fps', 'capture_attempt_count', 'image_saved_count', 'observed_saved_fps', 'observation_window_ms', 'image_payload_bytes', 'segment_payload_bytes', 'recorded_duration_ms', 'availability')]),
             '<p class="muted">Replay image bytes, segment bytes and process traffic have different scopes. Missing native recorder counters are not estimated from configured limits.</p>']
+    if run.get('platform') == 'cocos' and not compatibility_only:
+        from cocos_report_presentation import frame_rows, frame_timeline_grid
+        from ios_report_presentation import align_samples
+        segments = lambda rows: align_samples([(run.get('scenario'), run['run_id'], rows)])
+        sections += ['<h3>Cocos Frame and Scene Timelines</h3>',
+                     frame_timeline_grid(segments(frame_rows(data['frame_samples'])))]
+        sections.append(cocos_scene_table([{'label': run.get('scenario'), **evidence['cocos_scene_statistics']}]))
+        sections.append(replay_table([{'label': run.get('scenario'), **evidence['replay_statistics']}]))
     sections += ['<h3>SDK Transport Receipts</h3>', table([evidence['sdk_transport']], [(key, key) for key in ('status', 'source', 'received_unique_count', 'duplicate_count', 'failed_response_event_count', 'by_measurement', 'scope')]),
                  '<h2 id="compatibility">Compatibility</h2>', table(data['compatibility'], [('case_id', 'Case'), ('status', 'Status'), ('reason', 'Evidence / limitation'), ('details', 'Observed values')]),
                  '<h2>Environment and Versions</h2>', table([{'name': key, 'value': run.get(key)} for key in ('device', 'environment', 'sdk_version', 'session_replay_version', 'build_type', 'performance_eligible')], [('name', 'Field'), ('value', 'Recorded value')]),

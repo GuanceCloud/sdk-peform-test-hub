@@ -73,6 +73,7 @@ class WordReportTests(unittest.TestCase):
         self.assertIn('仅功能证据', paragraphs)
         self.assertIn('未形成最优配置结论', paragraphs)
         self.assertIn('N/A', paragraphs)
+        self.assertGreaterEqual(len(doc.inline_shapes), 6)
         with ZipFile(output) as archive:
             self.assertNotIn('Android SDK 机型性能瓶颈分析报告', archive.read('word/document.xml').decode())
 

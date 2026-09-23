@@ -2,11 +2,11 @@
 """Install the test-only metrics/file bridge into a generated Creator 3 project."""
 import argparse
 from pathlib import Path
-import shutil
 import plistlib
 import xml.etree.ElementTree as ET
 import json
 import re
+import hashlib
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,12 +17,23 @@ def main():
     parser.add_argument('native_platform_dir', type=Path, help='Generated native/engine/ios or native/engine/android directory')
     args = parser.parse_args()
     directory = args.native_platform_dir.resolve()
+    # Identity covers checked-in host code/config plus pinned dependency lock.
+    # It is a source identity, not a signature or device attestation.
+    paths = [*ROOT.joinpath('creator3/assets/scripts').glob('*.ts'),
+             *ROOT.joinpath('native').rglob('*.java'), *ROOT.joinpath('native').rglob('*.m'),
+             ROOT / 'creator3/assets/Performance.scene', ROOT / 'creator3/assets/resources/perf-profile.json',
+             ROOT / 'creator3/package-lock.json', ROOT / 'creator3/build-ios.json', ROOT / 'creator3/build-android.json']
+    digest = hashlib.sha256()
+    for path in sorted(paths):
+        digest.update(str(path.relative_to(ROOT)).encode()+b'\0'+path.read_bytes()+b'\0')
+    identity = 'cocos-source-sha256:' + digest.hexdigest()
     if args.platform == 'ios':
         cmake = directory / 'CMakeLists.txt'
         text = cmake.read_text()
         if 'add_executable(${EXECUTABLE_NAME}' not in text:
             raise SystemExit('Unrecognized iOS CMake layout; refusing an ambiguous edit')
-        shutil.copy2(ROOT / 'native/ios/FTPerfHost.m', directory / 'FTPerfHost.mm')
+        source = (ROOT / 'native/ios/FTPerfHost.m').read_text()
+        (directory / 'FTPerfHost.mm').write_text(source.replace('FT_PERF_BUILD_ID_UNRECORDED', identity))
         plist = directory / 'Info.plist'
         settings = plistlib.loads(plist.read_bytes())
         settings['UIFileSharingEnabled'] = True
@@ -72,7 +83,8 @@ def main():
         tree.write(manifest, encoding='utf-8', xml_declaration=True)
         destination = app / 'src/com/ft/perftest'
         destination.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / 'native/android/com/ft/perftest/FTPerfHost.java', destination / 'FTPerfHost.java')
+        source = (ROOT / 'native/android/com/ft/perftest/FTPerfHost.java').read_text()
+        (destination / 'FTPerfHost.java').write_text(source.replace('FT_PERF_BUILD_ID_UNRECORDED', identity))
         rules = app / 'proguard-rules.pro'
         existing = rules.read_text() if rules.exists() else ''
         keep = '-keep class com.ft.perftest.FTPerfHost { public static *; }'

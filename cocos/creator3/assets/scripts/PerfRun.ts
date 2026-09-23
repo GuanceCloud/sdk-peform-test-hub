@@ -3,11 +3,14 @@ import { guanceSdk as baseSdk } from '@cloudcare/cocos-sdk/creator3';
 import { withSessionReplay } from '@cloudcare/cocos-session-replay/creator3';
 import { host, NativeRunStore } from './NativeHost';
 import { PerfProfile, Scenario, validateProfile } from './PerfProfile';
+import { DurationHistogram, LoadScheduler, SCHEDULER, WORKLOAD_REVISION } from './LoadScheduler';
 
 const sdk = withSessionReplay(baseSdk);
 type Row = Record<string, unknown>;
 type ObserverGlobal = typeof globalThis & { __FT_COCOS_REPLAY_BENCHMARK_OBSERVER__?: (event: Row) => void };
 export interface PrivateConnection { datakitUrl: string; rumAppId: string; httpUrl: string; httpWorkloadId: string }
+export type RunStatus = 'completed' | 'stopped' | 'failed';
+export interface RunLinks { baselineRunId?: string; replayControlRunId?: string }
 
 export class PerfRun {
   running = false;
@@ -17,33 +20,37 @@ export class PerfRun {
   private scenario: Scenario = 'baseline';
   private phase = 'warmup';
   private started = 0;
-  private measuredStarted = 0;
+  private drainStarted?: number;
   private sampleStarted = 0;
   private previousCPU: number | null = null;
   private frameTimes: number[] = [];
   private counters: Record<string, number> = {};
   private replayCounters: Record<string, number> = {};
   private replayBytesKnown = true;
+  private replaySegmentBytesKnown = true;
   private diagnosticSeen = false;
-  private timer?: ReturnType<typeof setTimeout>;
-  private xhr?: XMLHttpRequest;
+  private requests = new Map<XMLHttpRequest, () => void>();
   private stopping = false;
-  private apiBuckets = new Map<number, number>();
-  private apiSum = 0;
-  private apiCount = 0;
-  private apiMax = 0;
+  private scheduler?: LoadScheduler;
+  private sampleDurations = new DurationHistogram();
+  private sdkDurations = new DurationHistogram();
+  private httpDurations = new DurationHistogram();
   private privateConnection?: PrivateConnection;
   private rate = 20;
-  private nextProduce = 0;
-  private pending?: Promise<void>;
-  private producing = false;
+  private generation = 0;
+  private engineWindow: Record<string, number> = {};
+  private engineDurations = new DurationHistogram();
+  private finalStress: Row = {};
   private resourceRows: Row[] = [];
   private activeReplay = false;
   private sequence = 0;
-  constructor(private readonly notify: (message: string) => void) {}
+  private hostLaunchID?: string;
+  constructor(private readonly notify: (message: string) => void,
+              private readonly completed: (status: RunStatus, runID?: string) => void = () => {}) {}
 
   start(input: PerfProfile, scenario: Scenario, camera: Camera, effectiveEngine: Row,
-        connection: PrivateConnection, replayEnabled: boolean, baselineRate?: number): void {
+        connection: PrivateConnection, replayEnabled: boolean, baselineRate?: number, links: RunLinks = {},
+        hostLaunchID?: string): void {
     if (this.running) throw new Error('A run is already active');
     if (this.hasStartedSDK && scenario === 'baseline') throw new Error('Restart the process before SDK-off baseline');
     const gate = host<Row>('gate');
@@ -60,7 +67,7 @@ export class PerfRun {
     if (!/^https?:\/\//.test(connection.httpUrl)) throw new Error('Provide a controlled HTTP workload URL');
     if (scenario !== 'baseline' && (!/^https?:\/\//.test(connection.datakitUrl) || !connection.rumAppId))
       throw new Error('Provide test Datakit URL and platform RUM app ID privately');
-    this.profile = p; this.privateConnection = connection; this.scenario = scenario;
+    this.profile = p; this.privateConnection = connection; this.scenario = scenario; this.hostLaunchID = hostLaunchID;
     this.rate = scenario === 'baseline' ? requestedBaselineRate : scenario === 'sdk_medium' ? p.workload.medium_rate_per_second : p.workload.light_rate_per_second;
     const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
     this.store = new NativeRunStore(id);
@@ -68,29 +75,39 @@ export class PerfRun {
     const identity = Object.fromEntries(['native_platform', 'model', 'os_version', 'cpu_core_count', 'simulator', 'display_maximum_fps'].map(key => [key, device[key] ?? null]));
     this.previousCPU = typeof device.cpu_process_ms === 'number' ? device.cpu_process_ms : null;
     this.started = performance.now(); this.sampleStarted = this.started; this.phase = 'warmup';
-    this.resetCounters(); this.frameTimes = []; this.replayCounters = {}; this.resourceRows = []; this.measuredStarted = 0; this.diagnosticSeen = false; this.replayBytesKnown = true;
-    this.running = true; this.stopping = false; this.producing = false; this.pending = undefined; this.sequence = 0;
+    this.resetCounters(); this.frameTimes = []; this.replayCounters = {}; this.resourceRows = []; this.drainStarted = undefined; this.diagnosticSeen = false; this.replayBytesKnown = true; this.replaySegmentBytesKnown = true;
+    this.running = true; this.stopping = false; this.sequence = 0; this.generation++; this.finalStress = {};
+    this.requests.clear(); this.scheduler = undefined; this.engineWindow = {}; this.engineDurations = new DurationHistogram();
     const sdkConfig = JSON.parse(JSON.stringify(p.sdk_config)) as PerfProfile['sdk_config'];
     if (!replayEnabled) delete sdkConfig.replay;
     this.activeReplay = scenario !== 'baseline' && !!sdkConfig.replay;
     try {
     this.store.write('run.json', {
       schema_version: 2, run_id: id, platform: 'cocos', native_platform: sys.os === sys.OS.IOS ? 'ios' : 'android',
-      scenario, start_time_ms: Date.now(), creator_version: p.creator_version, sdk_versions: p.dependencies,
+      scenario, host_launch_id: hostLaunchID ?? null, start_time_ms: Date.now(), creator_version: p.creator_version, sdk_versions: p.dependencies,
       matrix_case_id: p.execution?.matrix_case_id ?? null, baseline_case_id: p.execution?.baseline_case_id ?? null,
+      baseline_run_id: links.baselineRunId ?? null, replay_control_run_id: links.replayControlRunId ?? null,
       ios_gate_evidence_digest: gate.evidence_digest,
       sdk_version: '0.1.0-alpha.7', session_replay_version: '0.1.0-alpha.7', device: identity,
-      build_type: device.build_type ?? null,
+      build_type: device.build_type ?? null, build_identity: device.build_identity ?? null,
+      measurement_contract: { version: 1, collector_version: 'cocos-p1-v2',
+        cpu_total_denominator: 'cpu_core_count', resource_phase: 'measured', resource_aggregation: 'duration_weighted',
+        scheduler: SCHEDULER, execution_model: 'single_engine_thread_logical_lanes_async_http',
+        sample_unit: 'producer_iteration_attempt', event_count_scope: 'generated_calls_not_delivery',
+        throughput_window: 'measured_including_inflight_completion', warmup_seconds: p.workload.warmup_seconds, drain_seconds: 3,
+        workload_revision: WORKLOAD_REVISION, producer_count: p.workload.producer_count ?? 8,
+        max_inflight_samples: p.workload.max_inflight_samples ?? 256, http_fixture: connection.httpWorkloadId || 'unverified' },
       environment: { thermal_state: device.thermal_state ?? null, low_power_mode: device.low_power_mode ?? null },
       requested_config: { ...p, configuration_only: false, replay_enabled: replayEnabled },
       effective_config: { engine: effectiveEngine, sdk: scenario === 'baseline' ? { sdk_initialized: false } : sdkConfig }, engine: effectiveEngine,
       http_workload_id: connection.httpWorkloadId || null, cache_isolation: this.store.cacheIsolation, performance_eligible: false,
       performance_eligibility_reason: 'Native build type, device and complete measurement gate require host-side audit',
       config: { duration_seconds: p.workload.duration_seconds, rate_per_second: this.rate, thread_count: 1,
+        producer_count: p.workload.producer_count ?? 8, max_inflight_samples: p.workload.max_inflight_samples ?? 256,
         enable_log: !!sdkConfig.logger, enable_rum: !!sdkConfig.rum, enable_trace: !!sdkConfig.trace, enable_session_replay: !!sdkConfig.replay },
       capabilities: { diagnostics_source: 'pinned alpha.7 internal benchmark observer', sdk_inner_log: 'unavailable' },
     });
-    this.store.write('summary.json', { run_id: id, status: 'running' });
+    this.store.write('summary.json', { run_id: id, host_launch_id: hostLaunchID ?? null, status: 'running' });
       if (scenario !== 'baseline') {
         this.hasStartedSDK = true;
         sdkConfig.sdk.datakitUrl = connection.datakitUrl;
@@ -98,18 +115,23 @@ export class PerfRun {
           if (sys.os === sys.OS.IOS) sdkConfig.rum.iosAppId = connection.rumAppId;
           else sdkConfig.rum.androidAppId = connection.rumAppId;
         }
-        (globalThis as ObserverGlobal).__FT_COCOS_REPLAY_BENCHMARK_OBSERVER__ = event => this.diagnostic(event);
+        const generation = this.generation;
+        (globalThis as ObserverGlobal).__FT_COCOS_REPLAY_BENCHMARK_OBSERVER__ = event => {
+          if (this.running && generation === this.generation) this.diagnostic(event);
+        };
         sdk.setReplayCamera(camera); sdk.start(sdkConfig);
         if (sdkConfig.rum) sdk.rum.startView(`perf.${scenario}`, { run_id: id });
       }
       this.compat('sdk.init', scenario === 'baseline' ? 'skipped' : 'passed', 'Public initialization returned; ingestion requires transport/server evidence');
       this.compat('destructive.crash_anr', 'skipped', 'Destructive triggers disabled');
       this.compat('native.sync_tuning', 'unsupported', 'Standalone JS API does not expose page size, compression or sync interval');
-      this.nextProduce = performance.now(); this.produce();
+      this.compat('cocos.scene.configuration', 'passed', `Applied ${String(effectiveEngine.scene)}; requested/applied engine settings are recorded`);
+      this.compat('cocos.replay.capture', this.activeReplay ? 'pending' : 'skipped', 'Recorder observations are reported separately from requested capture FPS');
+      this.beginPhase(false);
       this.notify(`Warmup · ${id}`);
     } catch (error) {
       try { this.compat('sdk.init', 'failed', error instanceof Error ? error.name : 'Initialization failed'); }
-      finally { this.finish('failed'); }
+      finally { if (this.scheduler) this.stop('failed'); else this.finish('failed'); }
       throw error;
     }
   }
@@ -119,91 +141,105 @@ export class PerfRun {
   }
   private resetCounters(): void {
     this.counters = { generated: 0, log_count: 0, rum_action_count: 0, rum_resource_count: 0, rum_error_count: 0, error_count: 0, http_success_count: 0, http_failure_count: 0 };
-    this.apiBuckets.clear(); this.apiSum = this.apiCount = this.apiMax = 0;
+    this.sampleDurations = new DurationHistogram(); this.sdkDurations = new DurationHistogram(); this.httpDurations = new DurationHistogram();
   }
   private call(action: () => void): void {
-    const started = performance.now(); action(); const ns = (performance.now() - started) * 1e6;
-    const bucket = ns > 1 ? Math.ceil(Math.log(ns) / Math.log(1.05)) : 0;
-    this.apiBuckets.set(bucket, (this.apiBuckets.get(bucket) ?? 0) + 1);
-    this.apiSum += ns; this.apiMax = Math.max(this.apiMax, ns); this.apiCount++;
+    const started = performance.now();
+    try { action(); } finally { this.sdkDurations.add(performance.now()-started); }
   }
-  private quantile(q: number): number | null {
-    if (!this.apiCount) return null;
-    let count = 0;
-    for (const key of [...this.apiBuckets.keys()].sort((a, b) => a - b)) {
-      count += this.apiBuckets.get(key)!;
-      if (count >= Math.ceil(this.apiCount*q)) return Math.min(this.apiMax, Math.pow(1.05, key));
+  private beginPhase(measured: boolean): void {
+    if (this.stopping || !this.running || !this.profile) return;
+    if (measured) {
+      this.sample(); this.phase = 'measured';
+      this.resetCounters(); this.frameTimes = []; this.replayCounters = {}; this.engineWindow = {};
+      this.engineDurations = new DurationHistogram(); this.diagnosticSeen = false; this.replayBytesKnown = true; this.replaySegmentBytesKnown = true;
     }
-    return this.apiMax;
+    const generation = this.generation;
+    const scheduler = new LoadScheduler(this.rate,
+      (measured ? this.profile.workload.duration_seconds : this.profile.workload.warmup_seconds)*1000,
+      this.profile.workload.producer_count ?? 8, this.profile.workload.max_inflight_samples ?? 256,
+      (index, lane) => this.produce(index, lane));
+    this.scheduler = scheduler;
+    // start event precedes the first admission and uses an explicit empty count.
+    scheduler.start(() => { if (measured) { this.event('start'); this.notify(`Measuring · ${this.scenario} · ${this.rate} sample/s`); } });
+    void scheduler.done.then(() => {
+      if (this.stopping || !this.running || this.generation !== generation || this.scheduler !== scheduler) return;
+      if (measured) this.stop('completed'); else this.beginPhase(true);
+    });
   }
-  private async produce(): Promise<void> {
-    if (!this.running || this.stopping || !this.profile || !this.store) return;
-    this.beginMeasurementIfReady(); this.producing = true;
-    const sdkOn = this.scenario !== 'baseline', config = this.profile.sdk_config;
-    const index = ++this.counters.generated;
-    const tags = { run_id: this.store.runID, index };
+  private async produce(index: number, lane: number): Promise<boolean> {
+    const started = performance.now();
+    const sdkOn = this.scenario !== 'baseline', config = this.profile!.sdk_config;
+    this.counters.generated++;
+    const tags = { run_id: this.store!.runID, index, logical_lane: lane };
     try {
       if (config.logger && sdkOn) { this.call(() => sdk.logger.log('Synthetic performance event', 'info', tags)); this.counters.log_count++; }
       if (config.rum) {
         if (sdkOn) { this.call(() => sdk.rum.addAction('PerfStressAction', 'stress', tags)); this.counters.rum_action_count++; }
-        await (this.pending = this.request(`${this.store.runID}-${++this.sequence}`, sdkOn));
-        this.pending = undefined;
+        const success = await this.request(`${this.store!.runID}-${++this.sequence}`, sdkOn);
         if (index % 50 === 0 && sdkOn) { this.call(() => sdk.rum.addError('Synthetic error', 'No crash triggered', 'synthetic', 'run', tags)); this.counters.rum_error_count++; }
+        return success;
       }
-    } catch { this.counters.error_count++; }
-    finally { this.pending = undefined; this.producing = false; }
-    if (!this.running || this.stopping) return;
-    this.beginMeasurementIfReady();
-    this.nextProduce += 1000/this.rate;
-    if (this.nextProduce < performance.now()) this.nextProduce = performance.now()+1000/this.rate;
-    this.timer = setTimeout(() => { void this.produce(); }, Math.max(0, this.nextProduce-performance.now()));
+      return true;
+    } catch { this.counters.error_count++; return false; }
+    finally { this.sampleDurations.add(performance.now()-started); }
   }
-  private request(key: string, sdkOn: boolean): Promise<void> {
+  private request(key: string, sdkOn: boolean): Promise<boolean> {
     const url = this.privateConnection!.httpUrl;
     return new Promise(resolve => {
-      const xhr = this.xhr = new XMLHttpRequest(); xhr.open('GET', url); xhr.timeout = 5000;
-      if (sdkOn) {
-        this.call(() => sdk.rum.startResource(key));
-        if (this.profile!.sdk_config.trace) for (const [name, value] of Object.entries(sdk.trace.getHeaders(url, key))) xhr.setRequestHeader(name, value);
-      }
-      let finished = false;
-      const end = (): void => {
+      const xhr = new XMLHttpRequest();
+      let finished = false, resourceStarted = false, httpStarted: number | undefined;
+      const end = (success: boolean): void => {
         if (finished) return; finished = true;
-        this.counters[xhr.status >= 200 && xhr.status < 400 ? 'http_success_count' : 'http_failure_count']++;
-        if (sdkOn) {
-          try { this.call(() => { sdk.rum.addResource(key, { url, httpMethod: 'GET', statusCode: xhr.status }); sdk.rum.stopResource(key); }); this.counters.rum_resource_count++; }
-          catch { this.counters.error_count++; }
+        if (httpStarted !== undefined) this.httpDurations.add(performance.now()-httpStarted);
+        this.counters[success ? 'http_success_count' : 'http_failure_count']++;
+        if (resourceStarted) {
+          try { this.call(() => {
+            try { sdk.rum.addResource(key, { url, httpMethod: 'GET', statusCode: xhr.status }); }
+            finally { sdk.rum.stopResource(key); }
+          }); this.counters.rum_resource_count++; }
+          catch { this.counters.error_count++; success = false; }
         }
-        this.xhr = undefined; resolve();
+        this.requests.delete(xhr); resolve(success);
       };
-      xhr.onload = xhr.onerror = xhr.ontimeout = xhr.onabort = end;
-      xhr.send();
+      this.requests.set(xhr, () => { try { xhr.abort(); } finally { end(false); } });
+      xhr.onload = () => end(xhr.status >= 200 && xhr.status < 400);
+      xhr.onerror = xhr.ontimeout = xhr.onabort = () => end(false);
+      try {
+        xhr.open('GET', url); xhr.timeout = 5000;
+        if (sdkOn) {
+          this.call(() => sdk.rum.startResource(key)); resourceStarted = true;
+          if (this.profile!.sdk_config.trace) this.call(() => {
+            for (const [name, value] of Object.entries(sdk.trace.getHeaders(url, key))) xhr.setRequestHeader(name, value);
+          });
+        }
+        httpStarted = performance.now(); xhr.send();
+      } catch { end(false); }
     });
   }
 
-  update(dt: number): void {
+  update(dt: number, engine?: Record<string, number>): void {
     if (!this.running || !this.profile || this.stopping) return;
-    const now = performance.now();
     if (dt > 0) this.frameTimes.push(dt * 1000);
-    this.beginMeasurementIfReady();
-    if (now-this.sampleStarted >= this.profile.measurement.sample_interval_ms) this.sample();
-    if (this.phase === 'measured' && now-this.measuredStarted >= this.profile.workload.duration_seconds*1000) this.stop('completed');
-  }
-  private beginMeasurementIfReady(): void {
-    if (!this.profile || this.phase !== 'warmup' || this.producing || this.stopping || performance.now()-this.started < this.profile.workload.warmup_seconds*1000) return;
-    // Transition between complete samples, never between a Resource start/stop.
-    this.sample(); this.phase = 'measured'; this.measuredStarted = performance.now();
-    this.resetCounters(); this.frameTimes = []; this.replayCounters = {};
-    this.event('start'); this.notify(`Measuring · ${this.scenario} · ${this.rate} sample/s`);
+    if (engine) {
+      this.engineDurations.add(engine.update_ms);
+      for (const key of ['created_nodes', 'destroyed_nodes', 'transform_updates'])
+        this.engineWindow[key] = (this.engineWindow[key] ?? 0) + (engine[key] ?? 0);
+      this.engineWindow.active_nodes = engine.active_nodes;
+    }
+    if (performance.now()-this.sampleStarted >= this.profile.measurement.sample_interval_ms) this.sample();
   }
   private event(phase: string): void {
-    const duration = this.measuredStarted ? performance.now()-this.measuredStarted : 0;
-    this.store?.append('stress.jsonl', { run_id: this.store.runID, scenario: this.scenario, phase, time_ms: Date.now(),
-      metric: 'sample.generated', value: this.counters.generated, ...this.counters, duration_ms: duration,
-      actual_rate_per_second: duration > 0 ? this.counters.generated*1000/duration : 0,
-      api_call_avg_ns: this.apiCount ? this.apiSum/this.apiCount : null, api_call_p95_ns: this.quantile(.95), api_call_p99_ns: this.quantile(.99),
-      api_quantile_method: 'log histogram upper edge, <=5% bin width; HTTP wait excluded',
-      tags: { rate_per_sec: String(this.rate), thread_count: '1' }, accepted_count: null, uploaded_count: null });
+    const stats = this.scheduler?.snapshot() ?? {};
+    const row = { run_id: this.store!.runID, scenario: this.scenario, phase, time_ms: Date.now(),
+      metric: 'sample.generated', value: this.counters.generated, ...this.counters, ...stats,
+      measurement_contract_version: 1, scheduler: SCHEDULER,
+      ...this.sampleDurations.fields('sample_duration', 'admitted_sample_including_http_and_sdk_calls'),
+      ...this.sdkDurations.fields('sdk_api_duration', 'logger_log_rum_action_error_resource_groups_trace_headers_excluding_http_wait'),
+      ...this.httpDurations.fields('http_duration', 'xhr_send_to_load_error_timeout_abort'),
+      tags: { rate_per_sec: String(this.rate), thread_count: '1' }, accepted_count: null, uploaded_count: null };
+    this.store!.append('stress.jsonl', row);
+    if (phase === 'complete') this.finalStress = row;
   }
   private sample(): void {
     if (!this.store || !this.profile) return;
@@ -216,45 +252,59 @@ export class PerfRun {
     this.store.append('resource_samples.jsonl', row);
     if (this.phase === 'measured') this.resourceRows.push(row);
     const duration = this.frameTimes.reduce((a, b) => a+b, 0);
-    this.store.append('frame_samples.jsonl', { ...base, source: 'Cocos_Component.update', render_target_fps: this.profile.engine.target_fps,
+    this.store.append('frame_samples.jsonl', { ...base, sample_interval_ms: elapsed,
+      slow_frame_threshold_ms: 1500/Number(game.frameRate),
+      source: 'Cocos_Component.update', render_target_fps: this.profile.engine.target_fps,
       render_effective_target_fps: Number(game.frameRate), frame_count: this.frameTimes.length, foreground_duration_ms: duration,
       render_fps: duration > 0 ? this.frameTimes.length*1000/duration : null, frame_times_ms: this.frameTimes,
+      cocos_scene: this.profile.engine.scene, ...this.engineWindow,
+      ...this.engineDurations.fields('scene_update_duration', 'PerfScene.update_engine_thread_excluding_render_and_sdk'),
       slow_frame_count: this.frameTimes.filter(value => value > 1500/Number(game.frameRate)).length });
     this.store.append('replay_samples.jsonl', { ...base, capture_target_fps: this.activeReplay ? this.profile.sdk_config.replay?.captureFps ?? null : null,
-      ...this.replayCounters, image_payload_bytes: this.diagnosticSeen && this.replayBytesKnown ? this.replayCounters.image_payload_bytes ?? 0 : null,
+      ...this.replayCounters,
+      image_saved_count: this.diagnosticSeen ? this.replayCounters.image_saved_count ?? 0 : null,
+      segment_payload_bytes: this.diagnosticSeen && this.replaySegmentBytesKnown ? this.replayCounters.segment_payload_bytes ?? 0 : null,
+      payload_scope: 'saved_image_and_encoded_segment_before_transport',
+      upload_bytes: null, upload_availability: 'not_collected',
+      image_payload_bytes: this.diagnosticSeen && this.replayBytesKnown ? this.replayCounters.image_payload_bytes ?? 0 : null,
       recorded_duration_ms: null, observation_window_ms: elapsed,
       observed_saved_fps: this.diagnosticSeen && elapsed > 0 ? (this.replayCounters.image_saved_count ?? 0)*1000/elapsed : null,
       source: 'alpha.7 benchmark observer; exact sampled recording interval unavailable',
       availability: this.diagnosticSeen ? 'observed' : 'unavailable' });
     if (this.phase === 'measured') this.event('sample');
-    this.frameTimes = []; this.replayCounters = {}; this.previousCPU = cpu; this.sampleStarted = now;
+    this.frameTimes = []; this.replayCounters = {}; this.replayBytesKnown = true; this.replaySegmentBytesKnown = true; this.engineWindow = {}; this.engineDurations = new DurationHistogram(); this.previousCPU = cpu; this.sampleStarted = now;
   }
   private diagnostic(event: Row): void {
     this.diagnosticSeen = true;
     const increment = (key: string, count = 1): void => { this.replayCounters[key] = (this.replayCounters[key] ?? 0)+count; };
     if (event.type === 'capture_attempt') increment('capture_attempt_count');
-    if (event.type === 'image_saved') { increment('image_saved_count'); if (typeof event.byteSize === 'number') increment('image_payload_bytes', event.byteSize); else this.replayBytesKnown = false; }
-    if (event.type === 'segment_encoded' && typeof event.byteSize === 'number') increment('segment_payload_bytes', event.byteSize);
+    if (event.type === 'image_saved') { increment('image_saved_count'); if (typeof event.byteSize === 'number' && Number.isFinite(event.byteSize) && event.byteSize >= 0) increment('image_payload_bytes', event.byteSize); else this.replayBytesKnown = false; }
+    if (event.type === 'segment_encoded') { if (typeof event.byteSize === 'number' && Number.isFinite(event.byteSize) && event.byteSize >= 0) increment('segment_payload_bytes', event.byteSize); else this.replaySegmentBytesKnown = false; }
     if (event.type === 'capture_skipped') increment(`skip_${String(event.reason)}`);
   }
-  stop(status = 'stopped'): void {
+  stop(status: RunStatus = 'stopped'): void {
     if (!this.running || this.stopping) return;
-    this.stopping = true; if (this.timer) clearTimeout(this.timer);
-    if (status !== 'completed') this.xhr?.abort();
-    void Promise.resolve(this.pending).then(() => {
-      this.sample(); if (this.phase === 'measured') this.event('complete'); this.phase = 'drain';
+    this.stopping = true; this.scheduler?.close();
+    if (status !== 'completed') for (const cancel of [...this.requests.values()]) {
+      try { cancel(); } catch { /* The one-shot settle still runs in finally. */ }
+    }
+    const generation = this.generation;
+    void Promise.resolve(this.scheduler?.done).then(() => {
+      if (!this.running || generation !== this.generation) return;
+      this.sample(); if (this.phase === 'measured') this.event('complete'); this.phase = 'drain'; this.drainStarted = performance.now();
       if (this.scenario !== 'baseline') sdk.replay.stop();
-      setTimeout(() => this.finish(status), 3000);
+      setTimeout(() => { if (this.running && generation === this.generation) this.finish(status); }, 3000);
     }).catch(() => this.finish('failed'));
     this.notify('Draining; finalizing structured artifacts…');
   }
-  private finish(status: string): void {
+  private finish(status: RunStatus): void {
     try {
       if (this.scenario !== 'baseline') {
         try { sdk.rum.stopView(); } finally { sdk.shutdown(); }
       }
     } catch { status = 'failed'; }
     finally {
+      if (this.phase === 'drain') this.sample();
       delete (globalThis as ObserverGlobal).__FT_COCOS_REPLAY_BENCHMARK_OBSERVER__;
       this.running = false; this.stopping = false;
       const resourceSummary: Row = { sample_count: this.resourceRows.length };
@@ -265,9 +315,11 @@ export class PerfRun {
         resourceSummary[`${key}_max`] = values.length ? Math.max(...values.map(row => Number(row[key]))) : null;
       }
       this.store?.write('resource_summary.json', { run_id: this.store.runID, scenario_summaries: { [this.scenario]: resourceSummary } });
-      this.store?.write('summary.json', { run_id: this.store.runID, status, duration_ms: performance.now()-this.started,
-        stress_generated_count: this.counters.generated, performance_eligible: false, upload_evidence: 'unavailable' });
-      this.notify(`${status} · ${this.store?.runID}`);
+      this.store?.write('summary.json', { run_id: this.store.runID, host_launch_id: this.hostLaunchID ?? null, status, duration_ms: performance.now()-this.started,
+        stress_generated_count: this.counters.generated, stress: this.finalStress, sdk_drain_target_ms: 3000, sdk_drain_duration_ms: this.drainStarted === undefined ? 0 : performance.now()-this.drainStarted, performance_eligible: false, upload_evidence: 'unavailable' });
+      const runID = this.store?.runID;
+      this.notify(`${status} · ${runID}`);
+      this.completed(status, runID);
     }
   }
 }

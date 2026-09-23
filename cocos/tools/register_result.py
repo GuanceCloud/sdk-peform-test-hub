@@ -70,6 +70,32 @@ def validate_run(directory, case, profile, gate_digest):
                            thread_count=1, enable_log=bool(profile['sdk_config'].get('logger')),
                            enable_rum=bool(profile['sdk_config'].get('rum')), enable_trace=bool(profile['sdk_config'].get('trace')),
                            enable_session_replay=case['replay_enabled'])
+    contract = run.get('measurement_contract', {})
+    if 'producer_count' in profile['workload'] or 'max_inflight_samples' in profile['workload'] or contract.get('workload_revision') == 'cocos-async-scenes-v2':
+        expected_config.update(producer_count=profile['workload'].get('producer_count', 8),
+                               max_inflight_samples=profile['workload'].get('max_inflight_samples', 256))
+        expected_contract = dict(version=1, scheduler='cocos_js_logical_lanes_bounded_no_extra_wait_v1',
+            collector_version='cocos-p1-v2', workload_revision='cocos-async-scenes-v2',
+            execution_model='single_engine_thread_logical_lanes_async_http',
+            producer_count=expected_config['producer_count'], max_inflight_samples=expected_config['max_inflight_samples'],
+            http_fixture=run.get('http_workload_id'))
+        if not run.get('build_identity') or run['build_identity'] == 'FT_PERF_BUILD_ID_UNRECORDED' or not run.get('http_workload_id') or any(contract.get(k) != v for k,v in expected_contract.items()):
+            raise ValueError('Missing or mismatched Cocos scheduler/build/HTTP measurement identity')
+        events = [r for r in data['stress'] if r.get('phase') == 'complete']
+        if len(events) != 1:
+            raise ValueError('Expected converged Cocos load evidence')
+        event = events[0]
+        fields = ('sample_target_count', 'sample_attempted_count', 'sample_completed_count', 'sample_failed_count',
+                  'sample_not_started_count', 'sample_backpressure_count', 'sample_inflight_count', 'sample_inflight_peak')
+        if any(type(event.get(k)) is not int or event[k] < 0 for k in fields):
+            raise ValueError('Missing or invalid Cocos load counts')
+        if (event['sample_target_count'] != profile['workload']['duration_seconds']*rate
+                or event['sample_target_count'] != event['sample_attempted_count']+event['sample_not_started_count']
+                or event['sample_attempted_count'] != event['sample_completed_count']+event['sample_failed_count']
+                or event['sample_inflight_count'] != 0
+                or event['sample_backpressure_count'] > event['sample_not_started_count']
+                or event['sample_inflight_peak'] > expected_config['max_inflight_samples']):
+            raise ValueError('Cocos load counts do not conserve or exceed capacity')
     if canonical(config) != canonical(expected_config):
         raise ValueError('Effective workload switches differ from the plan')
     effective = copy.deepcopy(profile['sdk_config'])

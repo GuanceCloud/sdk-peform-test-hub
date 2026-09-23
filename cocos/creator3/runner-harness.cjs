@@ -1,0 +1,80 @@
+// Deterministic engine-thread clock; executes the production runner/scheduler.
+const fs = require('node:fs');
+const vm = require('node:vm');
+const ts = require('typescript');
+const path = require('node:path');
+const profileModule = require('./build/tests/PerfProfile.js');
+const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+function harness(verified = true, options = {}) {
+  let now = 0, createCount = 0, sdkStarts = 0, shutdowns = 0;
+  const files = {}, timers = [], requests = [], resourceKeys = [], callbacks = [], completions = [];
+  const schedule = (callback, delay = 0) => { const timer = { callback, at: now + delay }; timers.push(timer); return timer; };
+  const sdk = {
+    start() { sdkStarts++; }, shutdown() { shutdowns++; }, setReplayCamera() {},
+    logger: { log() { if (options.sdkThrow) throw Error('synthetic'); now += options.syncDelay ?? 0; } },
+    trace: { getHeaders() { return {}; } }, replay: { stop() {} },
+    rum: { startView() {}, stopView() {}, addAction() {}, addError() {}, addResource() {}, stopResource() {},
+      startResource(key) { resourceKeys.push(key); } },
+  };
+  class FakeXHR {
+    status = 200;
+    open() { if (options.openThrow) throw Error('synthetic open'); }
+    setRequestHeader() {}
+    send() {
+      requests.push(this);
+      if (options.sendThrow) throw Error('synthetic send');
+      if (options.httpDelay !== undefined) schedule(() => { if (!this.aborted) { this.status = options.httpStatus ?? 200; this.onload(); } }, options.httpDelay);
+    }
+    abort() { this.aborted = true; this.status = 0; this.onabort(); }
+  }
+  const native = {
+    host(action) {
+      if (action === 'gate') return { status: verified ? 'verified' : 'pending', schema_version: 1, platform: 'ios',
+        verifier: 'ft-perf-ios-gate-v1', evidence_digest: 'a'.repeat(64), run_ids: Array.from({ length: 12 }, (_, i) => String(i)) };
+      return { cpu_process_ms: now / 10, cpu_core_count: 2, memory_phys_footprint_bytes: 1024 };
+    },
+    NativeRunStore: class {
+      constructor(id) { this.runID = id; createCount++; }
+      write(file, value) { files[file] = JSON.parse(JSON.stringify(value)); }
+      append(file, row) { (files[file] ??= []).push(JSON.parse(JSON.stringify(row))); }
+    },
+  };
+  const modules = {};
+  const context = vm.createContext({ performance: { now: () => now }, XMLHttpRequest: FakeXHR, Promise,
+    setTimeout: schedule, clearTimeout(timer) { timer.cancelled = true; }, require(name) {
+      if (name === 'cc') return { game: { frameRate: 60 }, sys: { os: 'iOS', OS: { IOS: 'iOS' } } };
+      if (name === './NativeHost') return native;
+      if (name === './PerfProfile') return profileModule;
+      if (name === './LoadScheduler') return modules.scheduler;
+      if (name.includes('cocos-session-replay')) return { withSessionReplay: () => sdk };
+      if (name.includes('cocos-sdk')) return { guanceSdk: sdk };
+      throw new Error(name);
+    } });
+  for (const [name, file] of [['scheduler', 'LoadScheduler'], ['runner', 'PerfRun']]) {
+    context.exports = {};
+    vm.runInContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, `assets/scripts/${file}.ts`), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 },
+    }).outputText, context);
+    modules[name] = context.exports;
+  }
+  const runner = new modules.runner.PerfRun(message => callbacks.push(message),
+    (status, runID) => completions.push({ status, runID }));
+  const profile = JSON.parse(fs.readFileSync(path.join(__dirname, '../configs/standalone-default.json'), 'utf8'));
+  profile.workload.warmup_seconds = 1;
+  const start = (scenario, baselineRate, replayEnabled = scenario !== 'baseline', links = {}) => runner.start(profile, scenario, {}, {}, {
+    datakitUrl: 'http://fixture.invalid/', rumAppId: 'private-test', httpUrl: 'http://fixture.invalid/workload', httpWorkloadId: 'unit-test',
+  }, replayEnabled, baselineRate, links);
+  async function advance(target) {
+    await settle();
+    for (let iterations = 0; ; iterations++) {
+      if (iterations > 100000) throw Error('Unbounded scheduler');
+      const timer = timers.filter(t => !t.cancelled && !t.fired && t.at <= target).sort((a,b) => a.at-b.at)[0];
+      if (!timer) break;
+      now = Math.max(now, timer.at); timer.fired = true; timer.callback(); await settle();
+    }
+    now = Math.max(now, target); await settle();
+  }
+  return { runner, profile, start, files, requests, resourceKeys, timers, callbacks, completions, context, advance,
+    at: value => { now = value; }, now: () => now, counts: () => ({ createCount, sdkStarts, shutdowns }) };
+}
+module.exports = { harness, settle };
