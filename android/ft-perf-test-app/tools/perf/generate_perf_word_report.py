@@ -9,6 +9,9 @@ import zipfile
 from datetime import datetime
 from html import escape
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / "tools/perf"))
+from sdk_traffic import load_sdk_traffic, presentation as sdk_traffic_presentation
+
 
 RUN_MARKER_FILES = (
     "run.json",
@@ -1104,8 +1107,10 @@ def render_docx_template(template_path, out_path, values):
     def escape_ooxml_text(value):
         return escape(str(value), quote=False).replace("\n", "</w:t><w:br/><w:t>")
 
-    def paragraph_xml(text, bold=False, color="000000", size=18, align=None, after=0):
+    def paragraph_xml(text, bold=False, color="000000", size=18, align=None, after=0, keep_next=False):
         align_xml = f'<w:jc w:val="{align}"/>' if align else ""
+        if keep_next:
+            align_xml += "<w:keepNext/>"
         bold_xml = "<w:b/>" if bold else ""
         return (
             f'<w:p><w:pPr><w:spacing w:before="0" w:after="{after}" w:line="264" w:lineRule="auto"/>'
@@ -1115,7 +1120,7 @@ def render_docx_template(template_path, out_path, values):
             f"<w:t>{escape(str(text), quote=False)}</w:t></w:r></w:p>"
         )
 
-    def table_cell_xml(text, width, fill=None, bold=False, color="000000", size=18, align=None):
+    def table_cell_xml(text, width, fill=None, bold=False, color="000000", size=18, align=None, keep_next=False):
         fill_xml = f'<w:shd w:fill="{fill}"/>' if fill else ""
         return (
             f"<w:tc><w:tcPr><w:tcW w:type=\"dxa\" w:w=\"{width}\"/>"
@@ -1127,7 +1132,7 @@ def render_docx_template(template_path, out_path, values):
             '<w:bottom w:val="single" w:sz="6" w:space="0" w:color="D9DEE7"/>'
             '<w:right w:val="single" w:sz="6" w:space="0" w:color="D9DEE7"/></w:tcBorders>'
             '<w:vAlign w:val="center"/></w:tcPr>'
-            f'{paragraph_xml(text, bold=bold, color=color, size=size, align=align)}</w:tc>'
+            f'{paragraph_xml(text, bold=bold, color=color, size=size, align=align, keep_next=keep_next)}</w:tc>'
         )
 
     def table_row_xml(cells, fill=None, header=False):
@@ -1181,6 +1186,35 @@ def render_docx_template(template_path, out_path, values):
         )
         return pattern.sub(fragment, text)
 
+    def insert_sdk_traffic(text):
+        view = values.get("sdk_traffic_view")
+        if not view:
+            return text
+        fragment = paragraph_xml(view['title'], bold=True, size=24, after=120, keep_next=True) + paragraph_xml(view['note'], after=120)
+        comparison = view['comparison']
+        fragment += paragraph_xml(comparison['title'], bold=True, after=80, keep_next=True)
+        fragment += '<w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="9000"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>' + '<w:gridCol w:w="1800"/>' * 5 + '</w:tblGrid>'
+        for index, cells in enumerate([comparison['headers']] + comparison['rows']):
+            fragment += '<w:tr><w:trPr><w:cantSplit/>' + ('<w:tblHeader/>' if index == 0 else '') + '</w:trPr>'
+            fragment += ''.join(table_cell_xml(cell, 1800, bold=index == 0, fill="F2F4F7" if index == 0 else None) for cell in cells) + '</w:tr>'
+        fragment += '</w:tbl>' + paragraph_xml(comparison['note'], after=120)
+        for window in view['windows']:
+            fragment += (paragraph_xml(window['label'], bold=True, after=80, keep_next=True)
+                         + paragraph_xml(window['overview'], bold=True, after=80, keep_next=True)
+                         + paragraph_xml(window['status'], after=80, keep_next=True))
+            widths = (1200, 2300, 2300, 1400, 1800)
+            rows = []
+            for index, cells in enumerate([view['headers']] + window['rows']):
+                rows.append('<w:tr><w:trPr><w:cantSplit/>' + ('<w:tblHeader/>' if index == 0 else '') + '</w:trPr>' + ''.join(table_cell_xml(cell, width, bold=index == 0, fill="F2F4F7" if index == 0 else None, keep_next=index < len(window['rows'])) for cell, width in zip(cells, widths)) + '</w:tr>')
+            fragment += '<w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="9000"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>' + ''.join(f'<w:gridCol w:w="{width}"/>' for width in widths) + '</w:tblGrid>' + ''.join(rows) + '</w:tbl>'
+            fragment += paragraph_xml(window['reasons'], after=120)
+        pattern = re.compile(r"<w:p\b[^>]*>(?:(?!</w:p>).)*\{\{resource_interpretation\}\}(?:(?!</w:p>).)*</w:p>", re.S)
+        if pattern.search(text):
+            return pattern.sub(lambda match: match.group(0) + fragment, text, count=1)
+        # Custom templates without the standard resource anchor retain the section.
+        return re.sub(r'(<w:sectPr\b(?:(?!</w:sectPr>).)*</w:sectPr>\s*)?</w:body>',
+                      lambda match: fragment + match.group(0), text, count=1, flags=re.S)
+
     replacements = {
         f"{{{{{key}}}}}": escape_ooxml_text(value)
         for key, value in values.items()
@@ -1194,7 +1228,7 @@ def render_docx_template(template_path, out_path, values):
                 if item.filename.endswith(".xml"):
                     text = data.decode("utf-8")
                     if item.filename == "word/document.xml":
-                        text = replace_parameter_advice_block(text)
+                        text = insert_sdk_traffic(replace_parameter_advice_block(text))
                     for placeholder, value in replacements.items():
                         text = text.replace(placeholder, value)
                     text = placeholder_re.sub("", text)
@@ -1221,7 +1255,10 @@ def main(argv=None):
         out_docx = pathlib.Path(args.out_docx).expanduser() if args.out_docx else run_dir / "performance-bottleneck-report.docx"
         template = pathlib.Path(args.template).expanduser() if args.template else default_template_for_lang(lang)
         values = build_placeholder_values(run_dir, lang)
+        traffic = load_sdk_traffic(run_dir, read_jsonl(run_dir / "stress.jsonl"))
+        values["sdk_traffic_view"] = sdk_traffic_presentation(traffic, lang)
         render_docx_template(template, out_docx, values)
+        out_docx.with_suffix(".sdk-traffic.json").write_text(json.dumps(traffic, ensure_ascii=False, indent=2) + "\n")
     except Exception as exc:
         print(f"generate_perf_word_report.py: {exc}", file=sys.stderr)
         return 1

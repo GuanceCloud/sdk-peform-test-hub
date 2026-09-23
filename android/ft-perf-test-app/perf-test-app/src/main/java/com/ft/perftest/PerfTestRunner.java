@@ -80,6 +80,7 @@ class PerfTestRunner {
     private volatile OkHttpClient baselineHttpClient;
     private volatile OkHttpClient sdkHttpClient;
     private PerfScenarioPlan.Case activeCase;
+    private SdkTrafficMonitor sdkTraffic;
 
     PerfTestRunner(Context context, PerfConfig config, Listener listener) {
         this.appContext = context.getApplicationContext();
@@ -136,6 +137,11 @@ class PerfTestRunner {
             resourceSampler.start();
             safeShutdownSdk();
 
+            sdkTraffic = new SdkTrafficMonitor();
+            sdkTraffic.start(appContext);
+            listener.onProgress(sdkTraffic.isActive() ? "SDK traffic diagnostics enabled (HTTP body bytes)"
+                    : "SDK traffic diagnostics unavailable; see sdk_diagnostics.json");
+
             if (mode == Mode.ALL || mode == Mode.COMPATIBILITY) {
                 resourceSampler.setScenario("compatibility");
                 listener.onProgress("Running compatibility cases");
@@ -172,6 +178,7 @@ class PerfTestRunner {
             summary.put("stress_scenarios", stressScenarios);
             summary.put("stress_generated_count", stressGenerated);
             summary.put("resource_summary", resourceSummary);
+            summary.put("sdk_diagnostics", sdkTraffic.finish(store));
             summary.put("result_files", store.fileList());
             store.writeJson("summary.json", summary);
             safeShutdownSdk();
@@ -183,12 +190,15 @@ class PerfTestRunner {
             safeShutdownSdk();
             if (store != null) {
                 try {
+                    if (sdkTraffic != null) sdkTraffic.finish(store);
                     store.writeJson("summary.json", new JSONObject().put("run_id", store.getRunId()).put("status", "failed")
                             .put("reason", "Execution failed; inspect app diagnostics"));
                 } catch (Exception ignored) { }
             }
             String runId = store == null ? "" : store.getRunId();
             listener.onRunFailed("Run failed " + runId + ": " + throwable.getMessage(), throwable);
+        } finally {
+            sdkTraffic = null;
         }
     }
 
@@ -231,6 +241,8 @@ class PerfTestRunner {
         run.put("native_version", FTSdk.NATIVE_VERSION);
         run.put("session_replay_version", FTSdk.SESSION_REPLAY_VERSION);
         run.put("plugin_version", FTSdk.PLUGIN_VERSION);
+        run.put("diagnostics_version", BuildConfig.DIAGNOSTICS_VERSION);
+        run.put("sdk_traffic_collection", "enabled; completion-attributed HTTP bodies; caller process; includes collector overhead");
         run.put("start_time_ms", startMs);
         run.put("device", DeviceSnapshot.collect(appContext));
         run.put("environment", DeviceSnapshot.environment(appContext));
@@ -377,6 +389,7 @@ class PerfTestRunner {
         start.put("tags", scenarioTags(ratePerSecond, threadCount));
         store.appendJsonLine("stress.jsonl", start);
 
+        JSONObject trafficStart = sdkTraffic.snapshot();
         long started = SystemClock.elapsedRealtime();
         AtomicInteger generated = new AtomicInteger();
         AtomicInteger errors = new AtomicInteger();
@@ -410,6 +423,7 @@ class PerfTestRunner {
         }, () -> maybeWriteStressSample(store, scenario, ratePerSecond, threadCount, generated.get(), errors.get(),
                 logGenerated.get(), rumActionGenerated.get(), rumResourceGenerated.get(), rumErrorGenerated.get(),
                 lastSample, measurementPhase, load));
+        JSONObject trafficEnd = sdkTraffic.snapshot();
         long elapsedMs = Math.max(1, SystemClock.elapsedRealtime() - started);
         resourceSampler.setPhase("drain");
         int count = generated.get();
@@ -417,6 +431,7 @@ class PerfTestRunner {
         complete.put("tags", scenarioTags(ratePerSecond, threadCount));
         complete.put("actual_rate_per_second", count * 1000.0 / elapsedMs);
         complete.put("duration_ms", elapsedMs);
+        complete.put("sdk_traffic_window", new JSONObject().put("start", trafficStart).put("end", trafficEnd));
         complete.put("error_count", errors.get());
         complete.put("log_count", logGenerated.get());
         complete.put("rum_action_count", rumActionGenerated.get());

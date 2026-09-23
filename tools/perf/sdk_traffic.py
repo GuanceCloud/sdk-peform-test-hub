@@ -1,0 +1,319 @@
+"""Normalize Android FTDiagnostics snapshots once for HTML and Word reports.
+
+Transport completions own their entire observed body count. Rates are window
+averages, never instantaneous bandwidth. No delivery verdict is inferred.
+"""
+import json
+import math
+from collections import Counter
+from html import escape
+
+CHANNELS = ('log', 'rum', 'replay', 'other')
+
+
+def number(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def aggregate_window(window):
+    """Sum observed TX + RX once, retaining missing coverage instead of filling zeros."""
+    observed = []
+    missing = []
+    for row in window['rows']:
+        for direction in ('tx', 'rx'):
+            metric = row[direction]
+            samples, attempts = metric['sample_count'], row['completed_attempts']
+            if (number(metric['observed_bytes']) and number(samples) and samples > 0
+                    and number(attempts) and samples <= attempts):
+                observed.append(metric['observed_bytes'])
+            if metric['value'] is None:
+                missing.append(row['channel'] + '.' + direction)
+    value = sum(observed) if observed and not window['error'] else None
+    partial = bool(missing or window['incomplete'] or window['in_flight_uploads'])
+    duration = window['duration_ms']
+    return {'observed_total_bytes': value,
+            'observed_average_bytes_per_second': value * 1000 / duration
+                if value is not None and number(duration) and duration > 0 else None,
+            'total_bytes': value if not partial else None,
+            'status': 'unavailable' if value is None else 'partial' if partial else 'complete',
+            'missing_components': missing, 'method': 'sum_observed_tx_rx_across_channels',
+            'duration_ms': duration}
+
+
+def normalize_window(label, end, start=None, duration_ms=None, error=None):
+    duration_ms = duration_ms if number(duration_ms) else None
+    end = end if isinstance(end, dict) else {}
+    start = start if isinstance(start, dict) else {}
+    valid = end.get('schema_version') == 1 and isinstance(end.get('counters'), dict)
+    if start:
+        valid = valid and start.get('schema_version') == 1 and isinstance(start.get('counters'), dict) and bool(end.get('session_id')) and end.get('session_id') == start.get('session_id')
+    before, after = start.get('counters', {}), end.get('counters', {})
+
+    def delta(key):
+        a, b = before.get(key, 0), after.get(key)
+        return b - a if valid and number(a) and number(b) and b >= a else None
+
+    rows = []
+    for channel in CHANNELS:
+        prefix = channel + '.upload_end.'
+        attempts = delta(prefix + 'observations')
+        row = {'channel': channel, 'completed_attempts': attempts}
+        for direction, field in (('tx', 'request_body_bytes'), ('rx', 'response_body_bytes')):
+            observed, samples = delta(prefix + field), delta(prefix + field + '.samples')
+            reason = None
+            if not valid:
+                reason = 'Missing or incompatible diagnostic snapshot'
+            elif error:
+                reason = 'Collector error: ' + error
+            elif observed is None or samples is None or samples <= 0:
+                reason = 'No valid body-byte observation'
+            elif attempts is None or samples != attempts:
+                reason = 'Some completed attempts lack body-byte observations'
+            value = observed if reason is None else None
+            row[direction] = {'value': value, 'unit': 'bytes', 'observed_bytes': observed,
+                              'sample_count': samples, 'availability_reason': reason,
+                              'average_bytes_per_second': value * 1000 / duration_ms if value is not None and number(duration_ms) and duration_ms > 0 else None}
+        rows.append(row)
+    result = {'label': label, 'duration_ms': duration_ms, 'rows': rows,
+            'incomplete': end.get('incomplete'), 'in_flight_uploads': end.get('in_flight_uploads'),
+            'omitted_records': end.get('omitted_records'), 'error': error or end.get('last_error'),
+            'state': end.get('state', 'unavailable'), 'measurement': 'exploratory',
+            'scope': 'sdk_transport_body_bytes_caller_process',
+            'source': 'FTDiagnostics schema 1 counters', 'method': 'completion_attributed_counter_difference'}
+    result['aggregate'] = aggregate_window(result)
+    return result
+
+
+def load_sdk_traffic(run_dir, stress):
+    path = run_dir / 'sdk_diagnostics.json'
+    envelope = json.loads(path.read_text()) if path.exists() else {}
+    if envelope and envelope.get('schema_version') != 1:
+        envelope = {'error': 'unsupported_export_schema'}
+    run_path = run_dir / 'run.json'
+    run = json.loads(run_path.read_text()) if run_path.exists() else {}
+    if envelope.get('run_id') and envelope['run_id'] != run.get('run_id'):
+        envelope = {'error': 'export_run_identity_mismatch'}
+    windows = [normalize_window('whole_session', envelope.get('summary'), duration_ms=envelope.get('duration_ms'), error=envelope.get('error'))]
+    for event in stress:
+        window = event.get('sdk_traffic_window')
+        if not isinstance(window, dict):
+            continue
+        start, end = window.get('start', {}), window.get('end', {})
+        a, b = start.get('elapsed_realtime_ms'), end.get('elapsed_realtime_ms')
+        duration = b - a if number(a) and number(b) and b >= a else None
+        label = str(event.get('case_id', event.get('scenario', 'unknown'))) + ' / ' + str(event.get('measurement_phase', 'unknown'))
+        initial = start.get('summary')
+        error = None if isinstance(initial, dict) and initial.get('schema_version') == 1 and initial.get('session_id') else 'window_start_unavailable'
+        if event.get('run_id', run.get('run_id')) != run.get('run_id'):
+            error = 'window_run_identity_mismatch'
+        normalized = normalize_window(label, end.get('summary'), start.get('summary'), duration, error)
+        normalized.update(phase=event.get('measurement_phase'),
+                          case_id=event.get('case_id', event.get('scenario', 'unknown')),
+                          repetition=event.get('repetition'))
+        windows.append(normalized)
+    model = {'schema_version': 1, 'collector_version': envelope.get('collector_version'), 'windows': windows,
+             'synthetic': run.get('synthetic') is True}
+    sample_path = run_dir / 'resource_samples.jsonl'
+    samples = [json.loads(line) for line in sample_path.read_text().splitlines() if line.strip()] if sample_path.exists() else []
+    summary_path = run_dir / 'resource_summary.json'
+    resources = json.loads(summary_path.read_text()) if summary_path.exists() else {}
+    model['scenario_totals'] = scenario_totals(model, stress, samples, resources, run.get('run_id'))
+    return model
+
+
+def scenario_totals(model, stress, samples, resources, run_id):
+    """Match measured UID and SDK evidence by exact case identity, never by tier alone."""
+    events = [event for event in stress if event.get('phase') == 'complete'
+              and event.get('measurement_phase', 'measured') == 'measured'
+              and event.get('run_id', run_id) == run_id]
+    case_counts = Counter(event.get('case_id', event.get('scenario')) for event in events)
+    windows = {(w['case_id'], w.get('repetition')): w for w in model['windows'] if w.get('phase') == 'measured'}
+    result = []
+    def unavailable(reason):
+        return {'value': None, 'status': 'unavailable', 'reason': reason}
+    for scenario, label in (('baseline', 'baseline'), ('sdk_light', 'light'), ('sdk_medium', 'medium')):
+        cases = [event for event in events if event.get('scenario') == scenario]
+        if not cases:
+            result.append({'label': label, 'case_id': None, 'scenario': scenario,
+                           'metrics': {key: unavailable('Scenario not collected') for key in ('uid', 'rum', 'log', 'replay')}})
+        for event in cases:
+            case_id = event.get('case_id', scenario)
+            metrics = {}
+            matched = [row for row in samples if row.get('scenario') == case_id and row.get('phase') == 'measured'
+                       and row.get('run_id', run_id) == run_id
+                       and number(row.get('sample_interval_ms')) and row['sample_interval_ms'] > 0]
+            valid = [row for row in matched if number(row.get('network_uid_rx_bytes_delta'))
+                     and number(row.get('network_uid_tx_bytes_delta'))]
+            if case_counts[case_id] != 1:
+                metrics['uid'] = unavailable('Ambiguous repeated case identity')
+            elif valid:
+                metrics['uid'] = {'value': sum(row['network_uid_rx_bytes_delta'] + row['network_uid_tx_bytes_delta'] for row in valid),
+                                  'status': 'complete' if len(valid) == len(matched) else 'partial',
+                                  'coverage_ms': sum(row['sample_interval_ms'] for row in valid),
+                                  'source': 'resource_samples.jsonl measured UID deltas'}
+            elif not samples:
+                recorded = resources.get('scenario_summaries', {}).get(case_id, {})
+                value = recorded.get('network_uid_total_bytes_delta_sum')
+                coverage = recorded.get('network_uid_coverage_ms')
+                duration = recorded.get('coverage_ms')
+                if recorded.get('phase') == 'measured' and number(value) and number(coverage) and coverage > 0:
+                    metrics['uid'] = {'value': value, 'coverage_ms': coverage,
+                                      'status': 'complete' if number(duration) and coverage == duration else 'partial',
+                                      'source': 'resource_summary.json measured UID total'}
+                else:
+                    metrics['uid'] = unavailable('No valid measured UID total')
+            else:
+                metrics['uid'] = unavailable('No valid measured UID samples')
+            window = windows.get((case_id, event.get('repetition'))) if case_counts[case_id] == 1 else None
+            for channel in ('rum', 'log', 'replay'):
+                row = next((r for r in window['rows'] if r['channel'] == channel), None) if window else None
+                if row:
+                    aggregate = aggregate_window({**window, 'rows': [row]})
+                    metrics[channel] = {'value': aggregate['observed_total_bytes'], 'status': aggregate['status'],
+                                        'missing_components': aggregate['missing_components'], 'duration_ms': window['duration_ms'],
+                                        'source': 'FTDiagnostics measured TX + RX bodies'}
+                else:
+                    metrics[channel] = unavailable('No unambiguous measured SDK window')
+            case_label = label if case_id == scenario else str(case_id).replace('sdk_light', 'light').replace('sdk_medium', 'medium')
+            if event.get('repetition') is not None and case_id == scenario:
+                case_label += ' [r' + str(event['repetition']) + ']'
+            result.append({'label': case_label, 'case_id': case_id, 'scenario': scenario,
+                           'repetition': event.get('repetition'), 'metrics': metrics})
+    return result
+
+
+def traffic_totals_chart(model, lang):
+    groups = model.get('scenario_totals', [])
+    preview_note = ('合成数据预览，仅验证展示，不作为性能结论。' if lang == 'zh' else 'Synthetic preview only; not performance evidence. ') if model.get('synthetic') else ''
+    return {'title': '各场景总流量对比：UID / RUM / Log / Replay' if lang == 'zh' else 'Scenario traffic totals: UID / RUM / Log / Replay',
+            'labels': [group['label'] for group in groups], 'unit': 'bytes',
+            'note': preview_note + ('每组均为正式测量阶段的发送 + 接收。UID 是应用整体网络流量；RUM、Log、Replay 是 SDK HTTP 正文字节，统计范围不同，不能相加后与 UID 作等式对照。SDK 字节按请求完成时刻归属，采样边界也略有差异。≥ 表示仅已知部分，N/A 表示未采集或无有效观测；baseline 未观测到 SDK 字节时保留 N/A。'
+                     if lang == 'zh' else 'Measured-phase TX + RX. UID covers all application UID traffic; RUM, Log and Replay cover SDK HTTP bodies. Their scopes differ and do not form an accounting equality with UID. SDK bytes are completion-attributed and sampling boundaries can differ slightly. ≥ marks a known subtotal; N/A means uncollected or unavailable, including unobserved baseline SDK bytes.'),
+            'series': [{'label': label, 'color': color,
+                        'values': [group['metrics'][key]['value'] for group in groups],
+                        'partial': [group['metrics'][key]['status'] == 'partial' for group in groups]}
+                       for key, label, color in (('uid', 'UID', '#64748b'), ('rum', 'RUM', '#0891b2'),
+                                                 ('log', 'Log', '#059669'), ('replay', 'Replay', '#7c3aed'))]}
+
+
+def comparison_charts(model, lang):
+    """One total and one average per measured case; repeats stay independent."""
+    def tr(en, zh):
+        return zh if lang == 'zh' else en
+    windows = [window for window in model['windows'] if window.get('phase') == 'measured']
+    labels, aggregates = [], []
+    for window in windows:
+        case = str(window['case_id'])
+        if window.get('repetition') is not None:
+            case += ' [r' + str(window['repetition']) + ']'
+        if window['aggregate']['status'] == 'partial':
+            case += ' *'
+        labels.append(case)
+        aggregates.append(window['aggregate'])
+    note = tr(
+        'Measured phase only. SDK traffic combines observed sent and received HTTP body bytes across all channels. * means a known subtotal: missing bytes are not treated as zero. N/A means no usable observation. Repetitions remain separate.',
+        '仅统计各场景正式测量阶段。SDK 流量合并所有通道已观测到的发送和接收正文。* 表示数据不完整、仅为已知部分，缺失字节不按零计算；N/A 表示无有效观测。各次重复运行分别展示。')
+    charts = []
+    for key, unit, title in (
+            ('observed_total_bytes', 'bytes', tr('SDK traffic by test scenario', '各测试场景 SDK 流量总量')),
+            ('observed_average_bytes_per_second', 'B/s', tr('Average SDK traffic rate by test scenario', '各测试场景 SDK 平均流速'))):
+        detail = tr('Average rate = observed traffic / window duration; attributed at completion, not instantaneous speed.', '平均流速 = 已观测流量 ÷ 测量时长；按请求完成时刻归属，不代表瞬时流速。') if unit == 'B/s' else tr('Totals are attributed at request completion and depend on the recorded window duration.', '总量按请求完成时刻归属，受记录的测量窗口时长影响。')
+        charts.append({'title': title, 'labels': labels, 'unit': unit, 'note': note + ' ' + detail,
+                       'series': [{'label': tr('Observed SDK traffic (TX + RX)', 'SDK 已观测流量（收 + 发）')
+                                   if unit == 'bytes' else tr('Observed average rate', 'SDK 已观测平均流速'),
+                                   'color': '#0891b2' if unit == 'bytes' else '#2563eb',
+                                   'values': [aggregate[key] for aggregate in aggregates]}]})
+    return charts
+
+
+def aggregate_presentation(window, lang):
+    def tr(en, zh):
+        return zh if lang == 'zh' else en
+    def quantity(value, rate=False):
+        if not number(value):
+            return 'N/A'
+        units = ('B', 'KiB', 'MiB', 'GiB')
+        index = 0
+        while value >= 1024 and index < len(units) - 1:
+            value /= 1024
+            index += 1
+        return f'{value:,.2f} {units[index]}' + ('/s' if rate else '')
+    aggregate = window['aggregate']
+    prefix = '≥ ' if aggregate['status'] == 'partial' else ''
+    status = {'partial': tr('Partial observation; known subtotal', '数据不完整，仅为已知部分'),
+              'complete': tr('Complete byte observations', '字节观测完整'),
+              'unavailable': tr('No usable byte observations', '无有效字节观测')}[aggregate['status']]
+    duration = aggregate['duration_ms']
+    return {'total_label': tr('SDK traffic total', 'SDK 流量总量'),
+            'total': prefix + quantity(aggregate['observed_total_bytes']),
+            'rate_label': tr('Average SDK traffic rate', 'SDK 平均流速'),
+            'rate': (prefix if number(aggregate['observed_average_bytes_per_second']) else '') + quantity(aggregate['observed_average_bytes_per_second'], True),
+            'duration_label': tr('Observation duration', '统计时长'),
+            'duration': f'{duration / 1000:,.2f} s' if number(duration) else 'N/A',
+            'status': status}
+
+
+def render_overview(model, lang):
+    if not model['windows']:
+        return ''
+    view = aggregate_presentation(model['windows'][0], lang)
+    title = '测试全程 SDK 流量' if lang == 'zh' else 'SDK traffic over the full test'
+    note = ('统计诊断开启至停止的整个测试窗口，包含初始化、预热及收尾。总量 = 各通道已观测发送 + 接收；平均流速 = 总量 ÷ 统计时长。仅统计 SDK HTTP 正文，不含 HTTP 头及 TLS/TCP 开销。'
+            if lang == 'zh' else 'Entire diagnostic observation window, including setup, warmup and finalization. Total = observed sent + received bytes across all channels; average rate = total / duration. SDK HTTP bodies only; excludes headers and TLS/TCP overhead.')
+    cards = ''.join('<div class="metric-card"><div class="metric-label">' + escape(view[key + '_label'])
+                    + '</div><div class="metric-value">' + escape(view[key]) + '</div></div>'
+                    for key in ('total', 'rate', 'duration'))
+    return ('<section class="sdk-traffic-overview"><h3>' + escape(title) + '</h3><p>' + escape(note)
+            + '</p><div class="metric-grid">' + cards + '</div><p class="data-note">'
+            + escape(view['status']) + '</p></section>')
+
+
+def presentation(model, lang):
+    def tr(en, zh):
+        return zh if lang == 'zh' else en
+    def fmt(value):
+        return f'{value:,.2f}' if number(value) else 'N/A'
+    note = tr(
+        'Caller-process SDK HTTP bodies only; excludes workload requests, headers and TLS/TCP overhead. Bytes are attributed at completion; B/s is a window average, not a peak. Whole session includes setup, warmup and drain; phase windows remain separate and may include earlier in-flight uploads or cached data. Missing observations are N/A. Inspect sdk-diagnostics/events.jsonl for byte_source and byte_availability. Incomplete sessions retain observed counters but cannot establish complete traffic. Collector overhead is included. Transport success does not prove ingestion.',
+        '仅统计当前进程 SDK HTTP 正文，不包含业务请求、头部和 TLS/TCP 开销。字节归入完成时刻；B/s 是窗口均值，不是峰值。整段会话包含初始化、预热和收尾；各阶段独立展示，可能包含此前在途上传或缓存数据。缺失观测显示 N/A。字节来源和可用性详见 sdk-diagnostics/events.jsonl 的 byte_source、byte_availability。不完整会话保留已观测计数，但不能证明完整流量。结果包含采集器开销。传输成功不证明服务端入库。')
+    windows = []
+    for window in model['windows']:
+        rows, reasons = [], {}
+        for row in window['rows']:
+            cells = [row['channel']]
+            for direction in ('tx', 'rx'):
+                metric = row[direction]
+                cells.append(fmt(metric['value']) + ' B / ' + fmt(metric['average_bytes_per_second']) + ' B/s')
+                if metric['availability_reason']:
+                    reasons.setdefault(metric['availability_reason'], []).append(row['channel'] + ' ' + direction.upper())
+            cells += [fmt(row['completed_attempts']), fmt(row['tx']['sample_count']) + ' / ' + fmt(row['rx']['sample_count'])]
+            rows.append(cells)
+        label = tr('Whole session', '整段会话') if window['label'] == 'whole_session' else window['label']
+        status = f"{window['state']}; duration_ms={fmt(window['duration_ms'])}; incomplete={window['incomplete']}; in_flight={window['in_flight_uploads']}; omitted={window['omitted_records']}; error={window['error']}"
+        aggregate = aggregate_presentation(window, lang)
+        overview = ' | '.join([aggregate['total_label'] + ': ' + aggregate['total'],
+                               aggregate['rate_label'] + ': ' + aggregate['rate'], aggregate['status']])
+        windows.append({'label': label, 'status': status, 'overview': overview, 'rows': rows, 'reasons': '; '.join(reason + ': ' + ', '.join(channels) for reason, channels in reasons.items())})
+    totals = traffic_totals_chart(model, lang)
+    comparison_rows = []
+    for index, label in enumerate(totals['labels']):
+        cells = [label]
+        for series in totals['series']:
+            value = series['values'][index]
+            cells.append(('≥ ' if series['partial'][index] else '') + fmt(value) + (' B' if number(value) else ''))
+        comparison_rows.append(cells)
+    return {'title': tr('SDK transport traffic', 'SDK 传输流量'), 'note': note,
+            'comparison': {'title': totals['title'], 'note': totals['note'],
+                           'headers': [tr('Scenario', '场景'), 'UID', 'RUM', 'Log', 'Replay'], 'rows': comparison_rows},
+            'headers': [tr('Channel', '通道'), tr('TX total / average', '发送总量 / 均值'), tr('RX total / average', '接收总量 / 均值'), tr('Completed attempts', '已完成请求'), tr('TX / RX samples', '发送 / 接收样本数')], 'windows': windows}
+
+
+def render_html(model, lang):
+    view = presentation(model, lang)
+    detail_title = '收发方向与通道明细' if lang == 'zh' else 'Direction and channel details'
+    output = ['<details class="sdk-traffic-details"><summary>' + detail_title + '</summary><h3>' + escape(view['title']) + '</h3><p>' + escape(view['note']) + '</p>']
+    for window in view['windows']:
+        output.append('<h4>' + escape(window['label']) + '</h4><p>' + escape(window['overview']) + '</p><p>' + escape(window['status']) + '</p><table><tr>' + ''.join('<th>' + escape(h) + '</th>' for h in view['headers']) + '</tr>')
+        output.extend('<tr>' + ''.join('<td>' + escape(cell) + '</td>' for cell in row) + '</tr>' for row in window['rows'])
+        output.append('</table><p>' + escape(window['reasons']) + '</p>')
+    return ''.join(output) + '</details>'

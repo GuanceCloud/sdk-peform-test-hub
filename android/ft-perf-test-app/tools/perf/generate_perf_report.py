@@ -12,6 +12,9 @@ from datetime import datetime
 REPORT_STYLE = pathlib.Path(__file__).with_name("report.css").read_text(encoding="utf-8")
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / "tools" / "perf"))
+from sdk_traffic import (load_sdk_traffic, comparison_charts as sdk_traffic_comparison_charts,
+                         render_html as sdk_traffic_html, render_overview as sdk_traffic_overview,
+                         traffic_totals_chart)
 from measurement_contract import android_resource_summary, contract, duration_statistics, GENERATOR_VERSION
 
 RUN_MARKER_FILES = (
@@ -827,7 +830,7 @@ def sorted_completed_items(completed):
     )
 
 
-def build_grouped_bar_chart(title, labels, series, y_formatter, note=""):
+def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_missing=False):
     prepared = []
     all_values = []
     for item in series:
@@ -837,12 +840,15 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note=""):
             values.append(value)
             if value is not None:
                 all_values.append(value)
-        if any(value is not None for value in values):
+        if show_missing or any(value is not None for value in values):
             prepared.append({**item, "values": values})
     if not labels or not prepared or not all_values:
+        if show_missing:
+            return (f'<div class="chart-card"><h4>{html.escape(title)}</h4><p>N/A</p>'
+                    f'<p class="chart-note">{html.escape(note)}</p></div>')
         return ""
 
-    width = 1040
+    width = max(1040, len(labels) * (300 if len(prepared) >= 4 else 190)) if show_missing else 1040
     height = 330
     left = 76
     right = 24
@@ -865,7 +871,8 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note=""):
     parts = [
         '<div class="chart-card">',
         f'<h4>{html.escape(title)}</h4>',
-        f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(title)}">',
+        f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(title)}"'
+        + (f' style="min-width:{width}px"' if show_missing else '') + '>',
     ]
     for i in range(5):
         value = y_min + (y_max - y_min) * i / 4
@@ -878,8 +885,8 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note=""):
     parts.append(f'<line x1="{left}" y1="{top}" x2="{left}" y2="{top + plot_height}" stroke="#c9ced6" stroke-width="1"/>')
 
     group_width = plot_width / len(labels)
-    bar_gap = 6
-    bar_width = max(5, min(30, (group_width - 18) / len(prepared) - bar_gap))
+    bar_gap = 22 if show_missing and len(prepared) >= 4 else 6
+    bar_width = max(5, min(42 if show_missing else 30, (group_width - 18) / len(prepared) - bar_gap))
     total_bar_width = len(prepared) * bar_width + (len(prepared) - 1) * bar_gap
 
     for label_index, label in enumerate(labels):
@@ -888,9 +895,11 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note=""):
         parts.append(svg_text(center_x, top + plot_height + 27, label, size=10, color="#3c4043", anchor="middle"))
         for series_index, item in enumerate(prepared):
             value = item["values"][label_index] if label_index < len(item["values"]) else None
-            if value is None:
-                continue
             x = group_left + series_index * (bar_width + bar_gap)
+            if value is None:
+                if show_missing:
+                    parts.append(svg_text(x + bar_width / 2, zero_y - 6, "N/A", size=9, anchor="middle"))
+                continue
             y = y_pos(max(value, 0))
             zero = y_pos(0)
             height_px = abs(zero - y_pos(value))
@@ -898,10 +907,15 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note=""):
                 height_px = 1
             if value < 0:
                 y = zero
+            partial = item.get('partial', [])
+            value_text = ('≥ ' if label_index < len(partial) and partial[label_index] else '') + y_formatter(value)
+            tooltip = f'{label} · {item["label"]}: {value_text}'
             parts.append(
                 f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_width:.1f}" height="{height_px:.1f}" '
-                f'rx="2" fill="{item["color"]}"/>'
+                f'rx="2" fill="{item["color"]}"><title>{html.escape(tooltip)}</title></rect>'
             )
+            if show_missing:
+                parts.append(svg_text(x + bar_width / 2, y - 8, value_text, size=11, anchor="middle"))
 
     parts.append("</svg>")
     parts.append('<div class="legend">')
@@ -915,6 +929,17 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note=""):
         parts.append(f'<p class="chart-note">{html.escape(note)}</p>')
     parts.append("</div>")
     return "\n".join(parts)
+
+
+def build_sdk_traffic_charts(model, lang):
+    charts = []
+    for chart in [traffic_totals_chart(model, lang), *sdk_traffic_comparison_charts(model, lang)[1:]]:
+        formatter = fmt_bytes_per_sec if chart['unit'] == 'B/s' else fmt_bytes
+        charts.append(build_grouped_bar_chart(chart['title'], chart['labels'], chart['series'],
+                                              formatter, chart['note'], show_missing=True))
+    return ('<section class="sdk-traffic-report">' + sdk_traffic_overview(model, lang)
+            + '<div class="chart-grid sdk-traffic-charts">' + '\n'.join(charts) + '</div>'
+            + sdk_traffic_html(model, lang) + '</section>')
 
 
 def build_stress_charts(stress_rows, lang):
@@ -1448,6 +1473,8 @@ def main(argv=None):
                    "duration_statistics": [{"scenario": row.get("scenario"), "case_id": row.get("case_id", row.get("scenario")),
                                             "repetition": row.get("repetition"), **duration_statistics(row, "android")}
                                            for row in stress if row.get("phase") == "complete"]}
+    sdk_traffic = load_sdk_traffic(run_dir, stress)
+    measurement["sdk_traffic"] = sdk_traffic
     (out.parent / "report_measurement.json").write_text(json.dumps(measurement, ensure_ascii=False, indent=2) + "\n")
     measurement_note = local_text(lang,
         "CPU uses all recorded cores; CPU deltas use pp. V1 resource means use measured interval weights; legacy data retains its recorded aggregation. Missing SDK-only timings are N/A. Sequential scenarios do not prove isolated SDK overhead.",
@@ -1550,6 +1577,7 @@ def main(argv=None):
   <h2>{html.escape(tr(lang, "resource_evidence"))}</h2>
   <h3>{html.escape(tr(lang, "scenario_comparison"))}</h3>
   {resource_compare_charts}
+  {build_sdk_traffic_charts(sdk_traffic, lang)}
   <h3>{html.escape(tr(lang, "estimated_overhead"))}</h3>
   {overhead_charts}
   <h3>{html.escape(tr(lang, "time_series"))}</h3>

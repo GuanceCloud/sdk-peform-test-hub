@@ -1,0 +1,230 @@
+import json
+import copy
+import importlib.util
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from zipfile import ZipFile
+from xml.etree import ElementTree as ET
+
+from sdk_traffic import load_sdk_traffic, normalize_window, presentation, comparison_charts, scenario_totals, traffic_totals_chart
+
+ROOT = Path(__file__).resolve().parents[2]
+RENDERERS = ROOT / 'android/ft-perf-test-app/tools/perf'
+
+
+def snapshot(tx=120, rx=20, attempts=2, samples=2):
+    return {'schema_version': 1, 'session_id': 'synthetic-session', 'state': 'active',
+            'incomplete': False, 'in_flight_uploads': 0, 'omitted_records': 0,
+            'counters': {'log.upload_end.observations': attempts,
+                         'log.upload_end.request_body_bytes': tx,
+                         'log.upload_end.request_body_bytes.samples': samples,
+                         'log.upload_end.response_body_bytes': rx,
+                         'log.upload_end.response_body_bytes.samples': samples}}
+
+
+class SdkTrafficTests(unittest.TestCase):
+    def test_four_bar_totals_join_exact_cases_and_preserve_missing(self):
+        events, samples, windows = [], [], []
+        for scenario, uid in [('sdk_medium', 3000), ('baseline', 1000), ('sdk_light', 2000)]:
+            events.append({'phase': 'complete', 'measurement_phase': 'measured', 'scenario': scenario,
+                           'case_id': scenario, 'repetition': 1})
+            samples.append({'phase': 'measured', 'scenario': scenario, 'sample_interval_ms': 1000,
+                            'network_uid_rx_bytes_delta': uid / 4, 'network_uid_tx_bytes_delta': uid * 3 / 4})
+            window = normalize_window(scenario, snapshot(), duration_ms=1000)
+            window.update(phase='measured', case_id=scenario, repetition=1)
+            windows.append(window)
+        # Warmup does not contribute to UID totals.
+        samples.append(dict(samples[0], phase='warmup', network_uid_rx_bytes_delta=999999))
+        model = {'windows': windows}
+        model['scenario_totals'] = scenario_totals(model, events, samples, {}, None)
+        chart = traffic_totals_chart(model, 'zh')
+        self.assertEqual(chart['labels'], ['baseline [r1]', 'light [r1]', 'medium [r1]'])
+        self.assertEqual([s['label'] for s in chart['series']], ['UID', 'RUM', 'Log', 'Replay'])
+        self.assertEqual(chart['series'][0]['values'], [1000, 2000, 3000])
+        self.assertEqual(chart['series'][1]['values'], [None, None, None])
+        self.assertEqual(chart['series'][2]['values'], [140, 140, 140])
+        # Reusing a case ID cannot silently associate pooled UID data with repeats.
+        events.append(dict(events[-1], repetition=2))
+        groups = scenario_totals(model, events, samples, {}, None)
+        self.assertTrue(all(g['metrics']['uid']['value'] is None for g in groups if g['scenario'] == 'sdk_light'))
+
+    def test_four_bar_partial_uid_and_sdk_and_missing_scenarios(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            events = self.make_fixture(root)
+            end = events[0]['sdk_traffic_window']['end']['summary']
+            end['counters'].pop('log.upload_end.response_body_bytes')
+            end['counters'].pop('log.upload_end.response_body_bytes.samples')
+            model = load_sdk_traffic(root, events)
+            samples = [{'scenario': 'sdk_light.r1', 'phase': 'measured', 'sample_interval_ms': 1000,
+                        'network_uid_rx_bytes_delta': rx, 'network_uid_tx_bytes_delta': 80} for rx in (20, None)]
+            model['scenario_totals'] = scenario_totals(model, events, samples, {}, 'synthetic-traffic')
+            chart = traffic_totals_chart(model, 'en')
+            self.assertEqual(chart['series'][0]['values'], [None, 100, None])
+            self.assertTrue(chart['series'][0]['partial'][1])
+            self.assertEqual(chart['series'][2]['values'][1], 100)
+            self.assertTrue(chart['series'][2]['partial'][1])
+            self.assertIsNone(chart['series'][3]['values'][1])
+
+    def test_aggregate_sums_both_directions_and_all_channels_once(self):
+        end = snapshot()
+        for channel in ('rum', 'replay', 'other'):
+            end['counters'].update({key.replace('log.', channel + '.'): value
+                                    for key, value in snapshot()['counters'].items()})
+        result = normalize_window('whole_session', end, duration_ms=2000)['aggregate']
+        self.assertEqual(result['total_bytes'], 560)
+        self.assertEqual(result['observed_average_bytes_per_second'], 280)
+        self.assertEqual(result['status'], 'complete')
+
+    def test_aggregate_partial_values_are_never_complete_totals(self):
+        end = snapshot()
+        end['counters'].pop('log.upload_end.response_body_bytes')
+        end['counters'].pop('log.upload_end.response_body_bytes.samples')
+        result = normalize_window('whole_session', end, duration_ms=2000)['aggregate']
+        self.assertEqual(result['observed_total_bytes'], 120)
+        self.assertEqual(result['observed_average_bytes_per_second'], 60)
+        self.assertIsNone(result['total_bytes'])
+        self.assertEqual(result['status'], 'partial')
+        self.assertIn('log.rx', result['missing_components'])
+
+    def test_aggregate_unavailable_zero_invalid_duration_and_error(self):
+        self.assertIsNone(normalize_window('missing', {})['aggregate']['observed_total_bytes'])
+        zero = normalize_window('zero', snapshot(0, 0), duration_ms=1000)['aggregate']
+        self.assertEqual(zero['observed_total_bytes'], 0)
+        self.assertEqual(zero['observed_average_bytes_per_second'], 0)
+        self.assertIsNone(normalize_window('no-time', snapshot(), duration_ms=0)['aggregate']['observed_average_bytes_per_second'])
+        self.assertIsNone(normalize_window('error', snapshot(), error='collector_error')['aggregate']['observed_total_bytes'])
+
+    def test_chart_projection_excludes_warmup_preserves_repetitions_and_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            events = self.make_fixture(root)
+            events[0]['repetition'] = 1
+            warmup = copy.deepcopy(events[0])
+            warmup['measurement_phase'] = 'warmup'
+            repeat = copy.deepcopy(events[0])
+            repeat['repetition'] = 2
+            repeat['sdk_traffic_window']['end']['summary'] = snapshot(120, 20, 4, 4)
+            charts = comparison_charts(load_sdk_traffic(root, [warmup, *events, repeat]), 'zh')
+            self.assertEqual(len(charts), 2)
+            self.assertEqual(len(charts[0]['labels']), 2)
+            self.assertIn('[r1]', charts[0]['labels'][0])
+            self.assertIn('[r2]', charts[0]['labels'][1])
+            self.assertEqual(charts[0]['series'][0]['values'], [120, 0])
+            self.assertEqual(len(charts[0]['series']), 1)
+            self.assertNotIn('/ log', ' '.join(charts[0]['labels']))
+            self.assertEqual(charts[1]['series'][0]['values'][0], 60)
+
+    def test_chart_renderer_keeps_na_zero_and_escaped_tooltips(self):
+        spec = importlib.util.spec_from_file_location('android_traffic_report', RENDERERS / 'generate_perf_report.py')
+        renderer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(renderer)
+        html = renderer.build_grouped_bar_chart('SDK traffic', ['case <1>', 'case 2'],
+                [{'label': 'TX', 'color': '#0891b2', 'values': [0, 100]},
+                 {'label': 'RX', 'color': '#be123c', 'values': [None, None]}],
+                renderer.fmt_bytes, show_missing=True)
+        self.assertEqual(html.count('<rect '), 2)
+        self.assertEqual(html.count('>N/A</text>'), 2)
+        self.assertIn('case &lt;1&gt; · TX: 0.00 B', html)
+        self.assertIn('RX</span>', html)
+        missing = renderer.build_sdk_traffic_charts({'windows': []}, 'zh')
+        self.assertIn('各测试场景 SDK 平均流速', missing)
+        self.assertIn('N/A', missing)
+        self.assertNotIn('<rect ', missing)
+
+    def test_totals_scope_rates_and_missing_channels(self):
+        result = normalize_window('measured', snapshot(), duration_ms=2000)
+        row = result['rows'][0]
+        self.assertEqual(row['tx']['value'], 120)
+        self.assertEqual(row['rx']['average_bytes_per_second'], 10)
+        self.assertEqual(row['tx']['sample_count'], 2)
+        self.assertIsNone(result['rows'][1]['tx']['value'])
+        self.assertEqual(result['measurement'], 'exploratory')
+
+    def test_warmup_excluded_and_true_zero_kept(self):
+        row = normalize_window('measured', snapshot(120, 20, 3, 3), snapshot(), 1000)['rows'][0]
+        self.assertEqual(row['tx']['value'], 0)
+        self.assertEqual(row['completed_attempts'], 1)
+        self.assertEqual(row['tx']['sample_count'], 1)
+
+    def test_partial_missing_reset_and_wrong_session(self):
+        for after, before, error in [(snapshot(samples=1), None, None),
+                                     (snapshot(tx=-1), None, None),
+                                     (snapshot(tx=float('nan')), None, None),
+                                     (snapshot(tx=True), None, None),
+                                     (snapshot(tx=2), snapshot(), None),
+                                     (snapshot(), dict(snapshot(), session_id='other'), None),
+                                     (snapshot(), None, 'collector_error')]:
+            row = normalize_window('test', after, before, 1000, error)['rows'][0]
+            self.assertIsNone(row['tx']['value'])
+            self.assertTrue(row['tx']['availability_reason'])
+
+    def test_open_attempts_and_omitted_details_remain_visible(self):
+        end = dict(snapshot(), state='stopped', incomplete=True, in_flight_uploads=1, omitted_records=10)
+        result = normalize_window('whole_session', end, duration_ms=1000)
+        self.assertEqual(result['rows'][0]['tx']['value'], 120)
+        self.assertTrue(result['incomplete'])
+        self.assertEqual(result['omitted_records'], 10)
+        self.assertEqual(result['in_flight_uploads'], 1)
+        self.assertEqual(result['aggregate']['status'], 'partial')
+        self.assertEqual(result['aggregate']['observed_total_bytes'], 140)
+        self.assertIsNone(result['aggregate']['total_bytes'])
+
+    def make_fixture(self, root):
+        (root / 'run.json').write_text(json.dumps({'run_id': 'synthetic-traffic', 'platform': 'android', 'device': {'model': 'Synthetic fixture'}, 'config': {}}))
+        (root / 'summary.json').write_text('{"status":"completed"}')
+        (root / 'sdk_diagnostics.json').write_text(json.dumps({'schema_version': 1, 'run_id': 'synthetic-traffic', 'collector_version': '0.1.0-alpha01', 'summary': dict(snapshot(220, 40, 4, 4), state='stopped'), 'duration_ms': 4000}))
+        stress = [{'scenario': 'sdk_light', 'case_id': 'sdk_light.r1', 'phase': 'complete', 'measurement_phase': 'measured',
+                   'metric': 'scenario.completed', 'value': 20, 'duration_ms': 2000, 'tags': {'rate_per_sec': 10},
+                   'sdk_traffic_window': {'start': {'elapsed_realtime_ms': 100, 'summary': snapshot()},
+                                          'end': {'elapsed_realtime_ms': 2100, 'summary': snapshot(220, 40, 4, 4)}}}]
+        (root / 'stress.jsonl').write_text(json.dumps(stress[0]) + '\n')
+        return stress
+
+    def test_windows_reject_missing_start_and_cross_run_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stress = self.make_fixture(root)
+            stress[0]['sdk_traffic_window']['start']['summary'] = {}
+            result = load_sdk_traffic(root, stress)
+            self.assertIsNone(result['windows'][1]['rows'][0]['tx']['value'])
+            data = json.loads((root / 'sdk_diagnostics.json').read_text())
+            data['run_id'] = 'other'
+            (root / 'sdk_diagnostics.json').write_text(json.dumps(data))
+            self.assertIsNone(load_sdk_traffic(root, [])['windows'][0]['rows'][0]['tx']['value'])
+
+    def test_html_word_use_identical_model_in_both_languages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stress = self.make_fixture(root)
+            for lang in ('en', 'zh'):
+                for renderer in ('generate_perf_report.py', 'generate_perf_word_report.py'):
+                    subprocess.run([sys.executable, str(RENDERERS / renderer), str(root), '--lang', lang], check=True, capture_output=True)
+                html_model = json.loads((root / 'report_measurement.json').read_text())['sdk_traffic']
+                word_model = json.loads((root / 'performance-bottleneck-report.sdk-traffic.json').read_text())
+                self.assertEqual(html_model, word_model)
+                self.assertEqual(html_model['windows'][1]['rows'][0]['tx']['value'], 100)
+                html = (root / 'report.html').read_text()
+                xml = ZipFile(root / 'performance-bottleneck-report.docx').read('word/document.xml')
+                word = ''.join(ET.fromstring(xml).itertext())
+                for window in presentation(html_model, lang)['windows']:
+                    self.assertIn(window['overview'], html)
+                    self.assertIn(window['overview'], word)
+                    for row in window['rows']:
+                        for cell in row:
+                            self.assertIn(cell, html)
+                            self.assertIn(cell, word)
+                self.assertNotIn('{{', word)
+
+    def test_legacy_reports_keep_missing_traffic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = load_sdk_traffic(root, [])
+            self.assertIsNone(result['windows'][0]['rows'][0]['tx']['value'])
+
+
+if __name__ == '__main__':
+    unittest.main()

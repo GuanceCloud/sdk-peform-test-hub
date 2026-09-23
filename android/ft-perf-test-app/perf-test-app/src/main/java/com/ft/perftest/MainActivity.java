@@ -106,6 +106,7 @@ public class MainActivity extends Activity {
 
         root.addView(section("Configuration"));
         root.addView(text(config.summaryText()));
+        root.addView(text("Monitoring: CPU, memory, disk, UID/device traffic, SDK HTTP body traffic (Log/RUM/Replay/other), threads and FDs."));
         root.addView(button("Run All Tests", v -> startRun(PerfTestRunner.Mode.ALL)));
         root.addView(button("Run Compatibility", v -> startRun(PerfTestRunner.Mode.COMPATIBILITY)));
         root.addView(button("Run Stress", v -> startRun(PerfTestRunner.Mode.STRESS)));

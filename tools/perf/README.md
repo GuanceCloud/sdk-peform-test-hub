@@ -116,3 +116,10 @@ Fresh-install and automatic resume are not yet implemented for this adapter.
 The Android legacy Word template assumes three scenarios and rejects new compare
 runs rather than collapsing different baselines/repetitions. Use the generated
 HTML report for compare mode; legacy three-scenario Word reports remain supported.
+
+Android SDK transport traffic is normalized by `sdk_traffic.py` from
+`sdk_diagnostics.json` and phase snapshots in `stress.jsonl`. Both Android HTML
+and legacy Word use its values, scope notes and availability rules. This counts
+completed SDK HTTP body observations, separately from UID/device/workload bytes;
+window averages are not bandwidth peaks. See [Android traffic coverage](../../android/README.md#sdk-transport-traffic)
+for versions, raw exports and current report limitations.
