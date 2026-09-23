@@ -162,6 +162,18 @@ Destructive Crash/ANR triggers are disabled by default. Enable
 `Allow destructive Crash/ANR triggers` only when that behavior is explicitly
 required for the test.
 
+The home and running screens keep a native animated panel fixed below the
+scrollable content. A 32 dp blue marker moves horizontally inside a 64 dp track
+with a sinusoidal period of approximately 3.14 seconds, matching the iOS scene.
+The scene updates on display frame callbacks while the activity is resumed and
+stops in the background or on configuration/history screens. It runs identically
+for baseline and SDK cases, including ADB-launched runs, regardless of the Replay
+switch. This supplies changing native view bounds for Replay capture; display
+callbacks do not measure or guarantee recorded Replay frames. Actual recording
+depends on SDK configuration and capture policy. Performance comparisons must
+use matching host builds with this animation; older static-host runs have a
+different UI workload.
+
 ## ADB Automation
 
 For reproducible cross-platform runs, prefer the [shared entry point](../tools/perf/README.md).

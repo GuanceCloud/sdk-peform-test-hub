@@ -1,17 +1,20 @@
 package com.ft.perftest;
 
 import android.app.Activity;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
 import android.view.Gravity;
+import android.view.Choreographer;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -29,6 +32,23 @@ public class MainActivity extends Activity {
     private TextView statusView;
     private TextView logView;
     private File latestRunDir;
+    private FrameLayout replayScene;
+    private View replayMarker;
+    private boolean resumed;
+    private final Choreographer.FrameCallback replayAnimation = new Choreographer.FrameCallback() {
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            if (!resumed || replayScene == null || replayMarker == null) {
+                return;
+            }
+            int travel = Math.max(0, replayScene.getWidth() - dp(56));
+            int left = dp(12) + (int) Math.round(
+                    (Math.sin(frameTimeNanos / 1_000_000_000.0 * 2) + 1) * travel / 2);
+            // Change real view bounds so Replay can observe the native view's position.
+            replayMarker.offsetLeftAndRight(left - replayMarker.getLeft());
+            Choreographer.getInstance().postFrameCallback(this);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -43,7 +63,22 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        startReplayAnimation();
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        Choreographer.getInstance().removeFrameCallback(replayAnimation);
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
+        Choreographer.getInstance().removeFrameCallback(replayAnimation);
         if (runner != null) {
             runner.shutdown();
         }
@@ -123,7 +158,7 @@ public class MainActivity extends Activity {
             root.addView(button("Stop Current Run", v -> runner.stop()));
         }
         root.addView(logView);
-        setContent(root);
+        setContent(root, true);
     }
 
     private void showRunning(String title) {
@@ -142,7 +177,7 @@ public class MainActivity extends Activity {
         root.addView(button("Exit App", v -> exitApp()));
         root.addView(section("Progress"));
         root.addView(logView);
-        setContent(root);
+        setContent(root, true);
     }
 
     private void showConfig() {
@@ -432,9 +467,58 @@ public class MainActivity extends Activity {
     }
 
     private void setContent(LinearLayout root) {
+        setContent(root, false);
+    }
+
+    private void setContent(LinearLayout root, boolean showReplayScene) {
+        Choreographer.getInstance().removeFrameCallback(replayAnimation);
+        replayScene = null;
+        replayMarker = null;
         ScrollView scrollView = new ScrollView(this);
         scrollView.addView(root);
-        setContentView(scrollView);
+        if (!showReplayScene) {
+            setContentView(scrollView);
+            return;
+        }
+        LinearLayout screen = new LinearLayout(this);
+        screen.setOrientation(LinearLayout.VERTICAL);
+        screen.addView(scrollView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(16), dp(8), dp(16), dp(12));
+        TextView caption = text("Same animation for baseline and SDK runs");
+        caption.setTextSize(12);
+        panel.addView(caption);
+        replayScene = new FrameLayout(this);
+        replayScene.setBackground(roundedBackground(0xFFE5E7EB, 16));
+        panel.addView(replayScene, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(64)));
+        replayMarker = new View(this);
+        replayMarker.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        replayMarker.setBackground(roundedBackground(0xFF0099FF, 9));
+        FrameLayout.LayoutParams markerParams = new FrameLayout.LayoutParams(dp(32), dp(32));
+        markerParams.leftMargin = dp(12);
+        markerParams.topMargin = dp(16);
+        replayScene.addView(replayMarker, markerParams);
+        screen.addView(panel, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        setContentView(screen);
+        startReplayAnimation();
+    }
+
+    private GradientDrawable roundedBackground(int color, int radiusDp) {
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(color);
+        background.setCornerRadius(dp(radiusDp));
+        return background;
+    }
+
+    private void startReplayAnimation() {
+        Choreographer.getInstance().removeFrameCallback(replayAnimation);
+        if (resumed && replayScene != null) {
+            Choreographer.getInstance().postFrameCallback(replayAnimation);
+        }
     }
 
     private int parseInt(EditText editText, int fallback) {
