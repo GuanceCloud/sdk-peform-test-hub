@@ -1,7 +1,8 @@
 """Versioned interpretation of native measurements; never invent missing timings."""
 import math
 from portable_report_core import (weighted_metrics, status_dimensions as shared_status_dimensions,
-                                  contract_pair_reasons, duration_statistics as shared_duration_statistics)
+                                  contract_pair_reasons, duration_statistics as shared_duration_statistics,
+                                  workload_validity)
 
 GENERATOR_VERSION = 'p1-v1'
 def finite(value):
@@ -24,6 +25,20 @@ def status_dimensions(run, summary, workload_validity=None):
     """Normalize host and legacy statuses without upgrading missing evidence."""
     return shared_status_dimensions({'run': {'run': run, 'summary': summary,
                                              'workload_validity': workload_validity}})['run']
+
+
+def workload_validity_reasons(run, summary, stress_rows, compatibility_rows):
+    """Use the portable workload gate for one recorded scenario on every host."""
+    complete = [row for row in stress_rows if row.get('phase') == 'complete'
+                and row.get('scenario') == run.get('scenario')]
+    event = complete[0] if len(complete) == 1 else {}
+    config = run.get('config') if isinstance(run.get('config'), dict) else {}
+    reasons = workload_validity({'run': {
+        'summary_status': summary.get('status'), 'workload_status': summary.get('workload_status'),
+        'target_duration_seconds': config.get('duration_seconds'),
+        'complete_event_count': len(complete), 'event': event,
+        'compatibility_failed': any(row.get('status') == 'failed' for row in compatibility_rows)}})['run']['reasons']
+    return complete, event, reasons
 
 
 def duration_statistics(row, platform):

@@ -16,7 +16,8 @@ from replay_evidence import replay_statistics, replay_table
 from sdk_traffic import (load_sdk_traffic, presentation as sdk_traffic_presentation,
                          render_html as sdk_traffic_html, render_overview as sdk_traffic_overview)
 
-from measurement_contract import GENERATOR_VERSION, contract, duration_statistics, duration_metrics, pairing_reasons, status_dimensions
+from measurement_contract import (GENERATOR_VERSION, contract, duration_statistics, duration_metrics,
+                                  pairing_reasons, status_dimensions, workload_validity_reasons)
 from portable_report_core import (weighted_metrics, paired_deltas, strict_pair_prerequisites,
                                   pair_identity_reasons, pair_workload_reasons, pair_context_reasons,
                                   replay_pair_reasons, frame_timings, report_status,
@@ -254,8 +255,8 @@ def generate(path, baseline_path=None, lang="en"):
     # different scope, so retain their recorded status interpretation.
     validity = None
     if run.get('run_kind') != 'compatibility' and run.get('scenario') in ('baseline', 'sdk_light', 'sdk_medium'):
-        from generate_matrix_report import run_statistics
-        validity = {'reasons': run_statistics(data)['reasons']}
+        validity = {'reasons': workload_validity_reasons(run, summary, data['stress'],
+                                                        data['compatibility'])[2]}
     evidence = {'generator_version': GENERATOR_VERSION, 'measurement_contract': contract(run),
                 'duration_statistics': [{'scenario': row.get('scenario'),
                                          'case_id': row.get('case_id', row.get('scenario')),

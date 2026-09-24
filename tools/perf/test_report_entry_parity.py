@@ -6,12 +6,12 @@ from generate_ios_network_report import generate as generate_network
 from generate_matrix_report import summarize
 from generate_report import generate
 from generate_word_report import build_analysis
-from test_matrix_report import MatrixReportTests
+import test_matrix_report as matrix_fixtures
 
 
 class ReportEntryParityTests(unittest.TestCase):
     def setUp(self):
-        self.fixtures = MatrixReportTests()
+        self.fixtures = matrix_fixtures.MatrixReportTests()
         self.fixtures.setUp()
 
     def tearDown(self):
@@ -27,6 +27,13 @@ class ReportEntryParityTests(unittest.TestCase):
                 run['config'].update(scenario='baseline', baseline_rate_per_second=20)
 
         path = self.fixtures.run_fixture(name, cpu=cpu, baseline=baseline, changes=configure)
+        sample = json.loads((path / 'resource_samples.jsonl').read_text())
+        sample['memory_resident_bytes'] = 3 * 1048576
+        if platform == 'android':
+            sample['memory_pss_kb'] = 2048
+        if missing_cpu:
+            sample.pop('cpu_process_pct_total')
+        (path / 'resource_samples.jsonl').write_text(json.dumps(sample) + '\n')
         if platform == 'android' and baseline:
             run = json.loads((path / 'run.json').read_text())
             run['config'].update(scenario='sdk_light', light_rate_per_second=20)
@@ -39,10 +46,6 @@ class ReportEntryParityTests(unittest.TestCase):
             event = json.loads((path / 'stress.jsonl').read_text())
             event['duration_ms'] = 500
             (path / 'stress.jsonl').write_text(json.dumps(event) + '\n')
-        if missing_cpu:
-            sample = json.loads((path / 'resource_samples.jsonl').read_text())
-            sample.pop('cpu_process_pct_total')
-            (path / 'resource_samples.jsonl').write_text(json.dumps(sample) + '\n')
         if compatibility_failed:
             (path / 'compatibility.jsonl').write_text(json.dumps({
                 'run_id': name, 'case_id': 'fixture.probe', 'status': 'failed'}) + '\n')
@@ -72,6 +75,18 @@ class ReportEntryParityTests(unittest.TestCase):
                         self.assertEqual(word['groups'][0]['metrics']['cpu_process_pct_total']['median'], expected)
                         self.assertEqual(row['metrics']['actual_rate_per_second'],
                                          single['throughput_provenance'][0]['actual_rate_per_second'])
+                        self.assertEqual(row['metrics']['actual_rate_per_second'], 20)
+                        self.assertEqual(row['throughput_provenance']['count_source'],
+                                         single['throughput_provenance'][0]['count_source'])
+                        for metric in ('memory_resident_bytes',
+                                       'memory_pss_kb' if platform == 'android' else 'memory_phys_footprint_bytes'):
+                            self.assertEqual(row['metrics'][metric],
+                                             single['resource_statistics'][metric]['avg'])
+                            self.assertEqual(row['metric_coverage_ms'][metric],
+                                             single['resource_statistics'][metric]['coverage_ms'])
+                        if platform == 'android':
+                            self.assertEqual(row['metrics']['memory_pss_kb'], 2048)
+                            self.assertEqual(row['metrics']['memory_resident_bytes'], 3 * 1048576)
                         if variant == 'missing_cpu':
                             self.assertIsNone(expected)
 
@@ -108,6 +123,17 @@ class ReportEntryParityTests(unittest.TestCase):
                          {'median': 16, 'min': 14, 'max': 18, 'count': 2})
         self.assertEqual(word_group['metrics'], sdk_group['metrics'])
         self.assertEqual(sdk_group['independent_baselines'], 1)
+
+        mismatched = self.run_fixture('ios', 'ios-mismatched', baseline='ios-off', cpu=20)
+        recorded = json.loads((mismatched / 'run.json').read_text())
+        recorded['config']['rate_per_second'] = 80
+        (mismatched / 'run.json').write_text(json.dumps(recorded))
+        single_bad = generate(mismatched, baseline)['comparison']
+        grouped_bad = summarize([baseline, mismatched])
+        pair_bad = next(row['pair'] for row in grouped_bad['runs'] if row['run_id'] == 'ios-mismatched')
+        self.assertFalse(single_bad['eligible'])
+        self.assertEqual(single_bad['reasons'], pair_bad['reasons'])
+        self.assertEqual(single_bad['deltas'], {})
 
     def test_compatibility_failure_invalidates_all_applicable_models(self):
         path = self.run_fixture('cocos', 'cocos-compat-failed', compatibility_failed=True)

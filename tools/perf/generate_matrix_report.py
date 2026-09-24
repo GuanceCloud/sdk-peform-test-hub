@@ -22,11 +22,12 @@ from ios_perf_transport import summarize as summarize_transport
 
 from report_details import cocos_scene_statistics, cocos_scene_table
 from replay_evidence import replay_statistics, replay_table
-from measurement_contract import GENERATOR_VERSION, contract, duration_statistics, duration_metrics, status_dimensions
+from measurement_contract import (GENERATOR_VERSION, contract, duration_statistics,
+                                  duration_metrics, status_dimensions, workload_validity_reasons)
 
 from report_details import extra_metrics, scenario_table, timing_table, events_table, disk_table, network_table
 from report_sections import assemble_sections
-from portable_report_core import repeated_metrics, paired_deltas, report_status, selected_acceptance_input, workload_validity, workload_throughput
+from portable_report_core import repeated_metrics, paired_deltas, report_status, selected_acceptance_input, workload_throughput
 
 THRESHOLDS = {'throughput_ratio_min': .95, 'fps_drop_pct': 5., 'cpu_delta_pp': 5., 'memory_delta_mib': 20.}
 ACCEPTANCE_CATALOG = read_json(Path(__file__).with_name('report_assets') / 'acceptance_metric_catalog.json')
@@ -78,14 +79,8 @@ def conditions(data):
 
 def run_statistics(data):
     run, summary = data['run'], data['summary']
-    complete = [row for row in data['stress'] if row.get('phase') == 'complete' and row.get('scenario') == run.get('scenario')]
-    event = complete[0] if len(complete) == 1 else {}
+    complete, event, reasons = workload_validity_reasons(run, summary, data['stress'], data['compatibility'])
     duration, target = event.get('duration_ms'), run.get('config', {}).get('duration_seconds')
-    reasons = workload_validity({'run': {
-        'summary_status': summary.get('status'), 'workload_status': summary.get('workload_status'),
-        'target_duration_seconds': target,
-        'complete_event_count': len(complete), 'event': event,
-        'compatibility_failed': any(row.get('status') == 'failed' for row in data['compatibility'])}})['run']['reasons']
     resources = summarize_resources(data['resource_samples'])
     frames = summarize_frames(data['frame_samples'])
     coverage = target * 900 if numeric(target) and target > 0 else float('inf')

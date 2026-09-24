@@ -192,19 +192,19 @@ Android SDK-on runs also export `sdk_applied_config.json`, keyed to the same
 `run_id`. The shared analyzer checks its schema and run identity, includes its
 hash in the analysis sources and groups on its sanitized public SDK API
 arguments. These arguments confirm which initialization calls returned; they
-do not read SDK internal state or confirm upload. Pending runs stay excluded.
+do not read SDK internal state or confirm upload. Explicitly completed pending
+workloads can enter exploratory groups; strict delivery eligibility remains separate.
 
 The current Android and iOS/Cocos single-run HTML, iOS/Cocos matrix HTML, and
 iOS App comparison HTML and native `PerfReport` preview renderer use the eight-section order in
 `report_assets/sections.json` (`report_sections.py` loads the same catalog).
 The shared
 Android/iOS/Cocos Word generator uses those section names and order and includes
-the four normalized statuses for every readable run in its parent status. The legacy Android Word command
-and platform-specific calculation paths still
-require model and cross-format parity work. The App comparison report normalizes
-the four status dimensions per case from recorded evidence. It records shared
-strict-pair prerequisite failures but does not issue strict acceptance or a
-parent verdict. Synthetic previews are visibly labeled and
+the four normalized statuses for every readable run in its parent status. The
+legacy Android Word command retains its fixed-template calculations and limits.
+The App comparison report normalizes the four status dimensions per case and
+records a conservative parent verdict. It records shared strict-pair prerequisite
+failures but does not issue strict acceptance. Synthetic previews are visibly labeled and
 must not be used for performance acceptance.
 
 Measured resource averages, peaks, valid-sample counts and coverage, plus
@@ -220,7 +220,9 @@ whole-round delivery claims. Workload validity for repeated runs is shared
 between the matrix analyzer and iOS App: only a completed run with one full
 workload event, a measured duration at least as long as requested, a generated
 sample count, and no recorded SDK/HTTP or compatibility failures can enter
-repeat statistics. An upload-pending SDK run remains ineligible. Workload
+repeat statistics. An `upload_pending` run with explicit completed workload and
+passing quality checks can enter exploratory statistics; delivery stays pending
+and strict pairing remains ineligible. Workload
 throughput uses the same portable core in matrix reports and the iOS App: it
 recomputes completed samples per measured duration, then divides by the target
 rate. If a historical event lacks completion count, the result is explicitly
@@ -256,7 +258,29 @@ the report core does not recompute them without raw duration samples. Shared
 report-level status aggregation now records execution, measurement, delivery,
 verdict and reasons for shared single-run, matrix and active iOS App reports. Raw `pass`
 or `fail` claims and a threshold version string cannot establish a verdict.
-Full cross-format agreement still needs migration and validation.
+The single-run HTML, matrix/Word and active iOS App comparison paths now use
+the same workload-validity reasons to downgrade invalid measurements. Same-input
+regressions cover Android, iOS and Cocos valid, pending, incomplete and missing
+metric cases, plus matched pairs and compatibility failure. Native App runtime
+parity, specialized content outside the common model, historical fallback
+layouts and visual rendering still have the limits recorded below.
+
+### Report entry points and remaining limits
+
+| Entry point | Default path and model | Preserved fallback / limit |
+| --- | --- | --- |
+| `generate_report.py` | Android/iOS/Cocos raw single or linked baseline → shared `report_summary.json` and eight-section HTML | Unmarked historical Android export delegates to the direct legacy HTML command; a multi-scenario historical run retains its recorded status scope. |
+| Direct Android `generate_perf_report.py` | Platform-marked Android run → shared single HTML and companion model | `--legacy-layout` or unmarked input → historical HTML and `report_measurement.json`. |
+| `generate_matrix_report.py` | iOS/Cocos raw runs or manifests → shared repeated analysis, `matrix_summary.json` and eight-section HTML | No independent acceptance claim without an explicit versioned profile. |
+| `generate_word_report.py` | Android/iOS/Cocos raw runs or manifests → the same grouped analysis in `.analysis.json` and eight-section DOCX | Pagination and medium-specific detail differ; no in-app DOCX path. |
+| Direct Android `generate_perf_word_report.py` | Platform-marked Android run → shared Word analysis | `--legacy-layout`, custom `--template`, or unmarked input → historical fixed-template calculation and its documented scenario/pending limits. |
+| `generate_ios_network_report.py` | iOS network matrix → grouped network facts, analyzed statuses, `network_summary.json` and eight-section HTML | Proxy HTTP body observations remain partial; no whole-round upload total or acceptance result. |
+| iOS App comparison export | Nested iOS runs → bundled `report_core.js`, comparison summary and eight-section HTML | Same-process comparison is exploratory; detailed presentation still has native assembly and no strict acceptance profile. |
+| Compatibility and iOS App single run | Shared single CLI renders compatibility with functional scope; native App single runs are exported as raw artifacts for host reporting | Historical reports remain readable; a native single-run App HTML export is not implemented. |
+
+Run `python3 -m unittest test_report_entry_parity` from `tools/perf` for
+same-input model checks. It uses temporary sanitized runs and does not touch
+device state or retained raw exports.
 
 The portable core has an explicit versioned acceptance evaluator. A rule names
 an exact platform/device tier and recorded device model, case, metric definition
