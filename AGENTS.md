@@ -66,6 +66,7 @@ empty directories or relocate working entry points solely to match a diagram.
   language folders; do not create empty directories or duplicate platform READMEs.
 - `/docs/` remains ignored by default. The current intentionally tracked documents
   are `docs/README.md`, `docs/standards/performance-project-standard.md`,
+  `docs/standards/single-device-test-workflow.md`,
   `docs/templates/new-performance-project-template.md`,
   `docs/android/performance-test-app-target.md`,
   `docs/android/performance-test-app-operation-guide.md`, and

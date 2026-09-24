@@ -10,6 +10,7 @@ commands remain in each project's README.
 | --- | --- |
 | Understand the repository and project status | [Repository overview](../README.md) |
 | Change test parameters, measurements or reports | [Performance project standard](standards/performance-project-standard.md) |
+| Implement serial native testing on one existing device | [Single-device test workflow](standards/single-device-test-workflow.md) (design; see implementation gaps) |
 | Add a platform/framework host | [Onboarding template](templates/new-performance-project-template.md) |
 | Check iOS/Cocos standard adoption and remaining work | [Adoption record](adoption/ios-cocos-standard-adoption.md) |
 | Build or run Android | [Android guide](../android/README.md), [detailed operation guide](android/performance-test-app-operation-guide.md) |
@@ -30,7 +31,7 @@ docs/
 └── local/         # Ignored drafts, investigation, validation and handoff records
 ```
 
-The five maintained guides linked above, together with this index, are explicitly
+The maintained documents under `docs/` linked above, together with this index, are explicitly
 tracked. The parent `/docs/` ignore rule remains in effect so new notes do not
 enter Git accidentally. Use the lifecycle/staging rules in
 [AGENTS.md](../AGENTS.md) when promoting a specific durable document.
