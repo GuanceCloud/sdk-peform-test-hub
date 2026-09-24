@@ -1,0 +1,22 @@
+{
+  "pairs": {
+    "positive": {"current": 15, "reference": 10},
+    "real_zero": {"current": 0, "reference": 0},
+    "missing": {"current": null, "reference": 4},
+    "negative": {"current": -1, "reference": -2},
+    "near_zero": {"current": 0.5, "reference": 0.001, "relative_floor": 0.01}
+  },
+  "expected": {
+    "positive": {"absolute": 5, "relative_pct": 50, "availability_reason": null,
+      "relative_availability_reason": null},
+    "real_zero": {"absolute": 0, "relative_pct": null, "availability_reason": null,
+      "relative_availability_reason": "Reference magnitude is at or below relative floor"},
+    "missing": {"absolute": null, "relative_pct": null,
+      "availability_reason": "Non-numeric current or reference value",
+      "relative_availability_reason": "Non-numeric current or reference value"},
+    "negative": {"absolute": 1, "relative_pct": -50, "availability_reason": null,
+      "relative_availability_reason": null},
+    "near_zero": {"absolute": 0.499, "relative_pct": null, "availability_reason": null,
+      "relative_availability_reason": "Reference magnitude is at or below relative floor"}
+  }
+}

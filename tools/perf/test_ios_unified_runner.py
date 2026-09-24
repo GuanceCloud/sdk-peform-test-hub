@@ -60,8 +60,18 @@ class UnifiedRunnerTests(unittest.TestCase):
                 return 0
             with tempfile.TemporaryDirectory() as temporary, patch.object(unified, 'executor', return_value=execute):
                 self.assertEqual(unified.main(['--target', target, '--device', DEVICE, '--app', '/test.app',
-                    '--full-comparison', '--seconds', '65', '--repetitions', '1', '--cooldown', '0',
+                    '--mode', 'matrix', '--suite', 'core', '--plan-only', '--seconds', '65', '--repetitions', '1', '--cooldown', '0',
                     '--output', temporary]), 0)
+
+    def test_unverified_delivery_blocks_new_repeated_execution_before_device_access(self):
+        for target in ('device', 'simulator'):
+            for mode in ('compare', 'matrix'):
+                with self.subTest(target=target, mode=mode), patch.object(unified, 'executor') as execute, \
+                        patch('sys.stderr', new_callable=io.StringIO) as errors, self.assertRaises(SystemExit):
+                    unified.main(['--target', target, '--device', DEVICE, '--app', '/test.app',
+                                  '--mode', mode])
+                execute.assert_not_called()
+                self.assertIn('whole-round SDK delivery confirmation', errors.getvalue())
 
     def test_invalid_modes_fail_before_device_access(self):
         for arguments in (['--suite', 'core', '--full-comparison'], ['--plan-only'],

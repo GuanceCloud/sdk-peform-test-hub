@@ -70,6 +70,120 @@ class MatrixReportTests(unittest.TestCase):
         self.assertEqual(group['metrics']['cpu_process_pct_total'], {'median': 3, 'min': 1, 'max': 9, 'count': 3})
         self.assertEqual(group['status'], 'functional_only')
         self.assertIsNone(result['recommendation'])
+        self.assertEqual(result['report_status']['verdict'], 'inconclusive')
+        self.assertIn('No versioned acceptance thresholds configured', result['report_status']['reasons'])
+        planned = summarize(paths, planned_excluded=[{'path': 'matrix.json', 'reason': 'No run output'}])
+        self.assertEqual(planned['report_status']['planned_count'], 4)
+        self.assertEqual(planned['report_status']['excluded_count'], 1)
+        self.assertEqual(planned['report_status']['measurement'], 'invalid')
+
+    def test_completed_throughput_recomputes_raw_count_and_records_source(self):
+        path = self.run_fixture('throughput')
+        event = json.loads((path / 'stress.jsonl').read_text())
+        event.update(sample_completed_count=16, completed_rate_per_second=999)
+        (path / 'stress.jsonl').write_text(json.dumps(event) + '\n')
+        result = summarize([path]); row = result['runs'][0]
+        self.assertEqual(row['metrics']['actual_rate_per_second'], 16)
+        self.assertEqual(row['metrics']['throughput_ratio'], 0.8)
+        self.assertEqual(row['throughput_provenance']['count_source'], 'sample_completed_count')
+        self.assertIn('sample_completed_count', render(result))
+
+    def test_pending_delivery_does_not_discard_completed_exploratory_pair(self):
+        baseline = self.run_fixture('off', cpu=10)
+        current = self.run_fixture('on', cpu=12, baseline='off')
+        (current / 'summary.json').write_text(json.dumps({
+            'run_id': 'on', 'status': 'upload_pending', 'workload_status': 'completed',
+            'delivery_status': 'pending'}))
+        result = summarize([baseline, current])
+        self.assertEqual(len(result['runs']), 2)
+        self.assertEqual(result['excluded'], [])
+        measured = next(row for row in result['runs'] if row['run_id'] == 'on')
+        self.assertEqual(measured['metrics']['cpu_process_pct_total'], 12)
+        self.assertTrue(measured['pair']['eligible'])
+        self.assertFalse(measured['pair']['strict_eligible'])
+        self.assertEqual(measured['pair']['metrics']['cpu_process_pct_total_delta'], 2)
+        self.assertEqual(result['report_status']['delivery'], 'pending')
+        self.assertEqual(result['report_status']['verdict'], 'inconclusive')
+
+    def test_versioned_acceptance_uses_raw_repetitions_and_stays_inconclusive_on_simulator(self):
+        paths = [self.run_fixture(name, cpu=value) for name, value in
+                 [('first', 8), ('second', 9), ('third', 10)]]
+        group = summarize(paths)['groups'][0]
+        policy = {'schema_version': 1, 'profile_id': 'synthetic-matrix-fixture',
+                  'version': 'fixture-v1',
+                  'target': {'platform': 'cocos', 'device_tier': 'fixture-tier',
+                             'device_models': ['unit-test-only']},
+                  'cases': {group['group_id']: {
+                      'delivery_policy': 'not_required', 'comparison_required': False,
+                      'rules': [{'metric_id': 'cpu_process_pct_total',
+                                 'definition': {'version': '1', 'unit': '%',
+                                                'scope': 'measured_process_all_active_cores',
+                                                'method': 'median_of_duration_weighted_run_means'},
+                                 'operator': 'max', 'limit': 11,
+                                 'min_valid_count': 3, 'min_coverage_ms_per_run': 1000}]}}}
+        result = summarize(paths, acceptance_profile=policy)
+        fact = result['acceptance_input']['cases'][group['group_id']]['metrics']['cpu_process_pct_total']
+        self.assertEqual(result['acceptance_gate'], 'evaluated')
+        self.assertEqual((fact['median'], fact['min'], fact['max'], fact['count']), (9, 8, 10, 3))
+        self.assertEqual(fact['minimum_run_coverage_ms'], 1000)
+        self.assertEqual(len(set(fact['round_ids'])), 3)
+        self.assertNotIn('first', fact['round_ids'])
+        self.assertEqual(result['report_status']['verdict'], 'inconclusive')
+        self.assertIn('Physical Release non-synthetic target evidence is required',
+                      result['report_status']['reasons'])
+        rendered = render(result)
+        self.assertIn('Evaluated', rendered)
+        self.assertIn('synthetic-matrix-fixture · fixture-v1', rendered)
+        self.assertNotEqual(result['run_report_status']['verdict'], 'pass')
+
+        mismatched = copy.deepcopy(policy)
+        mismatched['cases'][group['group_id']]['rules'][0]['definition']['unit'] = 'bytes'
+        result = summarize(paths, acceptance_profile=mismatched)
+        self.assertEqual(result['report_status']['acceptance_evaluation']['cases'][group['group_id']]['rules'][0]['verdict'],
+                         'inconclusive')
+
+        with self.assertRaisesRegex(ValueError, 'cases must be a JSON object'):
+            summarize(paths, acceptance_profile={})
+
+    def test_acceptance_requires_distinct_verified_launches_for_each_round(self):
+        # Synthetic raw files model an otherwise complete physical evidence contract.
+        paths = []
+        for name in ('one', 'two', 'three'):
+            def proof(run):
+                run['device']['simulator'] = False
+                run['synthetic'] = False
+                run['isolation_evidence'] = {
+                    'launch_id': 'launch-' + name,
+                    'process_identity_verified': True,
+                    'clean_storage_verified': True,
+                    'previous_round_pending': False}
+            path = self.run_fixture(name, changes=proof)
+            (path / 'summary.json').write_text(json.dumps({
+                'run_id': name, 'status': 'completed', 'measurement_status': 'valid',
+                'delivery_status': 'not_required'}))
+            paths.append(path)
+        group_id = summarize(paths)['groups'][0]['group_id']
+        profile = {'schema_version': 1, 'profile_id': 'synthetic-isolation-fixture',
+                   'version': 'fixture-v1',
+                   'target': {'platform': 'cocos', 'device_tier': 'fixture-tier',
+                              'device_models': ['unit-test-only']},
+                   'cases': {group_id: {
+                       'delivery_policy': 'not_required', 'comparison_required': False,
+                       'rules': [{'metric_id': 'cpu_process_pct_total',
+                                  'definition': {'version': '1', 'unit': '%',
+                                                 'scope': 'measured_process_all_active_cores',
+                                                 'method': 'median_of_duration_weighted_run_means'},
+                                  'operator': 'max', 'limit': 11,
+                                  'min_valid_count': 3, 'min_coverage_ms_per_run': 1000}]}}}
+        accepted = summarize(paths, acceptance_profile=profile)
+        self.assertEqual(accepted['report_status']['verdict'], 'pass')
+        second = json.loads((paths[1] / 'run.json').read_text())
+        second['isolation_evidence']['launch_id'] = 'launch-one'
+        (paths[1] / 'run.json').write_text(json.dumps(second))
+        repeated_launch = summarize(paths, acceptance_profile=profile)
+        self.assertEqual(repeated_launch['report_status']['verdict'], 'inconclusive')
+        self.assertIn('Fresh-process clean-storage isolation is unverified',
+                      repeated_launch['report_status']['reasons'])
 
     def test_ios_three_scenario_charts_use_measured_peaks_and_light_baseline(self):
         paths = []
@@ -148,6 +262,58 @@ class MatrixReportTests(unittest.TestCase):
         paths = [self.run_fixture('original')] + [self.run_fixture(str(index), changes=edit) for index, edit in enumerate((edit_game, edit_replay, edit_interval))]
         self.assertEqual(len(summarize(paths)['groups']), 4)
 
+    def test_versioned_workload_definition_keeps_different_http_policies_apart(self):
+        paths = []
+        for name, timeout in [('fast', 5000), ('slow', 10000)]:
+            def edit(run):
+                run['platform'] = 'ios'
+                run['workload_definition'] = {'schema_version': 1, 'implementation_id': 'fixture-v1',
+                                              'http_fixture_id': 'synthetic-fixed', 'http_timeout_ms': timeout}
+            paths.append(self.run_fixture(name, changes=edit))
+        self.assertEqual(len(summarize(paths)['groups']), 2)
+
+    def test_android_flat_run_and_sample_count_are_adapted_without_inventing_acceptance(self):
+        def android(run):
+            run['platform'] = run['native_platform'] = 'android'
+            run['config'] = {'scenario': 'baseline', 'baseline_rate_per_second': 20,
+                             'light_rate_per_second': 20, 'medium_rate_per_second': 80,
+                             'duration_seconds': 1, 'thread_count': 1,
+                             'enable_log': True, 'enable_rum': True, 'enable_trace': True}
+            run.pop('requested_config')
+        path = self.run_fixture('android-flat', changes=android)
+        raw_run = json.loads((path / 'run.json').read_text())
+        raw_run.pop('scenario')
+        (path / 'run.json').write_text(json.dumps(raw_run))
+        event = json.loads((path / 'stress.jsonl').read_text())
+        event['sample_count'] = event.pop('value')
+        (path / 'stress.jsonl').write_text(json.dumps(event) + '\n')
+        self.assertEqual(len(summarize([path])['excluded']), 1)
+        result = summarize([path], allowed_platforms=('android', 'ios', 'cocos'))
+        self.assertEqual(len(result['groups']), 1)
+        self.assertEqual(result['excluded'], [])
+        group = result['groups'][0]
+        self.assertEqual(group['conditions']['scenario'], 'baseline')
+        self.assertEqual(group['conditions']['config']['rate_per_second'], 20)
+        self.assertEqual(group['metrics']['sample_count']['median'], 20)
+        self.assertEqual(result['acceptance_gate'], 'not_evaluated')
+
+    def test_android_applied_arguments_group_repetitions_without_run_identity(self):
+        paths = []
+        for identifier in ('android-a', 'android-b'):
+            def android(run):
+                run['platform'] = run['native_platform'] = 'android'
+                run['config'].update(scenario='baseline', baseline_rate_per_second=20)
+            path = self.run_fixture(identifier, changes=android)
+            (path / 'sdk_applied_config.json').write_text(json.dumps({
+                'schema_version': 1, 'run_id': identifier,
+                'evidence_level': 'api_calls_returned_no_sdk_internal_readback',
+                'FTSDKConfig': {'debug': False}}))
+            paths.append(path)
+        result = summarize(paths, allowed_platforms=('android', 'ios', 'cocos'))
+        self.assertEqual(len(result['groups']), 1)
+        self.assertEqual(result['groups'][0]['valid_repetitions'], 2)
+        self.assertNotIn('run_id', result['groups'][0]['conditions']['applied_config'])
+
     def test_duplicate_failed_and_short_coverage_runs_cannot_inflate_confidence(self):
         good = self.run_fixture('good')
         short = self.run_fixture('short', resource_duration=100)
@@ -166,6 +332,7 @@ class MatrixReportTests(unittest.TestCase):
         result = summarize(paths)
         sdk = next(group for group in result['groups'] if group['conditions']['scenario'] == 'sdk_light')
         self.assertEqual(sdk['paired_repetitions'], 3)
+        self.assertEqual(sdk['strict_paired_repetitions'], 0)
         self.assertEqual(sdk['independent_baselines'], 3)
         self.assertEqual(sdk['paired_deltas']['cpu_process_pct_total_delta']['median'], 8)
         self.assertEqual(sdk['paired_deltas']['render_fps_relative_pct']['median'], -10)
@@ -210,7 +377,7 @@ class MatrixReportTests(unittest.TestCase):
                                   changes=lambda run: (run.update(scenario='sdk_medium'), run['config'].update(rate_per_second=80)))]
         result = summarize(paths)
         original = copy.deepcopy(result)
-        with patch('report_presentation._android.build_grouped_bar_chart', return_value='') as chart:
+        with patch('report_presentation.build_grouped_bar_chart', return_value='') as chart:
             text = render(result, paths)
         self.assertEqual(result, original)
         calls = {call.args[0]: call for call in chart.call_args_list}
@@ -231,7 +398,7 @@ class MatrixReportTests(unittest.TestCase):
             warmup = {**measured, 'phase': 'warmup', 'elapsed_ms': 1000, 'cpu_process_pct_total': 999}
             file.write_text(json.dumps(warmup) + '\n' + json.dumps(measured) + '\n')
         (paths[-1] / 'summary.json').write_text(json.dumps({'run_id': 'failed', 'status': 'interrupted'}))
-        with patch('report_presentation._android.build_time_series_chart', return_value='') as chart:
+        with patch('report_presentation.build_time_series_chart', return_value='') as chart:
             render(summarize(paths), paths)
         cpu_calls = [call for call in chart.call_args_list if call.args[0] == 'Process CPU / all active cores']
         self.assertEqual(len(cpu_calls), 2)

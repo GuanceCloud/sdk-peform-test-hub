@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "profile_schema_version": 2,
+  "adapter_profile_schema_version": 1,
+  "implementation": "tools/perf/profile_contract.py",
+  "precedence": ["explicit_cli", "explicit_profile", "shared_and_project_defaults"],
+  "parameters": [
+    {"cli": "--duration-seconds", "profile": "workload.duration_seconds", "host": "workload.duration_seconds", "conversion": "identity", "default": 60},
+    {"cli": "--warmup-seconds", "profile": "workload.warmup_seconds", "host": "workload.warmup_seconds", "conversion": "identity", "default": 10},
+    {"cli": "--cooldown-seconds", "profile": "workload.cooldown_seconds", "host": "workload.cooldown_seconds", "conversion": "identity", "default": 15},
+    {"cli": "--repetitions", "profile": "workload.repetitions", "host": "workload.repetitions", "conversion": "identity", "default": 3},
+    {"cli": "--baseline-rate", "profile": "workload.baseline_rate_per_second", "host": "--baseline-rate", "conversion": "identity", "default": 20},
+    {"cli": "--light-rate", "profile": "workload.light_rate_per_second", "host": "workload.light_rate_per_second", "conversion": "identity", "default": 20},
+    {"cli": "--medium-rate", "profile": "workload.medium_rate_per_second", "host": "workload.medium_rate_per_second", "conversion": "identity", "default": 80},
+    {"cli": "--threads", "profile": "workload.thread_count", "host": "workload.thread_count", "conversion": "identity", "default": 2},
+    {"cli": "--log-sample-rate", "profile": "sampling.log_percent", "host": "sdk_config.log_sample_rate", "conversion": "percent_integer", "default": 100},
+    {"cli": "--trace-sample-rate", "profile": "sampling.trace_percent", "host": "sdk_config.trace_sample_rate", "conversion": "percent_integer", "default": 100}
+  ],
+  "extensions_namespace": "extensions.android",
+  "applied_evidence": "resolved-config.json records requested values; run.json records host-observed settings but not SDK readback",
+  "sampling_policy": "The host converts public integer percentages to SDK fractions; Log and Trace populations differ"
+}

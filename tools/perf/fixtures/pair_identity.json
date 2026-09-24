@@ -1,0 +1,36 @@
+{
+  "pairs": {
+    "matching": {
+      "kind": "sdk_total",
+      "current": {"run": {"run_id": "sdk-1", "baseline_run_id": "base-1", "scenario": "sdk_light", "platform": "ios", "cache_isolation": "fresh_install"}},
+      "reference": {"run": {"run_id": "base-1", "scenario": "baseline", "platform": "ios", "cache_isolation": "fresh_install"}}
+    },
+    "wrong_link": {
+      "kind": "sdk_total",
+      "current": {"run": {"baseline_run_id": "another-base", "scenario": "sdk_light", "platform": "ios", "cache_isolation": "fresh_install"}},
+      "reference": {"run": {"run_id": "base-1", "scenario": "baseline", "platform": "ios", "cache_isolation": "fresh_install"}}
+    },
+    "wrong_scenario_and_cache": {
+      "kind": "sdk_total",
+      "current": {"run": {"scenario": "sdk_light", "platform": "ios", "cache_isolation": "same_process"}},
+      "reference": {"run": {"scenario": "sdk_light", "platform": "ios", "cache_isolation": "fresh_install"}}
+    },
+    "wrong_cocos_case": {
+      "kind": "sdk_total",
+      "current": {"run": {"scenario": "sdk_light", "platform": "cocos", "baseline_case_id": "light-base-r1", "cache_isolation": "fresh_install"}},
+      "reference": {"run": {"scenario": "baseline", "platform": "cocos", "matrix_case_id": "light-base-r2", "cache_isolation": "fresh_install"}}
+    },
+    "wrong_replay_control": {
+      "kind": "replay_increment",
+      "current": {"run": {"scenario": "sdk_light", "platform": "cocos", "baseline_case_id": "light-base-r1", "cache_isolation": "fresh_install"}},
+      "reference": {"run": {"scenario": "sdk_light", "platform": "cocos", "baseline_case_id": "light-base-r2", "cache_isolation": "fresh_install"}}
+    }
+  },
+  "expected": {
+    "matching": [],
+    "wrong_link": ["Reference differs from recorded baseline run identity"],
+    "wrong_scenario_and_cache": ["Reference is not an SDK-off baseline", "SDK cache isolation is unverified; use fresh installations for paired runs"],
+    "wrong_cocos_case": ["Reference differs from the recorded baseline case identity"],
+    "wrong_replay_control": ["Replay control belongs to another baseline case or repetition"]
+  }
+}

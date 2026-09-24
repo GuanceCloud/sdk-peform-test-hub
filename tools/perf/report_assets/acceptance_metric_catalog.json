@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "metrics": {
+    "throughput_ratio": {
+      "version": "1",
+      "unit": "ratio",
+      "scope": "measured_workload_completion",
+      "method": "median_of_independent_rounds",
+      "platforms": ["android", "ios", "cocos"]
+    },
+    "cpu_process_pct_total": {
+      "version": "1",
+      "unit": "%",
+      "scope": "measured_process_all_active_cores",
+      "method": "median_of_duration_weighted_run_means",
+      "platforms": ["android", "ios", "cocos"]
+    },
+    "memory_pss_kb": {
+      "version": "1",
+      "unit": "KiB",
+      "scope": "measured_android_process_pss",
+      "method": "median_of_duration_weighted_run_means",
+      "platforms": ["android", "cocos"]
+    },
+    "memory_phys_footprint_bytes": {
+      "version": "1",
+      "unit": "bytes",
+      "scope": "measured_ios_physical_footprint",
+      "method": "median_of_duration_weighted_run_means",
+      "platforms": ["ios", "cocos"]
+    },
+    "network_workload_bytes_per_sec": {
+      "version": "1",
+      "unit": "B/s",
+      "scope": "measured_workload_http_tx_rx",
+      "method": "median_of_duration_weighted_run_means",
+      "platforms": ["android", "ios", "cocos"]
+    }
+  }
+}

@@ -352,6 +352,15 @@ python3 tools/perf/generate_perf_word_report.py --lang en ./perf-results/<run_id
 python3 tools/perf/generate_perf_word_report.py --lang zh ./perf-results/<run_id>
 ```
 
+For runs with an Android platform marker, the direct Word command writes the
+shared eight-section document and an adjacent `.analysis.json`. Pending-delivery
+runs with an explicitly completed workload contribute exploratory statistics;
+their upload status stays pending and their acceptance verdict inconclusive.
+The report command exits nonzero if no usable workload group exists.
+Pass `--legacy-layout` for the historical fixed-template
+report, or use `tools/perf/generate_word_report.py` with multiple raw run
+directories and `--output` for repeated comparisons.
+
 ## 10. Collect External Metrics
 
 The app writes process-level CPU, memory, disk, network, thread, and FD data.

@@ -1,4 +1,5 @@
 import copy
+import importlib.util
 import json
 from pathlib import Path
 import tempfile
@@ -73,7 +74,10 @@ class ReportDetailTests(unittest.TestCase):
         self.assertIn('>0.0001</text>', small)
 
     def test_async_load_evidence_keeps_issued_completed_and_rejected_separate(self):
-        from report_presentation import _android
+        path = Path(__file__).resolve().parents[2] / 'android/ft-perf-test-app/tools/perf/generate_perf_report.py'
+        spec = importlib.util.spec_from_file_location('android_perf_report_test', path)
+        android_report = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(android_report)
         with tempfile.TemporaryDirectory() as temporary:
             directory = write_fixture(Path(temporary), 'async')
             path = directory / 'stress.jsonl'
@@ -95,9 +99,18 @@ class ReportDetailTests(unittest.TestCase):
             self.assertEqual(metrics['actual_rate_per_second']['median'], 8)
             self.assertEqual(metrics['issued_rate_per_second']['median'], 18)
             self.assertEqual(metrics['sample_backpressure_count']['median'], 1)
-            self.assertEqual(_android.stress_actual(event), 8)
-            self.assertEqual(_android.stress_actual({'actual_rate_per_second':9}),9)
-            self.assertIn('Capacity rejected', _android.load_evidence_table([event], 'zh'))
+            self.assertEqual(android_report.stress_actual(event), 8)
+            self.assertEqual(android_report.stress_actual({'actual_rate_per_second':9}),9)
+            self.assertIn('Capacity rejected', android_report.load_evidence_table([event], 'zh'))
+
+    def test_android_missing_record_density_is_not_invented(self):
+        path = Path(__file__).resolve().parents[2] / 'android/ft-perf-test-app/tools/perf/generate_perf_report.py'
+        spec = importlib.util.spec_from_file_location('android_perf_report_missing_test', path)
+        android_report = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(android_report)
+        self.assertIsNone(android_report.estimate_records_per_sample([]))
+        self.assertEqual(android_report.estimate_records_per_sample([('sdk_light', {
+            'value': 2, 'log_count': 6})]), 3)
 
     def test_vertical_bars_keep_values_multiline_labels_and_missing_scope_cards(self):
         from report_presentation import stress_charts
@@ -141,6 +154,8 @@ class ReportDetailTests(unittest.TestCase):
             paths = [write_fixture(root, f'base-{i}', cpu_offset=n) for i, n in enumerate((0, 10, 20))]
             paths += [write_fixture(root, 'base-medium', rate=80), *[write_fixture(root, f'sdk-{i}', scenario='sdk_light') for i in range(3)]]
             summary = summarize(paths)
+            self.assertEqual(summary['runs'][0]['status_dimensions']['delivery'], 'unknown')
+            self.assertEqual(summary['runs'][0]['status_dimensions']['verdict'], 'not_applicable')
             self.assertEqual(len(summary['groups']), 3)
             group = summary['groups'][0]
             self.assertEqual(group['metrics']['cpu_process_pct_total']['median'], 35)
@@ -154,6 +169,14 @@ class ReportDetailTests(unittest.TestCase):
             self.assertIn('Repeated medians with min–max', html)
             self.assertIn('n=3', html)
             self.assertIn('Legacy api_call scope', html)
+            keys = ('summary', 'environment', 'cases', 'performance', 'comparisons',
+                    'specialized', 'correctness', 'evidence')
+            positions = [html.index(f'id="section-{key}"') for key in keys]
+            self.assertEqual(positions, sorted(positions))
+            self.assertEqual(html.count('class="report-section"'), len(keys))
+            self.assertIn('id="stress"', html)
+            self.assertIn('id="raw"', html)
+            self.assertIn('Per-run status dimensions', html)
 
 
 if __name__ == '__main__':

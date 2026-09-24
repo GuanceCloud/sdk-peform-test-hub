@@ -5,7 +5,7 @@ Run from the repository root:
 ```sh
 python3 tools/perf/run.py --platform ios --framework native \
   --target simulator --device booted \
-  --mode compare --repetitions 1 --duration-seconds 60
+  --mode matrix --suite core --plan-only --repetitions 1 --duration-seconds 60
 ```
 
 ## Common argument contract
@@ -32,11 +32,14 @@ python3 tools/perf/run.py --platform ios --framework native \
 | `--plan-only` | Generate a matrix plan without launching a device |
 | `--output` | Output location; the adapter prints actual result paths |
 
-`single` executes one workload. `compare` pairs SDK-off/on workloads at light and
-medium rates. Native iOS uses four isolated cases per repetition on either target;
-native Android uses four cases in one process. Cocos uses six cases in one process
+`single` executes one workload. `compare` describes SDK-off/on workloads at light and
+medium rates. Native iOS plans four isolated cases per repetition on either target;
+historical native Android compare results contain four cases in one process; new
+Android multi-case execution is blocked pending upload confirmation. Cocos uses six cases in one process
 (two baselines and SDK light/medium with Replay off/on), which remains exploratory.
-Native iOS `matrix` expands named suites with fresh installations per case;
+Native iOS `matrix` plans named suites with fresh installations per case. Execution
+currently rejects before device operations because whole-round SDK delivery cannot
+be confirmed with the pinned SDK; single runs retain partial evidence and storage.
 Cocos currently supports matrix planning only. `compatibility` and `network` select functional checks, requiring the
 appropriate profile and runtime endpoints. Neither compare nor core means all
 functional checks or all suites.
@@ -56,14 +59,14 @@ Use canonical `--mode` and unit-bearing arguments in new documentation/scripts.
 
 | Platform/framework | Shared entry point |
 | --- | --- |
-| iOS/native | Implemented for physical devices and simulators |
-| Android/native | Single, compare and compatibility on physical devices and emulators; matrix/network/fresh-install pending |
+| iOS/native | Single/compatibility/network on physical devices and simulators; compare/matrix planning and recovery only until delivery confirmation exists |
+| Android/native | Single and compatibility on physical devices and emulators; compare gated on whole-round delivery confirmation; matrix/network/fresh-install pending |
 | iOS/Cocos | Single/compare on physical devices; matrix planning; iOS gate required to execute |
 | Android/Cocos | Single/compare on physical devices and emulators; matrix planning; iOS gate required to execute |
 | iOS or Android/Unity, Flutter | Reserved framework names; adapters pending |
 
 Unsupported combinations fail before any device operation. Legacy Android
-`scenario=all/stress` retain their three-case stress sequence. Explicit Android
+`scenario=all/stress` are blocked by the app; historical data remains readable. Explicit Android
 `baseline/sdk_light/sdk_medium` now correctly execute only the requested scenario.
 New adapters should use
 `runner_cli.add_common_arguments` and `normalize`, preserving this contract.
@@ -77,8 +80,8 @@ transports are internal modules. See `ios/README.md` for recovery constraints.
 
 | Behavior | Shared entry point contract | Native/platform distinction |
 | --- | --- | --- |
-| No mode provided | `single`, `sdk_light` | Legacy Android ADB default remains `all` |
-| Compare | Rate-matched 20/s and 80/s baselines; 4 native cases per repeat | iOS uses a fresh installation per case; Android runs baselines before SDK initialization in one process |
+| No mode provided | `single`, `sdk_light` | Legacy Android ADB `all` is now blocked |
+| Compare | Rate-matched 20/s and 80/s baselines; 4 native cases per repeat | Native iOS and Android execution are gated on whole-round delivery evidence |
 | Default duration | 60 seconds per case | Excludes warmup, cooldown and finalization |
 | Warmup | 10 seconds per case; range 0–60 | Existing Android UI preferences remain in effect only for UI/legacy ADB |
 | Repetitions / cooldown | 3 / 15 seconds | Only accepted in compare/matrix modes |
@@ -88,11 +91,12 @@ transports are internal modules. See `ios/README.md` for recovery constraints.
 | Sampling | CLI percentages 0–100 | Android intent/SDK fractions 0–1; iOS SDK integers 0–100 |
 | Settings precedence | Explicit CLI > selected profile > bundled defaults | Android bridge sends all supported settings so saved UI state cannot leak into CLI runs |
 | Connection | Same `FT_PERF_DATAKIT_URL`, `FT_PERF_DATAWAY_URL`, `FT_PERF_CLIENT_TOKEN`, `FT_PERF_RUM_APP_ID`, `FT_PERF_HTTP_URL` environment variables | No private credentials in profiles or launcher logs |
-| Invalid input | Reject before device operations | Legacy Android ADB still normalizes numeric inputs; unified commands are strict |
+| HTTP fixture | `FT_PERF_HTTP_WORKLOAD_ID` identifies a controlled response fixture for native Android/iOS runs | Missing IDs remain `unverified`; a supplied ID is a claim until the fixture is checked |
+| Invalid input | Reject before device operations | Legacy Android ADB still normalizes numeric inputs; unified commands and Android settings form validate their exposed fields |
 | Compatibility | Run platform-specific functional checks | Android dependency/API probes differ from iOS UIKit/WKWebView navigation |
 | Memory / network | Preserve source and units | Android PSS/UID traffic are not iOS footprint/device or workload traffic |
 | Report | Preserve every case ID and repetition, never merge light/medium baselines | Android emits one flat run; iOS emits a parent comparison with nested runs |
-| Finalization | Not counted as measured duration | iOS observes queue drain for up to 120 seconds; Android currently has no equivalent drain |
+| Finalization | Not counted as measured duration | iOS retains SDK storage without whole-round confirmation; Android records delivery pending, retains its uploader/storage, and blocks another round |
 
 SDK switch details remain in platform profiles: FileDataStore is Android-specific;
 Replay privacy and iOS cache controls must not be silently reinterpreted on Android.
@@ -101,24 +105,33 @@ identical event counts. Android/Cocos `compare` remains exploratory because it
 reuses the process. iOS isolation alone is not device acceptance or proof of
 server ingestion.
 
-## Versioned iOS/Cocos profiles
+## Versioned Android/iOS/Cocos profiles
 
-`profile_contract.py` owns the common workload defaults/ranges, v2 configuration
-resolution and v1 host adapters. Canonical examples live under `ios/configs/` and
-`cocos/configs/`; project `capabilities.json` files are read before device access.
+`parameter_registry.json` owns the versioned common defaults, units, bounds and
+mode applicability. `profile_contract.py` loads it for v2 configuration
+resolution and legacy host adapters. Maintained defaults live under each project's
+`configs/`; project `capabilities.json` files are read before device access.
 Their `parameter-mappings.json` files are maintained mappings checked against the
-resolver. Native Android retains its existing profile schema in this migration.
+resolver. Android accepts its original flat profile and v2 canonical profiles;
+both resolve to the original Android intent fields. Existing run artifacts remain
+readable.
 
 V2 separates `platform` (OS) and `framework`; SDK settings live under
-`extensions.ios` or `extensions.cocos`. Log/Trace sampling is 0–100 and Cocos
+`extensions.android`, `extensions.ios` or `extensions.cocos`. Log/Trace sampling is
+0–100. Android converts it to SDK fractions at the intent boundary, and Cocos
 receives a fraction after explicit conversion. Cocos must select one producer
 thread; eight logical lanes do not mean eight threads. Unknown or unsupported
 settings fail before installation. Partial profiles inherit validated project
 defaults; explicit CLI values take precedence. Routing stays in CLI arguments.
+The Android settings form shows sampling as integer percentages and rejects invalid
+entries before saving; it converts to the existing native fractional fields at the
+form boundary.
+Existing valid saved settings remain in use until the user restores defaults.
 
 Each invocation writes `resolved-config.json` with requested/resolved inputs,
 sources and unknown applied values. iOS places it in `invocations/<id>/` beneath
-the output root; Cocos places it beside the plan/execution. Runtime credentials
+the output root; Android places it beside `launch.json` and Cocos places it beside
+the plan/execution. Runtime credentials
 are never accepted by these schemas. Raw host formats and historical outputs are
 preserved. See the [adoption record](../../docs/adoption/ios-cocos-standard-adoption.md)
 for report-format migration gaps and acceptance checks.
@@ -129,8 +142,8 @@ Android example (rebuild the APK after the runner changes):
 python3 tools/perf/run.py --platform android --framework native \
   --target simulator --device emulator-5554 \
   --app android/ft-perf-test-app/.external-build/_perf-test-app/outputs/apk/debug/perf-test-app-debug.apk \
-  --mode compare --repetitions 1 --duration-seconds 60 \
-  --warmup-seconds 10 --cooldown-seconds 15 --light-rate 20 --medium-rate 80 --threads 2
+  --mode single --scenario sdk_light --duration-seconds 60 \
+  --warmup-seconds 10 --light-rate 20 --threads 2
 ```
 
 For a physical Android device, change target to `device` and use its ADB serial.
@@ -141,13 +154,161 @@ installed, updated host. Results are pulled by an exact generated launch ID to
 the app running and prints the exact remote directory for later collection.
 Fresh-install and automatic resume are not yet implemented for this adapter.
 
-The Android legacy Word template assumes three scenarios and rejects new compare
-runs rather than collapsing different baselines/repetitions. Use the generated
-HTML report for compare mode; legacy three-scenario Word reports remain supported.
+The direct Android Word command uses the shared eight-section model for runs
+with a platform marker. `--legacy-layout` or a custom `--template` selects the
+historical fixed-template renderer; unversioned exports use it automatically.
+That template assumes three scenarios and rejects compare and pending-delivery
+runs. Historical compare HTML and legacy three-scenario Word reports remain
+readable. The shared Word generator accepts Android raw run directories:
+
+```sh
+python3 tools/perf/generate_word_report.py perf-results/android/<launch-id>/run \
+  --output perf-results/android/<topic>/analysis.docx
+```
+
+Pass multiple raw run directories for grouped repetitions. The adapter reads
+Android's recorded scenario/rate and `sample_count` fields without relabeling
+missing requested settings as applied values. It retains invalid/excluded runs
+in the adjacent `.analysis.json`; formal acceptance is evaluated only with an
+explicit versioned profile and complete evidence.
+For Android, the shared Word analysis also preserves the normalized SDK traffic
+model from `sdk_diagnostics.json` for readable pending runs and displays its
+partial or missing observations in Core Performance. Explicitly completed
+workloads may contribute exploratory repetitions and matched differences while
+delivery remains pending. Pending status without explicit workload completion,
+stopped work and failed exports remain excluded. Strict delivery eligibility is
+evaluated separately. A readable pending Android run therefore
+keeps the same execution, measurement, delivery and verdict dimensions in the
+shared single HTML and Word models. Its sanitized device/configuration context
+and available per-run CPU, memory and workload observations also remain visible
+in Word, explicitly labeled as partial evidence. The same retention applies to
+readable pending iOS runs, using physical footprint rather than Android PSS.
+When `sdk_proxy_traffic.json` is present, shared Word also shows the same
+run-identified external mitmproxy HTTP body observations as shared single HTML:
+per-channel TX/RX, tagged/mixed/unattributed flow counts, response counts and
+scope. It rejects a proxy file for another run and never treats proxy HTTP
+responses as whole-round ingestion receipts.
+Android SDK-on runs also export `sdk_applied_config.json`, keyed to the same
+`run_id`. The shared analyzer checks its schema and run identity, includes its
+hash in the analysis sources and groups on its sanitized public SDK API
+arguments. These arguments confirm which initialization calls returned; they
+do not read SDK internal state or confirm upload. Pending runs stay excluded.
+
+The current Android and iOS/Cocos single-run HTML, iOS/Cocos matrix HTML, and
+iOS App comparison HTML and native `PerfReport` preview renderer use the eight-section order in
+`report_assets/sections.json` (`report_sections.py` loads the same catalog).
+The shared
+Android/iOS/Cocos Word generator uses those section names and order and includes
+the four normalized statuses for every readable run in its parent status. The legacy Android Word command
+and platform-specific calculation paths still
+require model and cross-format parity work. The App comparison report normalizes
+the four status dimensions per case from recorded evidence. It records shared
+strict-pair prerequisite failures but does not issue strict acceptance or a
+parent verdict. Synthetic previews are visibly labeled and
+must not be used for performance acceptance.
+
+Measured resource averages, peaks, valid-sample counts and coverage, plus
+repeated-run median/min/max/count statistics, now use the same `report_core.js`
+calculation in the host reports and iOS offline App. Measured frame windows,
+render callback FPS, slow-frame ratio and merged nearest-rank P95/P99 frame
+intervals also use this source in host reports, Cocos frame charts and the
+active iOS App comparison report. Scoped sample, SDK call-group and HTTP
+duration interpretation, including legacy Android/iOS `api_call` provenance and
+missing-value reasons, also uses this source. Per-case status dimensions
+share this source too, including conservative legacy aliases and unsupported
+whole-round delivery claims. Workload validity for repeated runs is shared
+between the matrix analyzer and iOS App: only a completed run with one full
+workload event, a measured duration at least as long as requested, a generated
+sample count, and no recorded SDK/HTTP or compatibility failures can enter
+repeat statistics. An upload-pending SDK run remains ineligible. Workload
+throughput uses the same portable core in matrix reports and the iOS App: it
+recomputes completed samples per measured duration, then divides by the target
+rate. If a historical event lacks completion count, the result is explicitly
+marked as an attempted-count fallback in JSON and the reports. A recorder's
+precalculated rate does not override the raw count and duration. Contract-level
+pair reasons (measurement contract, build, environment and requested workload)
+are shared by the host and App.
+Strict-pair prerequisites for completed execution, valid measurement, eligible
+delivery and matching versioned workload definitions also use this core. The
+host passes only selected status evidence and a workload-definition hash to
+Node; the App evaluates its recorded definitions offline. Shared pair identity
+checks cover recorded baseline run/case links, SDK-off baseline scenario and
+fresh-install cache isolation. The host hashes run/case IDs before invoking
+Node. Workload-pair checks compare common workload fields, measurement sampling
+interval, controlled HTTP identity, run completion and HTTP fixture definitions;
+the host hashes HTTP identities before invoking Node. Pair context checks compare
+OS, device, engine/build, HTTP workload identity and initial thermal/power state;
+the host hashes their detailed values before invoking Node. Replay increment
+pairs use the same core for on/off switches, SDK versions, requested groups and
+applied SDK settings; the host hashes private configuration groups. Eligible scalar pairs also
+use it for absolute and relative differences; a zero reference leaves the
+relative percentage unavailable. An explicit nonnegative relative floor is
+supported for metrics whose measurement resolution requires one. Host
+Python invokes it through `report_core_cli.js` and requires Node.js on `PATH`
+(or `FT_PERF_NODE` pointing to a Node executable); the iOS app bundles the same
+source and runs it with system JavaScriptCore. Missing core/runtime errors stop
+host analysis or mark the App summary unavailable rather than silently falling
+back to a second calculation. The iOS in-app same-process pairs remain
+exploratory; its current comparison UI does not create Replay increment pairs.
+The host still owns pair-result assembly and matrix association. Raw duration
+quantiles remain collector-produced, with their recorded algorithm and counts;
+the report core does not recompute them without raw duration samples. Shared
+report-level status aggregation now records execution, measurement, delivery,
+verdict and reasons for shared single-run, matrix and active iOS App reports. Raw `pass`
+or `fail` claims and a threshold version string cannot establish a verdict.
+Full cross-format agreement still needs migration and validation.
+
+The portable core has an explicit versioned acceptance evaluator. A rule names
+an exact platform/device tier and recorded device model, case, metric definition
+(version, unit, scope and method), bound, minimum valid repetitions and minimum
+per-run coverage. It requires at least three distinct round IDs, physical Release
+evidence, fresh-process clean-storage isolation with distinct verified launch IDs,
+the declared delivery policy
+and strict comparison eligibility where applicable. An observed repeat range
+entirely on the passing or failing side of a bound yields that result; a range
+crossing the bound remains inconclusive. `report_status` consumes this shared
+evaluation. Matrix HTML and shared Word accept `--acceptance-profile <json>`;
+without it they evaluate no acceptance rules. The file must contain
+`schema_version: 1`, a `profile_id`, a `version`, a `target` with `platform`,
+`device_tier` and explicit `device_models`, and `cases` keyed by `group_id` from
+the generated `matrix_summary.json`. Each case declares a delivery policy,
+whether strict comparison is required, and one or more metric rules. Supported
+metric definitions are listed in `report_assets/acceptance_metric_catalog.json`.
+The profile does not supply measured values: the report derives each fact from
+raw runs, checks its recorded measurement contract, and retains a hashed round
+identity in the companion JSON. The target tier is accepted only when the
+recorded model belongs to that profile's explicit model list. A new profile is
+needed if the grouped condition ID changes.
+
+No production acceptance profile or threshold values are configured. The
+current native runs also lack a complete proof chain for fresh-process clean-
+storage isolation and whole-round SDK delivery, so this opt-in path cannot
+certify them as passing. `fixtures/acceptance_rules.json` is synthetic test
+input, never a production threshold profile. The matrix command's numeric
+review lines stay separate from acceptance rules.
 
 Android SDK transport traffic is normalized by `sdk_traffic.py` from
-`sdk_diagnostics.json` and phase snapshots in `stress.jsonl`. Both Android HTML
-and legacy Word use its values, scope notes and availability rules. This counts
+`sdk_diagnostics.json` and phase snapshots in `stress.jsonl`. The shared
+`generate_report.py` CLI, `android_runner.py`, and the direct Android
+`generate_perf_report.py` command use the eight-section single-run HTML model
+for Android runs carrying a platform marker. The direct command accepts
+`--legacy-layout` for its historical renderer; unversioned Android exports
+without a platform marker retain that fallback. The shared HTML evidence is
+written to `report_summary.json`; the historical renderer writes
+`report_measurement.json`. Both HTML paths and the shared/legacy Word paths preserve the traffic model's
+scope notes and availability rules. This counts
 completed SDK HTTP body observations, separately from UID/device/workload bytes;
 window averages are not bandwidth peaks. See [Android traffic coverage](../../android/README.md#sdk-transport-traffic)
 for versions, raw exports and current report limitations.
+
+For iOS real uploads, `ios/tools/mitmproxy_capture.py` records sanitized external
+HTTP observations while forwarding to Dataway. Import a capture with
+`ios_mitmproxy_evidence.py` and regenerate the HTML report to display tagged
+traffic, response status, attribution gaps and the incomplete-delivery limit.
+The specialized `generate_ios_network_report.py` also reads imported
+`sdk_proxy_traffic.json` from its matrix run directories. It shows attributable
+HTTP body bytes per run and channel in the shared eight-section layout, while
+keeping the whole-round SDK upload total unavailable until completion and full
+transport coverage can be verified. Pass `--lang en` or `--lang zh` when
+generating this specialized report; the numeric JSON is language independent.
+See the [iOS external capture instructions](../../ios/README.md#external-mitmproxy-traffic-observation-for-real-uploads).

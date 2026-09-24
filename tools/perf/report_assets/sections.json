@@ -1,0 +1,10 @@
+[
+  {"key": "summary", "en": "Summary", "zh": "摘要"},
+  {"key": "environment", "en": "Environment and Versions", "zh": "环境与版本"},
+  {"key": "cases", "en": "Cases and Configuration", "zh": "测试用例与配置"},
+  {"key": "performance", "en": "Core Performance", "zh": "核心性能"},
+  {"key": "comparisons", "en": "Comparisons", "zh": "对比分析"},
+  {"key": "specialized", "en": "Specialized Results", "zh": "专项结果"},
+  {"key": "correctness", "en": "Correctness and Stability", "zh": "正确性与稳定性"},
+  {"key": "evidence", "en": "Evidence and Reproduction", "zh": "证据与复现"}
+]

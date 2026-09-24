@@ -9,8 +9,10 @@ import sys
 import time
 import uuid
 
-from runner_cli import add_common_arguments, normalize, apply_workload_overrides, validate_workload
-from profile_contract import validate_native_connection as validate_connection
+from runner_cli import add_common_arguments, normalize
+from profile_contract import (resolve_profile, validate_capability,
+                              validate_native_connection as validate_connection,
+                              write_resolution)
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = ROOT / 'android/ft-perf-test-app'
@@ -20,36 +22,14 @@ DEFAULT = ROOT / 'android/configs/native-default.json'
 
 
 def profile_for(args):
-    profile = json.loads((args.profile or DEFAULT).read_text())
-    template = json.loads(DEFAULT.read_text())
-    if set(profile) != set(template) or profile['platform'] != 'android':
-        raise ValueError('Expected an Android profile without connection credentials')
-    for group in ('workload', 'modules', 'sdk_config'):
-        if not isinstance(profile[group], dict) or set(profile[group]) != set(template[group]):
-            raise ValueError(f'Unknown or missing Android {group} fields')
-    apply_workload_overrides(args, profile['workload'])
-    validate_workload(profile['workload'])
-    sdk = profile['sdk_config']
-    for key in ('log_sample_rate', 'trace_sample_rate'):
-        if getattr(args, key) is not None:
-            sdk[key] = getattr(args, key)
-        if type(sdk[key]) is not int or not 0 <= sdk[key] <= 100:
-            raise ValueError(f'{key}: expected integer percentage 0–100')
-    for value in [*profile['modules'].values(), *[sdk[key] for key in ('auto_sync', 'compress', 'enable_file_datastore')]]:
-        if type(value) is not bool:
-            raise ValueError('Module and SDK switches must be booleans')
-    if profile['modules']['replay'] and not profile['modules']['rum']:
-        raise ValueError('Replay requires RUM')
-    for key, low, high in [('page_size', 5, 10000), ('sync_sleep_time_ms', 0, 5000)]:
-        if type(sdk[key]) is not int or not low <= sdk[key] <= high:
-            raise ValueError(f'{key}: expected integer {low}–{high}')
-    return profile
+    return resolve_profile(args)[0]
 
 
 def intent_arguments(args, profile, launch_id, environment):
     result = ['am', 'start', '-W', '-S', '-n', PACKAGE + '/.MainActivity', '--ez', 'auto_run', 'true',
               '--es', 'mode', args.mode, '--es', 'scenario', args.scenario or 'sdk_light',
-              '--es', 'launch_id', launch_id, '--ez', 'allow_destructive', 'false']
+              '--es', 'launch_id', launch_id, '--ez', 'allow_destructive', 'false',
+              '--ez', 'target_simulator', str(args.target == 'simulator').lower()]
     for key, value in profile['workload'].items():
         result += ['--ei', key, str(value)]
     result += ['--ei', 'baseline_rate_per_second', str(args.baseline_rate)]
@@ -65,7 +45,8 @@ def intent_arguments(args, profile, launch_id, environment):
     for key, extra, default in [
         ('FT_PERF_DATAKIT_URL', 'datakit_url', ''), ('FT_PERF_DATAWAY_URL', 'dataway_url', ''),
         ('FT_PERF_CLIENT_TOKEN', 'client_token', ''), ('FT_PERF_RUM_APP_ID', 'rum_app_id', 'perf_offline_rum_app'),
-        ('FT_PERF_HTTP_URL', 'http_request_url', 'https://example.com/')]:
+        ('FT_PERF_HTTP_URL', 'http_request_url', 'https://example.com/'),
+        ('FT_PERF_HTTP_WORKLOAD_ID', 'http_workload_id', '')]:
         result += ['--es', extra, environment.get(key, default)]
     return result
 
@@ -92,7 +73,8 @@ def main(argv=None):
     if not args.device:
         parser.error('Android requires an explicit --device serial from adb devices')
     try:
-        profile = profile_for(args)
+        validate_capability(args)
+        profile, resolution = resolve_profile(args)
         validate_connection(profile, os.environ)
         if args.app and (not args.app.is_file() or args.app.suffix != '.apk'):
             parser.error('--app must be an existing APK')
@@ -108,6 +90,7 @@ def main(argv=None):
         identifier = str(uuid.uuid4())
         directory = (args.output or ROOT / 'perf-results/android').resolve() / identifier
         directory.mkdir(parents=True, exist_ok=False)
+        write_resolution(directory, resolution)
         manifest = {'launch_id': identifier, 'device_id': args.device, 'target': args.target,
                     'mode': args.mode, 'profile': profile, 'status': 'launch_requested'}
         path = directory / 'launch.json'
@@ -127,7 +110,7 @@ def main(argv=None):
                 summary = json.loads(result.stdout)
                 if summary.get('run_id') != identifier:
                     raise RuntimeError('Result does not match the requested launch')
-                if summary.get('status') in ('completed', 'failed', 'stopped'):
+                if summary.get('status') in ('completed', 'upload_pending', 'failed', 'stopped'):
                     break
             time.sleep(1)
         else:
@@ -136,14 +119,24 @@ def main(argv=None):
             raise RuntimeError(f'Timed out without stopping the app. Retained launch: {path}; pull exactly {remote} when complete')
         destination = directory / 'run'
         adb(args.device, 'pull', remote, str(destination), timeout=120)
-        result = subprocess.run([sys.executable, str(PROJECT / 'tools/perf/generate_perf_report.py'), str(destination)],
+        delivery_status = summary.get('delivery_status', 'unknown')
+        workload_status = summary.get('workload_status', summary['status'])
+        manifest.update(status=('upload_pending' if delivery_status == 'pending' and workload_status == 'completed' else summary['status']),
+                        workload_status=workload_status, delivery_status=delivery_status,
+                        run_dir=str(destination))
+        if workload_status != 'completed':
+            manifest['reason'] = summary.get('reason', 'Workload did not complete')
+            path.write_text(json.dumps(manifest, indent=2))
+            print(json.dumps(manifest, indent=2))
+            return 1
+        result = subprocess.run([sys.executable, str(ROOT / 'tools/perf/generate_report.py'), str(destination)],
                                 capture_output=True, text=True, timeout=120)
         if result.returncode:
             raise RuntimeError(f'Raw data retained at {destination}; report generation failed')
-        manifest.update(status=summary['status'], run_dir=str(destination), report=str(destination / 'report.html'))
+        manifest['report'] = str(destination / 'report.html')
         path.write_text(json.dumps(manifest, indent=2))
         print(json.dumps(manifest, indent=2))
-        return 0 if summary['status'] == 'completed' else 1
+        return 0 if delivery_status in ('confirmed', 'not_required') else 1
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.error(str(error) if not isinstance(error, subprocess.SubprocessError) else 'Device command timed out; inspect the retained launch before retrying')
 

@@ -62,6 +62,21 @@
     XCTAssertNil([PerfConfig fromDictionary:profile error:nil]);
     profile = self.profile; profile[@"sdk_config"][@"FTSDKConfig"][@"syncPageSize"] = @1;
     XCTAssertNil([PerfConfig fromDictionary:profile error:nil]);
+    profile = self.profile; profile[@"workload"][@"duration_seconds"] = @25.0;
+    XCTAssertNil([PerfConfig fromDictionary:profile error:nil]);
+    profile = self.profile; profile[@"sdk_config"][@"FTLoggerConfig"][@"sampleRate"] = @25.0;
+    XCTAssertNil([PerfConfig fromDictionary:profile error:nil]);
+}
+- (void)testLogAndTraceSamplingAcceptZero25And100Percent {
+    for (NSNumber *percent in @[@0, @25, @100]) {
+        NSMutableDictionary *profile = self.profile;
+        profile[@"sdk_config"][@"FTLoggerConfig"][@"sampleRate"] = percent;
+        profile[@"sdk_config"][@"FTTraceConfig"][@"sampleRate"] = percent;
+        PerfConfig *config = [PerfConfig fromDictionary:profile error:nil];
+        XCTAssertNotNil(config);
+        XCTAssertEqualObjects(config.sdk[@"FTLoggerConfig"][@"sampleRate"], percent);
+        XCTAssertEqualObjects(config.sdk[@"FTTraceConfig"][@"sampleRate"], percent);
+    }
 }
 - (void)testRejectsDestructiveAndUnknownFields {
     NSMutableDictionary *profile = self.profile; profile[@"workload"][@"allow_destructive"] = @YES;

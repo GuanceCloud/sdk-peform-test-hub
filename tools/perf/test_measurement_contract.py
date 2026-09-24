@@ -1,13 +1,15 @@
 import copy
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 
 from measurement_contract import (android_resource_summary, contract, duration_metrics,
-                                  duration_statistics, weighted_metric)
+                                  duration_statistics, status_dimensions, weighted_metric)
+from report_sections import SECTIONS
 
 CONTRACT = {
     'version': 1, 'collector_version': 'synthetic-v1', 'cpu_total_denominator': 'cpu_core_count',
@@ -20,6 +22,39 @@ CONTRACT = {
 
 
 class MeasurementContractTests(unittest.TestCase):
+    def test_status_dimensions_preserve_pending_and_reject_unproved_pass(self):
+        run = {'threshold_version': 'synthetic-v1'}
+        pending = {'status': 'upload_pending', 'workload_status': 'completed',
+                   'delivery_status': 'pending', 'verdict': 'inconclusive'}
+        self.assertEqual({key: value for key, value in status_dimensions(run, pending).items()
+                          if key != 'sources'},
+                         {'execution': 'completed', 'measurement': 'exploratory',
+                          'delivery': 'pending', 'verdict': 'inconclusive'})
+        historical = status_dimensions({}, {'status': 'completed'})
+        self.assertEqual((historical['measurement'], historical['delivery'], historical['verdict']),
+                         ('exploratory', 'unknown', 'not_applicable'))
+        interrupted = status_dimensions({}, {'status': 'upload_pending', 'workload_status': 'interrupted'})
+        self.assertEqual((interrupted['execution'], interrupted['measurement']), ('stopped', 'invalid'))
+        claimed = status_dimensions(run, {'status': 'completed', 'measurement_status': 'valid',
+                                          'delivery_status': 'confirmed', 'verdict': 'pass',
+                                          'upload_completion': {'queue_empty': True}})
+        self.assertEqual((claimed['delivery'], claimed['verdict']), ('unknown', 'inconclusive'))
+        boolean_only = status_dimensions(run, {'status': 'completed', 'measurement_status': 'valid',
+                                               'delivery_status': 'confirmed', 'verdict': 'pass',
+                                               'upload_completion': {'whole_round_delivery_confirmed': True}})
+        self.assertEqual((boolean_only['delivery'], boolean_only['verdict']), ('unknown', 'inconclusive'))
+        no_upload_needed = status_dimensions({**run, 'scenario': 'baseline'}, {'status': 'completed', 'measurement_status': 'valid',
+                                                    'delivery_status': 'not_required', 'verdict': 'pass'})
+        self.assertEqual(no_upload_needed['verdict'], 'inconclusive')
+        self.assertIn('threshold version alone', no_upload_needed['sources']['verdict'])
+        sdk_run = status_dimensions({**run, 'scenario': 'sdk_light'}, {'status': 'completed',
+                                    'measurement_status': 'valid', 'delivery_status': 'not_required',
+                                    'verdict': 'pass'})
+        self.assertEqual((sdk_run['delivery'], sdk_run['verdict']), ('unknown', 'inconclusive'))
+        self.assertEqual(status_dimensions({}, {'status': 'completed', 'measurement_status': 'valid',
+                                                 'delivery_status': 'not_required', 'verdict': 'pass'})['verdict'],
+                         'inconclusive')
+
     def test_weighted_coverage_and_unavailable_sentinels(self):
         rows = [
             {'phase': 'warmup', 'sample_interval_ms': 10000, 'cpu': 99},
@@ -77,7 +112,21 @@ class MeasurementContractTests(unittest.TestCase):
                                    'enable_log': True, 'enable_rum': False, 'enable_trace': False}},
                 'summary': {'status': 'completed'}, 'resource_samples': []}
         current = copy.deepcopy(base); current['run'].update(run_id='sdk', scenario='sdk_light', baseline_run_id='base')
-        self.assertTrue(comparison(current, base)['eligible'])
+        exploratory = comparison(current, base)
+        self.assertTrue(exploratory['eligible'])
+        self.assertFalse(exploratory['strict_eligible'])
+        self.assertIn('Current delivery is not verified as confirmed', exploratory['strict_reasons'])
+        confirmed_claim = copy.deepcopy(current)
+        confirmed_claim['summary'].update(measurement_status='valid', delivery_status='confirmed')
+        base['summary'].update(measurement_status='valid', delivery_status='not_required')
+        self.assertFalse(comparison(confirmed_claim, base)['strict_eligible'])
+        definition = {'schema_version': 1, 'implementation_id': 'synthetic-v1', 'http_timeout_ms': 5000}
+        current['run']['workload_definition'] = copy.deepcopy(definition)
+        base['run']['workload_definition'] = copy.deepcopy(definition)
+        self.assertNotIn('Versioned workload definition is unavailable', comparison(current, base)['strict_reasons'])
+        current['run']['workload_definition']['http_timeout_ms'] = 10000
+        self.assertIn('Versioned workload definitions differ', comparison(current, base)['strict_reasons'])
+        current['run']['workload_definition']['http_timeout_ms'] = 5000
         for key in ('measurement_contract', 'build_identity', 'environment'):
             broken = copy.deepcopy(current); del broken['run'][key]
             self.assertFalse(comparison(broken, base)['eligible'], key)
@@ -100,8 +149,11 @@ class MeasurementContractTests(unittest.TestCase):
             text = (root / 'report.html').read_text()
             self.assertIn('Sample 长尾耗时（包含 HTTP）', text)
             self.assertNotIn('SDK 调用长尾耗时用于观察', text)
+            self.assertEqual(re.findall(r'<section class="report-section" id="section-([a-z]+)">', text),
+                             [key for key, _, _ in SECTIONS])
             evidence = json.loads((root / 'report_measurement.json').read_text())
             self.assertEqual(evidence['measurement_contract']['version'], 0)
+            self.assertIsNone(evidence['status_dimensions']['execution'])
             self.assertIsNone(evidence['duration_statistics'][0]['sdk_api_duration']['p95_ns'])
 
 

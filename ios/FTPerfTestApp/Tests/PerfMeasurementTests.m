@@ -1,9 +1,234 @@
 #import <XCTest/XCTest.h>
 #import "PerfDurationStats.h"
 #import "PerfMetrics.h"
+#import "PerfReportCore.h"
 #import "PerfComparison.h"
 #import "RunStore.h"
 #import "SDKAdapter.h"
+
+@interface PerfReportCoreTests : XCTestCase
+@end
+@implementation PerfReportCoreTests
+- (void)testBundledCoreCalculatesWeightedResourcesOffline {
+    NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"resource_weighted" withExtension:@"json"];
+    XCTAssertNotNil(fixtureURL);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:fixtureURL]
+        options:0 error:nil];
+    NSError *error = nil;
+    NSDictionary *result = [PerfReportCore weightedMetrics:fixture[@"rows"] keys:fixture[@"keys"] error:&error];
+    XCTAssertNil(error);
+    for (NSString *key in fixture[@"expected"]) {
+        NSDictionary *expected = fixture[@"expected"][key];
+        for (NSString *field in expected) XCTAssertEqualObjects(result[key][field], expected[field]);
+    }
+}
+- (void)testBundledCoreCalculatesMergedFrameTimingOffline {
+    NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"frame_timing" withExtension:@"json"];
+    XCTAssertNotNil(fixtureURL);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:fixtureURL]
+        options:0 error:nil];
+    NSError *error = nil;
+    NSDictionary *result = [PerfReportCore frameTimings:fixture[@"cases"] error:&error];
+    XCTAssertNil(error);
+    for (NSString *key in fixture[@"expected"]) {
+        NSDictionary *expected = fixture[@"expected"][key];
+        for (NSString *field in expected) XCTAssertEqualObjects(result[key][field], expected[field]);
+    }
+    XCTAssertEqualWithAccuracy([result[@"merged_windows"][@"render_fps"] doubleValue], 20000.0/290.0, 0.0000001);
+    XCTAssertEqualObjects(result[@"missing_intervals"][@"render_fps"], @0);
+}
+- (void)testBundledCoreInterpretsDurationScopesOffline {
+    NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"duration_scopes" withExtension:@"json"];
+    XCTAssertNotNil(fixtureURL);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:fixtureURL]
+        options:0 error:nil];
+    NSError *error = nil;
+    NSDictionary *result = [PerfReportCore durationStatistics:fixture[@"cases"] error:&error];
+    XCTAssertNil(error);
+    for (NSString *caseID in fixture[@"expected"]) {
+        NSDictionary *durations=fixture[@"expected"][caseID];
+        for (NSString *prefix in durations) {
+            NSDictionary *expected=durations[prefix];
+            for (NSString *field in expected) XCTAssertEqualObjects(result[caseID][prefix][field], expected[field]);
+        }
+    }
+}
+- (void)testBundledCoreSummarizesReportStatusOffline {
+    NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"report_status" withExtension:@"json"];
+    XCTAssertNotNil(fixtureURL);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:fixtureURL]
+        options:0 error:nil];
+    for (NSString *caseID in fixture[@"expected"]) {
+        NSError *error=nil;
+        NSDictionary *result=[PerfReportCore reportStatus:fixture[@"inputs"][caseID] error:&error];
+        XCTAssertNil(error);
+        for (NSString *field in fixture[@"expected"][caseID])
+            XCTAssertEqualObjects(result[field], fixture[@"expected"][caseID][field]);
+    }
+}
+- (void)testBundledCoreEvaluatesWorkloadValidityOffline {
+    NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"workload_validity" withExtension:@"json"];
+    XCTAssertNotNil(fixtureURL);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:fixtureURL]
+        options:0 error:nil];
+    NSError *error = nil;
+    NSDictionary *result = [PerfReportCore workloadValidity:fixture[@"cases"] error:&error];
+    XCTAssertNil(error);
+    for (NSString *caseID in fixture[@"expected"]) {
+        XCTAssertEqualObjects(result[caseID][@"eligible"], fixture[@"expected"][caseID][@"eligible"]);
+        XCTAssertEqualObjects(result[caseID][@"reasons"], fixture[@"expected"][caseID][@"reasons"]);
+    }
+}
+- (void)testBundledCoreCalculatesWorkloadThroughputOffline {
+    NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"workload_throughput" withExtension:@"json"];
+    XCTAssertNotNil(fixtureURL);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:fixtureURL]
+        options:0 error:nil];
+    NSError *error = nil;
+    NSDictionary *result = [PerfReportCore workloadThroughput:fixture[@"cases"] error:&error];
+    XCTAssertNil(error);
+    for (NSString *caseID in fixture[@"expected"])
+        XCTAssertEqualObjects(result[caseID], fixture[@"expected"][caseID]);
+}
+- (void)testBundledCoreEvaluatesVersionedAcceptanceOffline {
+    NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"acceptance_rules" withExtension:@"json"];
+    XCTAssertNotNil(fixtureURL);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:fixtureURL]
+        options:0 error:nil];
+    NSDictionary *input = fixture[@"input"];
+    NSError *error = nil;
+    NSDictionary *evaluation = [PerfReportCore evaluateAcceptance:input error:&error];
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(evaluation[@"verdict"], @"pass");
+    XCTAssertEqualObjects(evaluation[@"threshold_version"], @"fixture-v1");
+    NSMutableDictionary *virtualInput = [input mutableCopy];
+    NSMutableDictionary *virtualTarget = [input[@"target"] mutableCopy];
+    virtualTarget[@"simulator"] = @YES;
+    virtualInput[@"target"] = virtualTarget;
+    NSDictionary *virtualResult = [PerfReportCore evaluateAcceptance:virtualInput error:&error];
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(virtualResult[@"verdict"], @"inconclusive");
+    NSDictionary *status = @{@"execution":@"completed", @"measurement":@"valid",
+                             @"delivery":@"confirmed", @"verdict":@"inconclusive"};
+    NSDictionary *report = [PerfReportCore reportStatus:@{@"cases":@{@"sdk_light":status},
+                                                        @"acceptance":input,
+                                                        @"analysis_ready":@YES} error:&error];
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(report[@"verdict"], @"pass");
+}
+- (void)testBundledCoreCalculatesRepeatedMediansOffline {
+    NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"repeated_stats" withExtension:@"json"];
+    XCTAssertNotNil(fixtureURL);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:fixtureURL]
+        options:0 error:nil];
+    NSError *error = nil;
+    NSDictionary *result = [PerfReportCore repeatedMetrics:fixture[@"series"] error:&error];
+    XCTAssertNil(error);
+    for (NSString *key in fixture[@"expected"]) {
+        NSDictionary *expected = fixture[@"expected"][key];
+        for (NSString *field in expected) XCTAssertEqualObjects(result[key][field], expected[field]);
+    }
+}
+- (void)testBundledCoreCalculatesPairedDifferencesOffline {
+    NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"paired_deltas" withExtension:@"json"];
+    XCTAssertNotNil(fixtureURL);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:fixtureURL]
+        options:0 error:nil];
+    NSError *error = nil;
+    NSDictionary *result = [PerfReportCore pairedDeltas:fixture[@"pairs"] error:&error];
+    XCTAssertNil(error);
+    for (NSString *key in fixture[@"expected"]) {
+        NSDictionary *expected = fixture[@"expected"][key];
+        for (NSString *field in expected) {
+            if ([key isEqual:@"near_zero"] && [field isEqual:@"absolute"])
+                XCTAssertEqualWithAccuracy([result[key][field] doubleValue], [expected[field] doubleValue], 0.0000001);
+            else XCTAssertEqualObjects(result[key][field], expected[field]);
+        }
+    }
+}
+- (void)testBundledCoreNormalizesStatusDimensionsOffline {
+    NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"status_dimensions" withExtension:@"json"];
+    XCTAssertNotNil(fixtureURL);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:fixtureURL]
+        options:0 error:nil];
+    NSError *error = nil;
+    NSDictionary *result = [PerfReportCore statusDimensions:fixture[@"cases"] error:&error];
+    XCTAssertNil(error);
+    for (NSString *key in fixture[@"expected"]) {
+        NSDictionary *expected = fixture[@"expected"][key];
+        for (NSString *field in expected) XCTAssertEqualObjects(result[key][field], expected[field]);
+    }
+    XCTAssertTrue([result[@"unproved_pass"][@"sources"][@"delivery"] containsString:@"whole-round completion adapter unavailable"]);
+}
+- (void)testBundledCoreChecksPairContractsOffline {
+    NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"contract_pairs" withExtension:@"json"];
+    XCTAssertNotNil(fixtureURL);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:fixtureURL]
+        options:0 error:nil];
+    NSError *error = nil;
+    NSDictionary *result = [PerfReportCore contractPairReasons:fixture[@"pairs"] error:&error];
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(result[@"matching"][@"reasons"], fixture[@"expected"][@"matching"]);
+    XCTAssertEqualObjects(result[@"different_workload"][@"reasons"], fixture[@"expected"][@"different_workload"]);
+    for (NSString *reason in fixture[@"expected"][@"legacy_unidentified_contains"])
+        XCTAssertTrue([[result[@"legacy_unidentified"][@"reasons"] componentsJoinedByString:@"; "] containsString:reason]);
+}
+- (void)testBundledCoreChecksStrictPairPrerequisitesOffline {
+    NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"strict_pairs" withExtension:@"json"];
+    XCTAssertNotNil(fixtureURL);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:fixtureURL]
+        options:0 error:nil];
+    NSError *error = nil;
+    NSDictionary *result = [PerfReportCore strictPairPrerequisites:fixture[@"pairs"] error:&error];
+    XCTAssertNil(error);
+    for (NSString *key in fixture[@"expected"])
+        XCTAssertEqualObjects(result[key][@"reasons"], fixture[@"expected"][key]);
+}
+- (void)testBundledCoreChecksPairIdentityOffline {
+    NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"pair_identity" withExtension:@"json"];
+    XCTAssertNotNil(fixtureURL);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:fixtureURL]
+        options:0 error:nil];
+    NSError *error = nil;
+    NSDictionary *result = [PerfReportCore pairIdentityReasons:fixture[@"pairs"] error:&error];
+    XCTAssertNil(error);
+    for (NSString *key in fixture[@"expected"])
+        XCTAssertEqualObjects(result[key][@"reasons"], fixture[@"expected"][key]);
+}
+- (void)testBundledCoreChecksPairWorkloadOffline {
+    NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"pair_workload" withExtension:@"json"];
+    XCTAssertNotNil(fixtureURL);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:fixtureURL]
+        options:0 error:nil];
+    NSError *error = nil;
+    NSDictionary *result = [PerfReportCore pairWorkloadReasons:fixture[@"pairs"] error:&error];
+    XCTAssertNil(error);
+    for (NSString *key in fixture[@"expected"])
+        XCTAssertEqualObjects(result[key], fixture[@"expected"][key]);
+}
+- (void)testBundledCoreChecksPairContextOffline {
+    NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"pair_context" withExtension:@"json"];
+    XCTAssertNotNil(fixtureURL);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:fixtureURL]
+        options:0 error:nil];
+    NSError *error = nil;
+    NSDictionary *result = [PerfReportCore pairContextReasons:fixture[@"pairs"] error:&error];
+    XCTAssertNil(error);
+    for (NSString *key in fixture[@"expected"])
+        XCTAssertEqualObjects(result[key][@"reasons"], fixture[@"expected"][key]);
+}
+- (void)testBundledCoreChecksReplayPairOffline {
+    NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"replay_pair" withExtension:@"json"];
+    XCTAssertNotNil(fixtureURL);
+    NSDictionary *fixture = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:fixtureURL]
+        options:0 error:nil];
+    NSError *error = nil;
+    NSDictionary *result = [PerfReportCore replayPairReasons:fixture[@"pairs"] error:&error];
+    XCTAssertNil(error);
+    for (NSString *key in fixture[@"expected"])
+        XCTAssertEqualObjects(result[key][@"reasons"], fixture[@"expected"][key]);
+}
+@end
 
 @interface PerfRunner (UploadBoundaryTests)
 - (void)finish:(NSString *)status;
@@ -35,7 +260,31 @@
     XCTAssertEqualObjects(summary[@"upload_completion"][@"status"], @"unverified");
     XCTAssertEqualObjects(summary[@"upload_completion"][@"pending_event_count"], NSNull.null);
     XCTAssertEqualObjects(summary[@"upload_completion"][@"safe_to_clear_sdk_storage"], @NO);
-    XCTAssertTrue(adapter.flushed); XCTAssertFalse(adapter.shutDownCalled);
+    // This fixture calls finish directly; flushing belongs to the preceding
+    // drain phase and must not be inferred from finalization.
+    XCTAssertFalse(adapter.flushed); XCTAssertFalse(adapter.shutDownCalled);
+    [NSFileManager.defaultManager removeItemAtURL:parent error:nil];
+}
+- (void)testObservedEmptyQueuesStillRetainSDKStorage {
+    NSURL *parent = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+    RunStore *store = [[RunStore alloc] initWithRunID:@"fixture-empty" parentDirectory:parent];
+    PerfRunner *runner = [PerfRunner new];
+    PerfUploadFixtureAdapter *adapter = [PerfUploadFixtureAdapter new];
+    [runner setValue:store forKey:@"store"]; [runner setValue:adapter forKey:@"adapter"];
+    [runner setValue:@YES forKey:@"hasStartedSDK"];
+    [runner setValue:@YES forKey:@"queueDrained"];
+    [runner setValue:@{@"readable":@YES, @"empty":@YES, @"database_record_count":@0,
+                       @"replay_pending_file_count":@0, @"inflight_request_count":@0} forKey:@"drainSnapshot"];
+    [runner setValue:[@{@"start_time_ms":@1, @"performance_eligible":@NO} mutableCopy] forKey:@"metadata"];
+    [runner finish:@"completed"];
+    NSDictionary *summary = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:[store.directory URLByAppendingPathComponent:@"summary.json"]] options:0 error:nil];
+    XCTAssertEqualObjects(summary[@"workload_status"], @"completed");
+    XCTAssertEqualObjects(summary[@"status"], @"upload_pending");
+    XCTAssertEqualObjects(summary[@"delivery_status"], @"pending");
+    XCTAssertEqualObjects(summary[@"upload_completion"][@"status"], @"queue_empty");
+    XCTAssertEqualObjects(summary[@"upload_completion"][@"safe_to_clear_sdk_storage"], @NO);
+    XCTAssertEqualObjects(summary[@"upload_completion"][@"sdk_storage_retained"], @YES);
+    XCTAssertFalse(adapter.shutDownCalled);
     [NSFileManager.defaultManager removeItemAtURL:parent error:nil];
 }
 @end
@@ -86,7 +335,8 @@
         @"sample_duration_p95_ns":@10000000,@"sample_duration_p99_ns":@15000000,@"sample_duration_scope":@"producer_iteration_including_http",
         @"http_duration_p95_ns":@8000000,@"http_duration_p99_ns":@9000000,@"http_duration_scope":@"request_execution_through_response_body",
         @"log_count":@80,@"rum_action_count":@0,@"rum_resource_count":@0,@"rum_error_count":@0}];
-    [comparison write:@"run.json" object:@{@"evidence_kind":@"synthetic_report_fixture"}];
+    [comparison write:@"run.json" object:@{@"evidence_kind":@"synthetic_report_fixture",
+        @"requested_config":@{@"mode":@"compatibility",@"sample_rate":@100}}];
     [comparison write:@"comparison.json" object:@{@"cases":@[
         @{@"case_id":@"off", @"path":@"runs/fixture", @"run_id":@"fixture", @"scenario":@"baseline", @"tier":@"light", @"rate":@20}
     ]}];
@@ -94,10 +344,23 @@
     XCTAssertTrue([PerfComparison writeReportAtURL:comparison.directory error:&error], @"%@", error);
     NSDictionary *report = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:[comparison.directory URLByAppendingPathComponent:@"comparison_summary.json"]] options:0 error:&error];
     XCTAssertEqualObjects(report[@"cases"][0][@"cpu_pct"], @25);
+    XCTAssertEqualObjects(report[@"cases"][0][@"status_dimensions"][@"execution"], @"completed");
+    XCTAssertEqualObjects(report[@"cases"][0][@"status_dimensions"][@"measurement"], @"exploratory");
+    XCTAssertEqualObjects(report[@"cases"][0][@"status_dimensions"][@"delivery"], @"unknown");
+    XCTAssertEqualObjects(report[@"cases"][0][@"status_dimensions"][@"verdict"], @"not_applicable");
     XCTAssertEqualObjects(report[@"groups"][0][@"issued_rate_per_second"], @20);
     XCTAssertEqualObjects(report[@"groups"][0][@"sample_inflight_peak"], @16);
     XCTAssertEqualObjects(report[@"cases"][0][@"api_p95_ns"], @2000000);
     NSString *html = [NSString stringWithContentsOfURL:[comparison.directory URLByAppendingPathComponent:@"report.html"] encoding:NSUTF8StringEncoding error:&error];
+    NSUInteger previous=0;
+    for (NSString *key in @[@"summary",@"environment",@"cases",@"performance",@"comparisons",@"specialized",@"correctness",@"evidence"]) {
+        NSRange position=[html rangeOfString:[NSString stringWithFormat:@"id='section-%@'",key]];
+        XCTAssertNotEqual(position.location,NSNotFound);
+        XCTAssertGreaterThan(position.location,previous);
+        previous=position.location;
+    }
+    XCTAssertEqual([[html componentsSeparatedByString:@"class='report-section'"] count]-1,8);
+    XCTAssertTrue([html containsString:@"&quot;sample_rate&quot; : 100"]);
     XCTAssertTrue([html containsString:@"CPU % / all active cores"]);
     XCTAssertTrue([html containsString:@"SDK call groups p95 ms"]);
     XCTAssertTrue([html containsString:@">2.00</td>"]);
@@ -145,6 +408,101 @@
     XCTAssertEqualObjects(group[@"statistics"][@"cpu_peak"][@"count"],@2);
     XCTAssertEqualObjects(result[@"groups"][1][@"rate"],@80);
     XCTAssertEqualObjects(result[@"groups"][2][@"completed_runs"],@1);
+    [NSFileManager.defaultManager removeItemAtURL:parent error:nil];
+}
+- (void)testAppReportRecordsEligiblePairedDifferenceAndMissingMetric {
+    NSURL *parent=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+    RunStore *comparison=[[RunStore alloc] initWithRunID:@"comparison" parentDirectory:parent];
+    NSMutableArray *cases=[NSMutableArray new];
+    for (NSString *name in @[@"off",@"on"]) {
+        RunStore *run=[[RunStore alloc] initWithRunID:name parentDirectory:[comparison.directory URLByAppendingPathComponent:@"runs"]];
+        [run write:@"run.json" object:@{@"config":@{@"duration_seconds":@4}}];
+        [run write:@"summary.json" object:@{@"status":@"completed",@"resource_summary":@{@"summary":@{
+            @"cpu_process_pct_total_avg":[name isEqual:@"off"] ? @10 : @15,
+            @"cpu_process_pct_total_coverage_ms":@4000}}}];
+        NSMutableDictionary *stress=[@{@"phase":@"complete",@"scenario":[name isEqual:@"off"] ? @"baseline" : @"sdk_light",
+            @"duration_ms":@4000,@"value":@80,@"scheduler":@"fixed"} mutableCopy];
+        if ([name isEqual:@"on"]) [stress addEntriesFromDictionary:@{
+            @"api_call_count":@12,@"api_call_p95_ns":@5000000,@"api_call_p99_ns":@8000000,
+            @"sample_completed_count":@64,@"completed_rate_per_second":@999}];
+        [run append:@"stress.jsonl" object:stress];
+        NSMutableArray *intervals=[NSMutableArray new];
+        for (NSUInteger index=0; index<19; index++) [intervals addObject:@10];
+        [intervals addObject:@100];
+        if ([name isEqual:@"on"]) [run append:@"frame_samples.jsonl" object:@{
+            @"phase":@"measured",@"source":@"CADisplayLink",@"frame_times_ms":intervals,
+            @"frame_count":@20,@"foreground_duration_ms":@4000,@"slow_frame_count":@1}];
+        NSMutableDictionary *entry=[@{@"case_id":name,@"path":[@"runs/" stringByAppendingString:name],
+            @"scenario":[name isEqual:@"off"] ? @"baseline" : @"sdk_light",@"tier":@"light",@"rate":@20} mutableCopy];
+        if ([name isEqual:@"on"]) entry[@"baseline_case_id"]=@"off";
+        [cases addObject:entry];
+    }
+    [comparison write:@"comparison.json" object:@{@"cases":cases}];
+    NSError *error=nil;
+    XCTAssertTrue([PerfComparison writeReportAtURL:comparison.directory error:&error],@"%@",error);
+    NSDictionary *report=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:[comparison.directory URLByAppendingPathComponent:@"comparison_summary.json"]] options:0 error:&error];
+    NSDictionary *sdk=report[@"cases"][1];
+    XCTAssertEqualObjects(report[@"report_status"][@"verdict"],@"inconclusive");
+    XCTAssertTrue([report[@"report_status"][@"reasons"] containsObject:@"Independent comparison eligibility is unverified"]);
+    NSDictionary *baseline=report[@"cases"][0];
+    XCTAssertEqualObjects(baseline[@"frame_count"],NSNull.null);
+    XCTAssertEqualObjects(baseline[@"frame_coverage_ms"],NSNull.null);
+    XCTAssertEqualObjects(baseline[@"frame_time_availability_reason"],@"No valid measured frame windows");
+    XCTAssertEqualObjects(sdk[@"pair_eligible"],@YES);
+    XCTAssertEqualObjects(sdk[@"actual_rate"],@16);
+    XCTAssertEqualObjects(sdk[@"throughput_ratio"],@0.8);
+    XCTAssertEqualObjects(sdk[@"throughput_count_source"],@"sample_completed_count");
+    XCTAssertEqualObjects(sdk[@"strict_pair_eligible"],@NO);
+    XCTAssertTrue([sdk[@"strict_pair_reason_text"] containsString:@"Missing or unsupported measurement contract"]);
+    XCTAssertTrue([sdk[@"strict_pair_reason_text"] containsString:@"Current delivery is not verified as confirmed"]);
+    XCTAssertTrue([sdk[@"strict_pair_reason_text"] containsString:@"Versioned workload definition is unavailable"]);
+    XCTAssertTrue([sdk[@"strict_pair_reason_text"] containsString:@"Reference is not an SDK-off baseline"]);
+    XCTAssertTrue([sdk[@"strict_pair_reason_text"] containsString:@"SDK cache isolation is unverified"]);
+    XCTAssertTrue([sdk[@"strict_pair_reason_text"] containsString:@"Different or missing workload rate_per_second"]);
+    XCTAssertTrue([sdk[@"strict_pair_reason_text"] containsString:@"Different or missing measurement sample interval"]);
+    XCTAssertTrue([sdk[@"strict_pair_reason_text"] containsString:@"Different or missing device"]);
+    XCTAssertTrue([sdk[@"strict_pair_reason_text"] containsString:@"Same-process comparison"]);
+    XCTAssertEqualObjects(sdk[@"pair_calculation_status"],@"computed");
+    XCTAssertEqualObjects(sdk[@"delta_cpu_pct"],@5);
+    XCTAssertEqualObjects(sdk[@"delta_cpu_pct_relative_pct"],@50);
+    XCTAssertEqualObjects(sdk[@"delta_footprint_bytes"],NSNull.null);
+    XCTAssertEqualObjects(sdk[@"frame_time_p95_ms"],@10);
+    XCTAssertEqualObjects(sdk[@"frame_time_p99_ms"],@100);
+    XCTAssertEqualObjects(sdk[@"frame_interval_count"],@20);
+    XCTAssertEqualObjects(sdk[@"frame_time_quantile_method"],@"nearest_rank");
+    XCTAssertEqualObjects(sdk[@"sdk_api_duration_p95_ms"],@5);
+    XCTAssertEqualObjects(sdk[@"sdk_api_duration_scope"],@"legacy_adapter_groups_excluding_http_wait");
+    XCTAssertEqualObjects(sdk[@"sdk_api_duration_count"],@12);
+    XCTAssertEqualObjects(baseline[@"sdk_api_duration_p95_ms"],NSNull.null);
+    NSString *html=[NSString stringWithContentsOfURL:[comparison.directory URLByAppendingPathComponent:@"report.html"] encoding:NSUTF8StringEncoding error:&error];
+    XCTAssertTrue([html containsString:@"Strict pair eligibility"]);
+    XCTAssertTrue([html containsString:@"Same-process comparison does not establish independent isolation"]);
+    XCTAssertTrue([html containsString:@"Frame P95 ms"]);
+    NSString *preview=[NSTemporaryDirectory() stringByAppendingPathComponent:@"ft-pair-contract-preview.html"];
+    XCTAssertTrue([html writeToFile:preview atomically:YES encoding:NSUTF8StringEncoding error:&error]);
+    NSLog(@"Pair contract report preview: %@",preview);
+    NSURL *pendingSummary=[comparison.directory URLByAppendingPathComponent:@"runs/on/summary.json"];
+    NSData *pendingData=[NSJSONSerialization dataWithJSONObject:@{@"status":@"upload_pending"}
+        options:0 error:&error];
+    XCTAssertTrue([pendingData writeToURL:pendingSummary options:NSDataWritingAtomic error:&error]);
+    XCTAssertTrue([PerfComparison writeReportAtURL:comparison.directory error:&error],@"%@",error);
+    NSDictionary *pendingReport=[NSJSONSerialization JSONObjectWithData:
+        [NSData dataWithContentsOfURL:[comparison.directory URLByAppendingPathComponent:@"comparison_summary.json"]]
+        options:0 error:&error];
+    NSDictionary *pendingCase=pendingReport[@"cases"][1];
+    XCTAssertEqualObjects(pendingCase[@"quality_eligible"],@NO);
+    XCTAssertTrue([pendingCase[@"quality_reasons"] containsObject:@"Run is not completed"]);
+    XCTAssertEqualObjects(pendingReport[@"report_status"][@"delivery"],@"pending");
+    pendingData=[NSJSONSerialization dataWithJSONObject:@{@"status":@"upload_pending",@"workload_status":@"completed"}
+        options:0 error:&error];
+    XCTAssertTrue([pendingData writeToURL:pendingSummary options:NSDataWritingAtomic error:&error]);
+    XCTAssertTrue([PerfComparison writeReportAtURL:comparison.directory error:&error],@"%@",error);
+    NSDictionary *observedReport=[NSJSONSerialization JSONObjectWithData:
+        [NSData dataWithContentsOfURL:[comparison.directory URLByAppendingPathComponent:@"comparison_summary.json"]]
+        options:0 error:&error];
+    XCTAssertEqualObjects(observedReport[@"cases"][1][@"quality_eligible"],@YES);
+    XCTAssertEqualObjects(observedReport[@"report_status"][@"delivery"],@"pending");
+    XCTAssertEqualObjects(observedReport[@"report_status"][@"verdict"],@"inconclusive");
     [NSFileManager.defaultManager removeItemAtURL:parent error:nil];
 }
 @end

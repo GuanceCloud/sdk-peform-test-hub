@@ -34,7 +34,8 @@ def extra_metrics(event, resources, rows, platform, minimum_coverage=0):
               for key, value in resources.items()}
     result.update({key: event.get(key) if finite(event.get(key)) and event[key] >= 0 else None
                    for key in EVENT_FIELDS})
-    result['sample_count'] = event.get('value') if finite(event.get('value')) else None
+    count = event.get('value') if finite(event.get('value')) else event.get('sample_count')
+    result['sample_count'] = count if finite(count) else None
     result.update(duration_metrics(event, platform))
     result.update(observation_summary(rows))
     return result

@@ -7,6 +7,24 @@
     if (lang === "en") return value;
     const trimmed = value.trim();
     if (dictionary[trimmed]) return value.replace(trimmed, dictionary[trimmed]);
+    if (trimmed.includes(" | ")) {
+      const parts = trimmed.split(" | ");
+      const translated = parts.map(part => {
+        if (dictionary[part]) return dictionary[part];
+        for (const [prefix, zh] of [
+          ["Different or missing measurement contract ", "测量契约字段不同或缺失："],
+          ["Different Cocos measurement contract ", "Cocos 测量契约字段不同："],
+          ["Different or missing ", "字段不同或缺失："],
+          ["Missing initial environment ", "初始环境字段缺失："],
+          ["Excluded or unreadable runs: ", "排除或无法读取的运行："],
+          ["Planned cases without evidence: ", "缺少证据的计划用例："]]) {
+          if (part.startsWith(prefix)) return zh + part.slice(prefix.length);
+        }
+        return part;
+      });
+      if (translated.some((part, index) => part !== parts[index]))
+        return value.replace(trimmed, translated.join(" ｜ "));
+    }
     if (/^\d+ excluded \/ unavailable$/.test(trimmed))
       return trimmed.replace("excluded / unavailable", "次排除 / 不可用");
     // Units and technical field names remain verbatim; only known UI suffixes

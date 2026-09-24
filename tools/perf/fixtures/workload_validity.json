@@ -1,0 +1,31 @@
+{
+  "fixture_only": true,
+  "cases": {
+    "complete": {"summary_status": "completed", "target_duration_seconds": 60, "complete_event_count": 1, "compatibility_failed": false, "event": {"duration_ms": 60000, "value": 1200, "error_count": 0, "http_failure_count": 0}},
+    "pending_upload": {"summary_status": "upload_pending", "target_duration_seconds": 60, "complete_event_count": 1, "compatibility_failed": false, "event": {"duration_ms": 60000, "value": 1200}},
+    "completed_pending_upload": {"summary_status": "upload_pending", "workload_status": "completed", "target_duration_seconds": 60, "complete_event_count": 1, "compatibility_failed": false, "event": {"duration_ms": 60000, "value": 1200}},
+    "stopped_pending_upload": {"summary_status": "upload_pending", "workload_status": "stopped", "target_duration_seconds": 60, "complete_event_count": 1, "compatibility_failed": false, "event": {"duration_ms": 60000, "value": 1200}},
+    "failed_export": {"summary_status": "failed", "workload_status": "completed", "target_duration_seconds": 60, "complete_event_count": 1, "compatibility_failed": false, "event": {"duration_ms": 60000, "value": 1200}},
+    "contradictory_completion": {"summary_status": "completed", "workload_status": "stopped", "target_duration_seconds": 60, "complete_event_count": 1, "compatibility_failed": false, "event": {"duration_ms": 60000, "value": 1200}},
+    "short": {"summary_status": "completed", "target_duration_seconds": 60, "complete_event_count": 1, "compatibility_failed": false, "event": {"duration_ms": 59000, "value": 1200}},
+    "duplicate_complete": {"summary_status": "completed", "target_duration_seconds": 60, "complete_event_count": 2, "compatibility_failed": false, "event": {"duration_ms": 60000, "value": 1200}},
+    "failed_http": {"summary_status": "completed", "target_duration_seconds": 60, "complete_event_count": 1, "compatibility_failed": false, "event": {"duration_ms": 60000, "value": 1200, "http_failure_count": 1}},
+    "failed_compatibility": {"summary_status": "completed", "target_duration_seconds": 60, "complete_event_count": 1, "compatibility_failed": true, "event": {"duration_ms": 60000, "value": 1200}},
+    "legacy_sample_count": {"summary_status": "completed", "target_duration_seconds": 60, "complete_event_count": 1, "compatibility_failed": false, "event": {"duration_ms": 60000, "sample_count": 1200}},
+    "missing_count": {"summary_status": "completed", "target_duration_seconds": 60, "complete_event_count": 1, "compatibility_failed": false, "event": {"duration_ms": 60000}}
+  },
+  "expected": {
+    "complete": {"eligible": true, "reasons": []},
+    "pending_upload": {"eligible": false, "reasons": ["Run is not completed"]},
+    "completed_pending_upload": {"eligible": true, "reasons": []},
+    "stopped_pending_upload": {"eligible": false, "reasons": ["Run is not completed"]},
+    "failed_export": {"eligible": false, "reasons": ["Run is not completed"]},
+    "contradictory_completion": {"eligible": false, "reasons": ["Run is not completed"]},
+    "short": {"eligible": false, "reasons": ["Measured duration is missing or shorter than requested"]},
+    "duplicate_complete": {"eligible": false, "reasons": ["Expected one complete workload event for this scenario"]},
+    "failed_http": {"eligible": false, "reasons": ["SDK or workload HTTP errors recorded"]},
+    "failed_compatibility": {"eligible": false, "reasons": ["Failed compatibility case"]},
+    "legacy_sample_count": {"eligible": true, "reasons": []},
+    "missing_count": {"eligible": false, "reasons": ["Generated sample count unavailable"]}
+  }
+}

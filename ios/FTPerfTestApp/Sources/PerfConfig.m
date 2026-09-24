@@ -7,6 +7,8 @@ static void Check(BOOL valid, NSString *message) {
 static void Number(id value, double low, double high, BOOL integer, NSString *name) {
     Check([value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID(),
           [name stringByAppendingString:@" must be a number"]);
+    if (integer) Check(!CFNumberIsFloatType((__bridge CFNumberRef)value),
+                       [name stringByAppendingString:@" must be an integer"]);
     double n = [value doubleValue];
     Check(isfinite(n) && n >= low && n <= high && (!integer || floor(n) == n),
           [NSString stringWithFormat:@"%@ must be %@ in %.0f..%.0f", name, integer ? @"an integer" : @"a number", low, high]);

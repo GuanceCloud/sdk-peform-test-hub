@@ -1,0 +1,47 @@
+{
+  "cases": {
+    "pending_sdk": {
+      "run": {"scenario": "sdk_light", "threshold_version": "synthetic-v1"},
+      "summary": {"status": "upload_pending", "workload_status": "completed", "delivery_status": "pending", "verdict": "inconclusive"}
+    },
+    "historical": {
+      "run": {},
+      "summary": {"status": "completed"}
+    },
+    "unproved_pass": {
+      "run": {"scenario": "sdk_light", "threshold_version": "synthetic-v1"},
+      "summary": {"status": "completed", "measurement_status": "valid", "delivery_status": "confirmed", "verdict": "pass", "upload_completion": {"queue_empty": true}}
+    },
+    "unproved_fail": {
+      "run": {"scenario": "sdk_light", "threshold_version": "synthetic-v1"},
+      "summary": {"status": "completed", "measurement_status": "valid", "delivery_status": "unknown", "verdict": "fail"}
+    },
+    "baseline_pass": {
+      "run": {"scenario": "baseline", "threshold_version": "synthetic-v1", "effective_config": {"sdk_initialized": false}},
+      "summary": {"status": "completed", "measurement_status": "valid", "delivery_status": "not_required", "verdict": "pass"}
+    },
+    "sdk_not_required": {
+      "run": {"scenario": "sdk_light", "threshold_version": "synthetic-v1"},
+      "summary": {"status": "completed", "measurement_status": "valid", "delivery_status": "not_required", "verdict": "pass"}
+    },
+    "interrupted": {
+      "run": {},
+      "summary": {"status": "upload_pending", "workload_status": "interrupted"}
+    },
+    "invalid_completed": {
+      "run": {"scenario": "sdk_light"},
+      "summary": {"status": "upload_pending", "workload_status": "completed", "delivery_status": "pending", "measurement_status": "exploratory"},
+      "workload_validity": {"reasons": ["Measured duration is missing or shorter than requested"]}
+    }
+  },
+  "expected": {
+    "pending_sdk": {"execution": "completed", "measurement": "exploratory", "delivery": "pending", "verdict": "inconclusive"},
+    "historical": {"execution": "completed", "measurement": "exploratory", "delivery": "unknown", "verdict": "not_applicable"},
+    "unproved_pass": {"execution": "completed", "measurement": "valid", "delivery": "unknown", "verdict": "inconclusive"},
+    "unproved_fail": {"execution": "completed", "measurement": "valid", "delivery": "unknown", "verdict": "inconclusive"},
+    "baseline_pass": {"execution": "completed", "measurement": "valid", "delivery": "not_required", "verdict": "inconclusive"},
+    "sdk_not_required": {"execution": "completed", "measurement": "valid", "delivery": "unknown", "verdict": "inconclusive"},
+    "interrupted": {"execution": "stopped", "measurement": "invalid", "delivery": "pending", "verdict": "inconclusive"},
+    "invalid_completed": {"execution": "completed", "measurement": "invalid", "delivery": "pending", "verdict": "inconclusive"}
+  }
+}

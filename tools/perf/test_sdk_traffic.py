@@ -202,7 +202,9 @@ class SdkTrafficTests(unittest.TestCase):
             stress = self.make_fixture(root)
             for lang in ('en', 'zh'):
                 for renderer in ('generate_perf_report.py', 'generate_perf_word_report.py'):
-                    subprocess.run([sys.executable, str(RENDERERS / renderer), str(root), '--lang', lang], check=True, capture_output=True)
+                    command = [sys.executable, str(RENDERERS / renderer), str(root), '--lang', lang]
+                    command.append('--legacy-layout')
+                    subprocess.run(command, check=True, capture_output=True)
                 html_model = json.loads((root / 'report_measurement.json').read_text())['sdk_traffic']
                 word_model = json.loads((root / 'performance-bottleneck-report.sdk-traffic.json').read_text())
                 self.assertEqual(html_model, word_model)

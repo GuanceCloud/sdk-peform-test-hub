@@ -2,6 +2,7 @@ package com.ft.perftest;
 
 import android.app.Activity;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -54,7 +55,15 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        config = PerfConfig.load(this, getIntent());
+        try {
+            config = PerfConfig.load(this, getIntent());
+        } catch (IllegalArgumentException error) {
+            config = PerfConfig.defaults();
+            latestRunDir = RunStore.latestRunDir(this);
+            showHome();
+            Toast.makeText(this, "Run not started: " + error.getMessage(), Toast.LENGTH_LONG).show();
+            return;
+        }
         latestRunDir = RunStore.latestRunDir(this);
         showHome();
         if (getIntent() != null && getIntent().getBooleanExtra("auto_run", false)) {
@@ -142,9 +151,11 @@ public class MainActivity extends Activity {
         root.addView(section("Configuration"));
         root.addView(text(config.summaryText()));
         root.addView(text("Monitoring: CPU, memory, disk, UID/device traffic, SDK HTTP body traffic (Log/RUM/Replay/other), threads and FDs."));
-        root.addView(button("Run All Tests", v -> startRun(PerfTestRunner.Mode.ALL)));
+        root.addView(button("Run Baseline", v -> startSingleRun("baseline")));
+        root.addView(button("Run SDK Light", v -> startSingleRun("sdk_light")));
+        root.addView(button("Run SDK Medium", v -> startSingleRun("sdk_medium")));
         root.addView(button("Run Compatibility", v -> startRun(PerfTestRunner.Mode.COMPATIBILITY)));
-        root.addView(button("Run Stress", v -> startRun(PerfTestRunner.Mode.STRESS)));
+        root.addView(text("SDK delivery cannot yet be confirmed. After an SDK run, export its results; another round remains blocked."));
         root.addView(button("Configuration", v -> showConfig()));
         root.addView(button("History", v -> showHistory()));
         root.addView(button("Export Latest Zip", v -> exportLatest()));
@@ -201,10 +212,10 @@ public class MainActivity extends Activity {
         pageSize.setInputType(InputType.TYPE_CLASS_NUMBER);
         EditText sleep = input("Sync sleep ms", String.valueOf(config.syncSleepTimeMs), false);
         sleep.setInputType(InputType.TYPE_CLASS_NUMBER);
-        EditText logSamplingRate = input("Log sampling rate", String.valueOf(config.logSamplingRate), false);
-        logSamplingRate.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        EditText traceSamplingRate = input("Trace sampling rate", String.valueOf(config.traceSamplingRate), false);
-        traceSamplingRate.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        EditText logSamplingRate = input("Log sampling percent", String.valueOf(Math.round(config.logSamplingRate * 100)), false);
+        logSamplingRate.setInputType(InputType.TYPE_CLASS_NUMBER);
+        EditText traceSamplingRate = input("Trace sampling percent", String.valueOf(Math.round(config.traceSamplingRate * 100)), false);
+        traceSamplingRate.setInputType(InputType.TYPE_CLASS_NUMBER);
 
         CheckBox enableLog = checkbox("Enable Log", config.enableLog);
         CheckBox enableRum = checkbox("Enable RUM", config.enableRum);
@@ -212,6 +223,7 @@ public class MainActivity extends Activity {
         CheckBox sessionReplay = checkbox("Enable Session Replay init", config.enableSessionReplay);
         CheckBox fileStore = checkbox("Use FileDataStore", config.useFileDataStore);
         CheckBox autoSync = checkbox("Auto sync", config.autoSync);
+        CheckBox sdkDebugLog = checkbox("SDK debug log", config.enableSdkDebugLog);
         CheckBox compress = checkbox("Compress intake requests", config.compress);
         CheckBox destructive = checkbox("Allow destructive Crash/ANR triggers", config.allowDestructive);
 
@@ -224,17 +236,17 @@ public class MainActivity extends Activity {
 
         root.addView(section("Stress"));
         addInput(root, "Duration seconds", "How long each stress scenario runs.", duration);
-        addInput(root, "Light rate / sec", "Target event production rate for baseline and sdk_light.", lightRate);
-        addInput(root, "Medium rate / sec", "Target event production rate for sdk_medium.", mediumRate);
-        addInput(root, "Threads", "Number of producer threads. Values are normalized to 1-8.", threads);
+        addInput(root, "Light rate / sec", "Total workload samples per second across all producers for baseline and sdk_light.", lightRate);
+        addInput(root, "Medium rate / sec", "Total workload samples per second across all producers for sdk_medium.", mediumRate);
+        addInput(root, "Threads", "Number of workload producer threads, 1-8.", threads);
 
         root.addView(section("Sync"));
         addInput(root, "Page size", "SDK sync page size for each upload batch.", pageSize);
         addInput(root, "Sync sleep ms", "Delay between SDK sync batches.", sleep);
 
         root.addView(section("Sampling"));
-        addInput(root, "Log sampling rate", "SDK Log sampling rate. Values are normalized to 0.0-1.0.", logSamplingRate);
-        addInput(root, "Trace sampling rate", "SDK Trace sampling rate. Values are normalized to 0.0-1.0.", traceSamplingRate);
+        addInput(root, "Log sampling percent", "Requested SDK Log sampling percentage, integer 0-100.", logSamplingRate);
+        addInput(root, "Trace sampling percent", "Requested SDK Trace sampling percentage, integer 0-100.", traceSamplingRate);
 
         root.addView(section("SDK Switches"));
         root.addView(enableLog);
@@ -243,29 +255,71 @@ public class MainActivity extends Activity {
         root.addView(sessionReplay);
         root.addView(fileStore);
         root.addView(autoSync);
+        root.addView(sdkDebugLog);
         root.addView(compress);
         root.addView(destructive);
 
         root.addView(button("Save", v -> {
+            final int parsedDuration, parsedLightRate, parsedMediumRate, parsedThreads;
+            final int parsedPageSize, parsedSleep, parsedLogPercent, parsedTracePercent;
+            try {
+                parsedDuration = parseIntInRange(duration, 1, 1800, "Duration seconds");
+                parsedLightRate = parseIntInRange(lightRate, 1, 500, "Light rate");
+                parsedMediumRate = parseIntInRange(mediumRate, 1, 500, "Medium rate");
+                parsedThreads = parseIntInRange(threads, 1, 8, "Producer threads");
+                parsedPageSize = parseIntInRange(pageSize, 5, 10000, "Page size");
+                parsedSleep = parseIntInRange(sleep, 0, 5000, "Sync sleep ms");
+                parsedLogPercent = parseIntInRange(logSamplingRate, 0, 100, "Log sampling percent");
+                parsedTracePercent = parseIntInRange(traceSamplingRate, 0, 100, "Trace sampling percent");
+                if (sessionReplay.isChecked() && !enableRum.isChecked()) {
+                    throw new IllegalArgumentException("Session Replay requires RUM");
+                }
+                String datawayValue = dataway.getText().toString().trim();
+                String datakitValue = datakit.getText().toString().trim();
+                String tokenValue = token.getText().toString().trim();
+                String httpValue = httpRequest.getText().toString().trim();
+                if (!datawayValue.isEmpty() && !datakitValue.isEmpty()) {
+                    throw new IllegalArgumentException("Choose Datakit or Dataway, not both");
+                }
+                if (!datawayValue.isEmpty() && tokenValue.isEmpty()) {
+                    throw new IllegalArgumentException("Dataway requires a client token");
+                }
+                if (!isHttpUrl(httpValue)) {
+                    httpRequest.setError("HTTP Request URL must use HTTP(S) with a host");
+                    throw new IllegalArgumentException("HTTP Request URL must use HTTP(S) with a host");
+                }
+                if ((!datawayValue.isEmpty() && !isHttpUrl(datawayValue))
+                        || (!datakitValue.isEmpty() && !isHttpUrl(datakitValue))) {
+                    throw new IllegalArgumentException("Runtime URLs must use HTTP(S) with a host");
+                }
+                if (enableRum.isChecked() && rum.getText().toString().trim().isEmpty()) {
+                    rum.setError("RUM App ID is required");
+                    throw new IllegalArgumentException("RUM App ID is required");
+                }
+            } catch (IllegalArgumentException error) {
+                Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show();
+                return;
+            }
             config.datawayUrl = dataway.getText().toString();
             config.clientToken = token.getText().toString();
             config.datakitUrl = datakit.getText().toString();
             config.httpRequestUrl = httpRequest.getText().toString();
             config.rumAppId = rum.getText().toString();
-            config.durationSeconds = parseInt(duration, config.durationSeconds);
-            config.lightRatePerSecond = parseInt(lightRate, config.lightRatePerSecond);
-            config.mediumRatePerSecond = parseInt(mediumRate, config.mediumRatePerSecond);
-            config.threadCount = parseInt(threads, config.threadCount);
-            config.pageSize = parseInt(pageSize, config.pageSize);
-            config.syncSleepTimeMs = parseInt(sleep, config.syncSleepTimeMs);
-            config.logSamplingRate = parseFloat(logSamplingRate, config.logSamplingRate);
-            config.traceSamplingRate = parseFloat(traceSamplingRate, config.traceSamplingRate);
+            config.durationSeconds = parsedDuration;
+            config.lightRatePerSecond = parsedLightRate;
+            config.mediumRatePerSecond = parsedMediumRate;
+            config.threadCount = parsedThreads;
+            config.pageSize = parsedPageSize;
+            config.syncSleepTimeMs = parsedSleep;
+            config.logSamplingRate = parsedLogPercent / 100f;
+            config.traceSamplingRate = parsedTracePercent / 100f;
             config.enableLog = enableLog.isChecked();
             config.enableRum = enableRum.isChecked();
             config.enableTrace = enableTrace.isChecked();
             config.enableSessionReplay = sessionReplay.isChecked();
             config.useFileDataStore = fileStore.isChecked();
             config.autoSync = autoSync.isChecked();
+            config.enableSdkDebugLog = sdkDebugLog.isChecked();
             config.compress = compress.isChecked();
             config.allowDestructive = destructive.isChecked();
             config.normalize();
@@ -299,9 +353,19 @@ public class MainActivity extends Activity {
         setContent(root);
     }
 
+    private void startSingleRun(String scenario) {
+        config.scenario = scenario;
+        if ("baseline".equals(scenario)) config.baselineRatePerSecond = config.lightRatePerSecond;
+        startRun(PerfTestRunner.Mode.SINGLE);
+    }
+
     private void startRun(PerfTestRunner.Mode mode) {
         if (runner != null && runner.isRunning()) {
             Toast.makeText(this, "A run is already active", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (mode == PerfTestRunner.Mode.ALL || mode == PerfTestRunner.Mode.STRESS || mode == PerfTestRunner.Mode.COMPARE) {
+            Toast.makeText(this, "Sequential rounds require confirmed SDK delivery; select one scenario", Toast.LENGTH_LONG).show();
             return;
         }
         showRunning("Running " + mode.name().toLowerCase(Locale.US));
@@ -324,7 +388,9 @@ public class MainActivity extends Activity {
             public void onRunFinished(String runId, File runDir, JSONObject summary) {
                 mainHandler.post(() -> {
                     latestRunDir = runDir;
-                    statusView.setText("Finished " + runId);
+                    statusView.setText("pending".equals(summary.optString("delivery_status"))
+                            ? "Workload finished; SDK delivery pending " + runId
+                            : "Finished " + runId);
                     appendLog(summary.toString());
                 });
             }
@@ -521,20 +587,22 @@ public class MainActivity extends Activity {
         }
     }
 
-    private int parseInt(EditText editText, int fallback) {
+    private int parseIntInRange(EditText editText, int low, int high, String label) {
         try {
-            return Integer.parseInt(editText.getText().toString().trim());
-        } catch (Exception ignored) {
-            return fallback;
+            int value = Integer.parseInt(editText.getText().toString().trim());
+            if (value >= low && value <= high) return value;
+        } catch (NumberFormatException ignored) {
+            // Show the same actionable range error as an out-of-range integer.
         }
+        String message = label + " must be an integer from " + low + " to " + high;
+        editText.setError(message);
+        throw new IllegalArgumentException(message);
     }
 
-    private float parseFloat(EditText editText, float fallback) {
-        try {
-            return Float.parseFloat(editText.getText().toString().trim());
-        } catch (Exception ignored) {
-            return fallback;
-        }
+    private boolean isHttpUrl(String value) {
+        Uri uri = Uri.parse(value);
+        return ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                && uri.getHost() != null && !uri.getHost().isEmpty();
     }
 
     private int dp(int value) {

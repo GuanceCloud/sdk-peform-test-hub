@@ -15,6 +15,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 class RunStore {
+    private static final String PENDING_UPLOAD_MARKER = "ft-perf-upload-pending.json";
     private final File rootDir;
     private final File runDir;
     private final String runId;
@@ -42,6 +43,34 @@ class RunStore {
 
     File innerLogFile() {
         return new File(runDir, "sdk-inner.log");
+    }
+
+    static void requireNoPendingSdkDelivery(Context context) throws IOException {
+        if (new File(context.getFilesDir(), PENDING_UPLOAD_MARKER).exists()) {
+            throw new IOException("A previous SDK round has unconfirmed delivery; retain its uploader and storage before starting another run");
+        }
+    }
+
+    static void markSdkDeliveryPending(Context context, String runId) throws IOException {
+        File marker = new File(context.getFilesDir(), PENDING_UPLOAD_MARKER);
+        if (!marker.createNewFile()) {
+            throw new IOException("An SDK round already has unconfirmed delivery; refusing to initialize another SDK round");
+        }
+        JSONObject boundary = new JSONObject();
+        try {
+            boundary.put("schema_version", 1);
+            boundary.put("run_id", runId);
+            boundary.put("delivery_status", "pending");
+            boundary.put("reason", "Whole-round SDK acknowledgement is unavailable");
+            try (FileOutputStream output = new FileOutputStream(marker)) {
+                output.write((boundary.toString() + "\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                output.getFD().sync();
+            }
+        } catch (JSONException error) {
+            // Keep the marker on failure: the SDK must not be initialized without
+            // a durable gate that survives process restart.
+            throw new IOException("Could not record SDK delivery boundary", error);
+        }
     }
 
     synchronized void writeJson(String name, JSONObject json) throws IOException {

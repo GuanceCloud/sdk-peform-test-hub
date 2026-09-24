@@ -18,11 +18,15 @@ targets:
       - Sources
       - path: ../../tools/perf/ios_report_charts.json
         buildPhase: resources
-      - path: ../../android/ft-perf-test-app/tools/perf/report.css
+      - path: ../../tools/perf/report_assets/report.css
         buildPhase: resources
       - path: ../../tools/perf/report_assets/report.js
         buildPhase: resources
+      - path: ../../tools/perf/report_core.js
+        buildPhase: resources
       - path: ../../tools/perf/report_assets/translations.json
+        buildPhase: resources
+      - path: ../../tools/perf/report_assets/sections.json
         buildPhase: resources
       - path: ../configs/native-default.json
         buildPhase: resources
@@ -37,6 +41,13 @@ targets:
       properties:
         CFBundleDisplayName: FT Performance
         UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default Configuration
+                UISceneClassName: UIWindowScene
+                UISceneDelegateClassName: PerfSceneDelegate
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         NSAppTransportSecurity:
@@ -50,6 +61,38 @@ targets:
     platform: iOS
     sources:
       - Tests
+      - path: ../../tools/perf/fixtures/resource_weighted.json
+        buildPhase: resources
+      - path: ../../tools/perf/fixtures/frame_timing.json
+        buildPhase: resources
+      - path: ../../tools/perf/fixtures/duration_scopes.json
+        buildPhase: resources
+      - path: ../../tools/perf/fixtures/repeated_stats.json
+        buildPhase: resources
+      - path: ../../tools/perf/fixtures/paired_deltas.json
+        buildPhase: resources
+      - path: ../../tools/perf/fixtures/status_dimensions.json
+        buildPhase: resources
+      - path: ../../tools/perf/fixtures/report_status.json
+        buildPhase: resources
+      - path: ../../tools/perf/fixtures/acceptance_rules.json
+        buildPhase: resources
+      - path: ../../tools/perf/fixtures/workload_validity.json
+        buildPhase: resources
+      - path: ../../tools/perf/fixtures/workload_throughput.json
+        buildPhase: resources
+      - path: ../../tools/perf/fixtures/contract_pairs.json
+        buildPhase: resources
+      - path: ../../tools/perf/fixtures/strict_pairs.json
+        buildPhase: resources
+      - path: ../../tools/perf/fixtures/pair_identity.json
+        buildPhase: resources
+      - path: ../../tools/perf/fixtures/pair_workload.json
+        buildPhase: resources
+      - path: ../../tools/perf/fixtures/pair_context.json
+        buildPhase: resources
+      - path: ../../tools/perf/fixtures/replay_pair.json
+        buildPhase: resources
       # Exercise the Cocos file bridge in the UIKit test host. These sources are
       # test-only and never initialize the Cocos engine or either Cocos SDK.
       - ../../cocos/native/ios/FTPerfHost.m

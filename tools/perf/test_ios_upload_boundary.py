@@ -37,19 +37,24 @@ class UploadBoundaryTests(unittest.TestCase):
                         with self.assertRaises(RuntimeError):
                             require_disposable_storage(run, summary)
 
-    def test_queue_drain_allows_continuation_with_recorded_400(self):
+    def test_queue_drain_and_recorded_400_do_not_allow_continuation(self):
         run = {'run_id': RUN, 'scenario': 'sdk_light'}
         boundary = {'version': 2, 'run_id': RUN, 'status': 'queue_empty',
                     'safe_to_clear_sdk_storage': True, 'http_400_count': 1,
                     'queue_snapshot': {'readable': True, 'database_record_count': 0,
                                        'replay_pending_file_count': 0, 'inflight_request_count': 0}}
         summary = {'status': 'completed', 'upload_completion': boundary}
-        require_disposable_storage(run, summary)
+        # Historical v2 reports may have marked this safe. Do not inherit that
+        # claim when a 400/discard or deferred serialization could have lost data.
+        with self.assertRaisesRegex(RuntimeError, 'unconfirmed'):
+            require_disposable_storage(run, summary)
         for key in ('database_record_count', 'replay_pending_file_count', 'inflight_request_count'):
             boundary['queue_snapshot'][key] = 1
             with self.subTest(key=key), self.assertRaises(RuntimeError):
                 require_disposable_storage(run, summary)
             boundary['queue_snapshot'][key] = 0
+        run['scenario'] = 'baseline'
+        summary['upload_completion'] = {'run_id': RUN, 'status': 'not_required', 'safe_to_clear_sdk_storage': True}
         with tempfile.TemporaryDirectory() as temporary:
             container = Path(temporary)
             directory = container / 'Library/Application Support/ft-perf' / RUN

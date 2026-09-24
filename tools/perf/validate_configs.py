@@ -156,7 +156,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('profiles', nargs='*', type=Path)
     args = parser.parse_args()
-    paths = args.profiles or [ROOT / 'ios/configs/native-default.json', ROOT / 'ios/configs/native-compatibility.json', ROOT / 'ios/configs/native-network.json', ROOT / 'ios/configs/native-rum-network.json',
+    paths = args.profiles or [ROOT / 'android/configs/native-default.json',
+                             ROOT / 'ios/configs/native-default.json', ROOT / 'ios/configs/native-compatibility.json', ROOT / 'ios/configs/native-network.json', ROOT / 'ios/configs/native-rum-network.json',
                              ROOT / 'cocos/configs/standalone-default.json',
                              ROOT / 'ios/configs/runner-default.json',
                              ROOT / 'cocos/configs/runner-ios.json', ROOT / 'cocos/configs/runner-android.json']
@@ -164,12 +165,12 @@ def main():
         try:
             from profile_contract import read_object, resolve_profile
             value = read_object(path)
-            if value.get('schema_version') == 2:
+            if value.get('schema_version') == 2 or value.get('platform') == 'android':
                 from runner_cli import add_common_arguments, normalize
                 common = argparse.ArgumentParser()
                 add_common_arguments(common)
                 request = normalize(common, common.parse_args([
-                    '--platform', value['platform'], '--framework', value['framework'],
+                    '--platform', value['platform'], '--framework', value.get('framework', 'native'),
                     '--target', 'device', '--profile', str(path)]))
                 resolve_profile(request)
             else:

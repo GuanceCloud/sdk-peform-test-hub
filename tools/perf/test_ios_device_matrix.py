@@ -76,7 +76,19 @@ class DeviceMatrixTests(unittest.TestCase):
 
     def execute(self,app=True):
         matrix,profiles=scheduler.load_plan(self.path)
-        return scheduler.execute(self.core,self.path,matrix,profiles,self.app if app else None,self.identifier,1)
+        # Exercise scheduler recovery mechanics as if a future whole-round
+        # delivery adapter were present. Production leaves this switch off.
+        return scheduler.execute(self.core,self.path,matrix,profiles,self.app if app else None,
+                                 self.identifier,1,allow_new_launch=True)
+
+    def test_unconfirmed_delivery_blocks_new_case_before_device_operation(self):
+        matrix,profiles=scheduler.load_plan(self.path)
+        with self.assertRaisesRegex(device.DeviceError,'Whole-round SDK delivery confirmation'):
+            scheduler.execute(self.core,self.path,matrix,profiles,self.app,self.identifier,1)
+        self.start.assert_not_called()
+        self.collect.assert_not_called()
+        self.assertFalse(self.core.call.called)
+        self.assertFalse((self.path.parent/'attempts').exists())
 
     def test_all_suites_pin_pairs_profiles_and_no_acceptance(self):
         for suite,count in [('core',12),('modules',48),('sampling',48),('storage',168),('privacy',36)]:

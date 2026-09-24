@@ -1,0 +1,21 @@
+{
+  "cases": {
+    "merged_windows": [
+      {"phase": "warmup", "source": "display_link", "frame_times_ms": [1], "frame_count": 1, "foreground_duration_ms": 1, "slow_frame_count": 0},
+      {"phase": "measured", "source": "display_link", "frame_times_ms": [10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10], "frame_count": 19, "foreground_duration_ms": 190, "slow_frame_count": 0},
+      {"phase": "measured", "source": "display_link", "frame_times_ms": [100], "frame_count": 1, "foreground_duration_ms": 100, "slow_frame_count": 1}
+    ],
+    "missing_intervals": [
+      {"phase": "measured", "source": "display_link", "frame_times_ms": [0, -1, true, null], "frame_count": 0, "foreground_duration_ms": 100, "slow_frame_count": null}
+    ],
+    "no_valid_windows": [
+      {"phase": "warmup", "source": "display_link", "frame_times_ms": [16], "frame_count": 1, "foreground_duration_ms": 16},
+      {"phase": "measured", "source": "display_link", "frame_times_ms": [], "foreground_duration_ms": 100}
+    ]
+  },
+  "expected": {
+    "merged_windows": {"frame_time_p95_ms": 10, "frame_time_p99_ms": 100, "frame_interval_count": 20, "frame_count": 20, "foreground_duration_ms": 290, "slow_frame_ratio": 0.05, "frame_time_quantile_method": "nearest_rank", "sources": ["display_link"]},
+    "missing_intervals": {"frame_time_p95_ms": null, "frame_time_p99_ms": null, "frame_interval_count": 0, "frame_count": 0, "foreground_duration_ms": 100, "slow_frame_ratio": null, "frame_time_availability_reason": "No valid measured frame intervals"},
+    "no_valid_windows": {"render_fps": null, "frame_count": null, "foreground_duration_ms": null, "frame_time_p95_ms": null, "frame_time_p99_ms": null, "frame_window_availability_reason": "No valid measured frame windows"}
+  }
+}

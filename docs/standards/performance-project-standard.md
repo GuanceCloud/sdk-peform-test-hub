@@ -153,6 +153,36 @@ on SDK lifecycle and record evidence; a fresh process does not prove clean disk
 caches. Reinstallation or database cleanup must satisfy existing upload preservation
 rules before proceeding. Never delete unconfirmed SDK data to enable automation.
 
+### Exploratory Performance Experiments
+
+Performance trends may be evaluated with bounded experimental uncertainty;
+whole-round delivery confirmation is not a prerequisite for exploratory
+measurement, aggregation, or comparison. The user-selected exploratory workflow
+does not depend on completing the strict delivery protocol. Keep delivery
+status separate from workload completion. An explicit completed workload with
+`status=upload_pending` may contribute measured observations and matched
+exploratory differences. Interrupted work, failed exports, missing phase
+boundaries, and incompatible workloads remain excluded. Historical pending
+exports without explicit workload completion do not supply that evidence.
+
+Use matched workload rates, payloads, builds and collector settings. Start with
+the common 10-second warmup, 60-second measurement and three repetitions;
+retain per-run observations and show median and range. Treat effects within the
+observed variation as unresolved. These are pilot settings, not a promise of a
+particular error bound. Define any numeric tolerance before evaluating results.
+Balance case order where the host can provide equivalent initial conditions;
+when SDK hooks require baseline-first execution, record that order limitation.
+
+Keep measured-phase CPU/memory separate from upload-tail observations. A fixed
+tail window or observed quiet interval may guide exploratory scheduling, with
+the policy, remaining work and observed tail recorded; neither is a delivery
+receipt. A new process or retained shared storage must be described as actually
+used. Pending status alone need not block an exploratory next round, but an
+adapter must implement workload settlement and record carryover before exposing
+that continuation. This policy does not authorize automatic cache deletion.
+Strict complete-delivery and isolated-overhead claims retain their stronger
+evidence requirements as a separate optional protocol.
+
 ## 5. Result and Measurement Contract
 
 Preserve existing raw files such as `run.json`, `summary.json`, `stress.jsonl`, and

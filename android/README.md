@@ -150,9 +150,8 @@ the device and run `tools/perf/pull_perf_run.sh` again.
 
 The home screen provides these actions:
 
-- `Run All Tests`: runs compatibility and stress tests in sequence.
-- `Run Compatibility`: runs only compatibility cases.
-- `Run Stress`: runs only stress scenarios.
+- `Run Baseline`, `Run SDK Light`, and `Run SDK Medium`: run one scenario.
+- `Run Compatibility`: runs the functional compatibility cases in one run.
 - `Configuration`: configures upload endpoints, RUM app ID, duration, workload
   rates, Log/Trace sampling rates, thread count, and SDK module switches.
 - `History`: shows run directories stored on the device.
@@ -177,24 +176,30 @@ different UI workload.
 ## ADB Automation
 
 For reproducible cross-platform runs, prefer the [shared entry point](../tools/perf/README.md).
-It supports `--platform android --framework native` with the same single/compare
-workloads, duration, warmup, rates, thread count and sampling percentage arguments
-as iOS. Matrix/network modes and history-backed fresh-install are not yet supported
-by the Android adapter and fail explicitly before device access.
+It supports `--platform android --framework native` with the same single workload,
+duration, warmup, rates, thread count and sampling percentage arguments as iOS.
+Automated compare rejects before device access: the pinned SDK cannot confirm
+complete delivery between independent rounds. The native UI and intent reject
+the legacy multi-scenario `all`, `stress`, and `compare` paths for the same reason.
+Matrix/network modes and
+history-backed fresh-install are also unsupported by this adapter.
 
-Rebuild/install the current APK before using `mode=compare` or host launch IDs.
-`mode=compare` executes four cases per repetition: light and medium SDK-off
-baselines first, followed by matching SDK-on loads. With multiple repetitions,
-all baselines finish before SDK initialization. Defaults match iOS: 60-second
+Rebuild/install the current APK before using host launch IDs. Historical native
+`mode=compare` runs contain four cases per repetition: light and medium SDK-off
+baselines first, followed by matching SDK-on loads. Defaults match iOS: 60-second
 measurements, 10-second warmup, 15-second cooldown, three repetitions, 20/80 samples
 per second and two producer threads. Existing saved Android UI settings are retained;
-the shared launcher explicitly supplies profile settings to avoid inheriting them.
-Comparison events include `case_id`, `repetition` and `baseline_case_id`; the report
+the shared launcher explicitly supplies profile settings, and automated native
+launches start from defaults rather than inheriting saved UI settings.
+Historical comparison events include `case_id`, `repetition` and `baseline_case_id`; the report
 keeps different baseline loads and repetitions separate. These same-process results
 remain exploratory, and their SDK overhead is not marked as isolated evidence.
+The historical format remains readable; new multi-scenario launches are blocked
+until whole-round delivery confirmation and isolation are implemented.
 
-Legacy `scenario=all` still means compatibility plus the original three stress
-scenarios, and `scenario=stress` still means those three scenarios. Explicit
+Legacy `scenario=all` means compatibility plus the original three stress
+scenarios, and `scenario=stress` means those three scenarios in historical runs;
+new launches reject both. Explicit
 `scenario=baseline`, `sdk_light` or `sdk_medium` now runs **only** that scenario
 (previously the runner incorrectly executed all three). Unknown scenario/mode
 values are rejected rather than expanded to all tests.
@@ -205,6 +210,32 @@ Repetitions and cooldown apply to compare mode. `baseline_rate_per_second` appli
 to a single baseline; paired comparisons use their light/medium rates instead.
 The legacy Android intent sampling fields remain fractions (0–1); shared CLI
 `--log-sample-rate` and `--trace-sample-rate` use percentages (0–100).
+Direct automated intents reject out-of-range common fields, noninteger workload
+extras, and sampling fractions that do not represent whole percentages instead
+of silently clamping them. An omitted automated baseline rate defaults to 20/s;
+the interactive UI's baseline selection continues to follow its light tier.
+The shared Android launcher verifies its ADB target with `ro.kernel.qemu` before
+passing `target_simulator` to the app. Exported `run.json` records that target
+value with its host evidence label and the app's Debug/Release build type.
+Manually launched runs without that host check leave the simulator field
+unrecorded rather than guessing from a device model string.
+
+An SDK run keeps the SDK uploader and storage available after workload completion.
+Its `summary.json` records `delivery_status=pending`, an inconclusive verdict,
+and a partial traffic observation. A durable private marker blocks another run,
+including after process restart. The shared Android CLI pulls the raw result and
+generates HTML, records `upload_pending` in `launch.json`, and exits nonzero.
+There is no automatic marker clearing because the pinned SDK has no verified
+whole-round acknowledgement. Existing unmarked SDK caches cannot be certified
+clean by this marker; a fresh process alone is not isolation evidence.
+The direct Word command uses the shared eight-section report for current Android
+runs. It retains pending-delivery observations in a DOCX and companion analysis
+JSON. Explicitly completed workloads may participate in exploratory repetition
+statistics while delivery remains pending. Interrupted or failed workloads stay
+excluded. The historical
+fixed-template renderer remains available with `--legacy-layout`; it refuses
+pending runs because it cannot express their partial traffic or inconclusive
+verdict.
 
 Run the full test set:
 
@@ -264,6 +295,7 @@ Common intent arguments:
 | `enable_session_replay` | boolean | Initialize Session Replay |
 | `enable_file_datastore` | boolean | Use FileDataStore |
 | `auto_sync` | boolean | Enable automatic sync |
+| `enable_sdk_debug_log` | boolean | SDK debug logging; defaults to false for performance runs |
 | `compress` | boolean | Compress intake requests |
 | `allow_destructive` | boolean | Allow destructive Crash/ANR triggers |
 
@@ -280,6 +312,7 @@ Typical artifacts:
 | File | Description |
 | --- | --- |
 | `run.json` | Device, environment, SDK version, app version, and test configuration |
+| `sdk_applied_config.json` | SDK-on runs only: sanitized public initialization API arguments and module initialization results; no SDK internal readback or delivery confirmation |
 | `compatibility.jsonl` | Per-case compatibility results |
 | `stress.jsonl` | Stress scenario events and samples |
 | `resource_samples.jsonl` | Periodic CPU, memory, disk, network, thread, and FD samples |
@@ -322,11 +355,12 @@ attempts begun earlier. Whole-session totals include setup and finalization and
 are displayed separately from phase windows. Android still has no explicit SDK
 upload drain wait: stopping diagnostics only drains its own writer queue.
 
-HTML and legacy Word reports use `tools/perf/sdk_traffic.py` for the same Log,
-RUM, Replay and other channel totals, window-average B/s, completed attempts,
-valid byte sample counts, and availability reasons. `report_measurement.json`
-and `performance-bottleneck-report.sdk-traffic.json` retain the same normalized
-traffic model. A channel with no byte observation is N/A, not an inferred zero;
+Shared and legacy HTML, and legacy Word reports use `tools/perf/sdk_traffic.py`
+for the same Log, RUM, Replay and other channel totals, window-average B/s,
+completed attempts, valid byte sample counts, and availability reasons. The
+shared `report_summary.json` stores this as `sdk_traffic`; legacy
+`report_measurement.json` and `performance-bottleneck-report.sdk-traffic.json`
+retain the same normalized traffic model. A channel with no byte observation is N/A, not an inferred zero;
 explicit observed zero-byte bodies remain zero. If any completed attempt lacks
 bytes for a direction, that direction's total/rate is N/A and the model preserves
 the partial observed sum. In-flight attempts, omitted detail records and collector
@@ -364,10 +398,18 @@ radio traffic and unobservable partial writes are excluded. The averages are not
 instantaneous bandwidth peaks or proof of server ingestion. Cached data can be
 included; comparisons remain exploratory and include diagnostic collector cost.
 
-Coverage: the Android HTML entry point (including shared HTML dispatch) and the
-legacy single-run Word entry point display this model in resource evidence.
+Coverage: the shared Android runner and the direct Android HTML command generate
+eight-section HTML through `tools/perf/generate_report.py` for runs with a
+platform marker. The direct Word command uses the shared eight-section Word
+model for those runs. Pass `--legacy-layout` to either direct command to request
+its historical renderer; unversioned Android exports use the historical
+renderers automatically. These paths display the normalized SDK traffic model
+in resource evidence. The shared Word entry point also groups Android raw runs
+and retains SDK traffic detail; full cross-format metric parity still needs
+verification.
 The app exposes the monitoring item and exports raw results; it has no Android
-in-app HTML renderer. Android Word compare/matrix reporting remains unsupported.
+in-app HTML renderer. Repeated comparisons use the shared Word CLI with multiple
+raw run directories. The historical Word template cannot represent them.
 Other hosts do not collect this Android-specific API. Existing report layouts
 retain their documented legacy limitations; this addition does not certify full
 Section 6 migration. Historical runs remain readable and show SDK traffic as N/A.
@@ -398,12 +440,25 @@ Generate a report for a specific run directory:
 python3 tools/perf/generate_perf_report.py ./perf-results/<run_id>
 ```
 
+The current Android report uses the shared eight-section layout and writes
+`report_summary.json` beside `report.html`. For the historical layout, pass
+`--legacy-layout`; it writes `report_measurement.json`. An unversioned run
+without a `platform` marker selects the historical layout automatically.
+
 Generate the Word bottleneck report:
 
 ```bash
 python3 tools/perf/generate_perf_word_report.py --lang en ./perf-results/<run_id>
 python3 tools/perf/generate_perf_word_report.py --lang zh ./perf-results/<run_id>
 ```
+
+For a current Android run, this command writes the shared eight-section DOCX
+and a companion `.analysis.json`. It needs `python-docx` and Pillow. A pending
+run with an explicitly completed workload contributes exploratory observations
+and still has an inconclusive acceptance verdict. The report command exits
+nonzero when no usable workload group exists. Pass `--legacy-layout` or a custom
+`--template` for the historical fixed-template report. For repeated runs, pass
+their directories to `tools/perf/generate_word_report.py` with `--output`.
 
 Estimate the real-scene SDK write rate from a business app that only integrates
 the SDK:

@@ -1,0 +1,54 @@
+{
+  "pairs": {
+    "matching": {
+      "current": {
+        "platform": "ios", "build_type": "release", "build_identity": "synthetic-build", "sdk_version": "synthetic-sdk",
+        "device": {"model": "synthetic-device"}, "environment": {"thermal_state": "nominal", "low_power_mode": false},
+        "requested_config": {"workload": {"payload_bytes": 512, "scenarios": ["sdk_light"], "repetitions": 3}},
+        "measurement_contract": {"version": 1, "cpu_total_denominator": "cpu_core_count", "resource_phase": "measured",
+          "resource_aggregation": "duration_weighted", "scheduler": "skip_missed_slots_wait_one_step",
+          "sample_unit": "producer_iteration_attempt", "event_count_scope": "generated_calls_not_delivery",
+          "throughput_window": "measured_including_inflight_completion", "warmup_seconds": 10,
+          "drain_seconds": 5, "workload_revision": "synthetic-v1"}
+      },
+      "reference": {
+        "platform": "ios", "build_type": "release", "build_identity": "synthetic-build", "sdk_version": "synthetic-sdk",
+        "device": {"model": "synthetic-device"}, "environment": {"thermal_state": "nominal", "low_power_mode": false},
+        "requested_config": {"workload": {"payload_bytes": 512, "scenarios": ["baseline"], "repetitions": 1}},
+        "measurement_contract": {"version": 1, "cpu_total_denominator": "cpu_core_count", "resource_phase": "measured",
+          "resource_aggregation": "duration_weighted", "scheduler": "skip_missed_slots_wait_one_step",
+          "sample_unit": "producer_iteration_attempt", "event_count_scope": "generated_calls_not_delivery",
+          "throughput_window": "measured_including_inflight_completion", "warmup_seconds": 10,
+          "drain_seconds": 5, "workload_revision": "synthetic-v1"}
+      }
+    },
+    "different_workload": {
+      "current": {
+        "platform": "ios", "build_type": "release", "build_identity": "synthetic-build", "sdk_version": "synthetic-sdk",
+        "device": {"model": "synthetic-device"}, "environment": {"thermal_state": "nominal", "low_power_mode": false},
+        "requested_config": {"workload": {"payload_bytes": 1024}},
+        "measurement_contract": {"version": 1, "cpu_total_denominator": "cpu_core_count", "resource_phase": "measured",
+          "resource_aggregation": "duration_weighted", "scheduler": "skip_missed_slots_wait_one_step",
+          "sample_unit": "producer_iteration_attempt", "event_count_scope": "generated_calls_not_delivery",
+          "throughput_window": "measured_including_inflight_completion", "warmup_seconds": 10,
+          "drain_seconds": 5, "workload_revision": "synthetic-v1"}
+      },
+      "reference": {
+        "platform": "ios", "build_type": "release", "build_identity": "synthetic-build", "sdk_version": "synthetic-sdk",
+        "device": {"model": "synthetic-device"}, "environment": {"thermal_state": "nominal", "low_power_mode": false},
+        "requested_config": {"workload": {"payload_bytes": 512}},
+        "measurement_contract": {"version": 1, "cpu_total_denominator": "cpu_core_count", "resource_phase": "measured",
+          "resource_aggregation": "duration_weighted", "scheduler": "skip_missed_slots_wait_one_step",
+          "sample_unit": "producer_iteration_attempt", "event_count_scope": "generated_calls_not_delivery",
+          "throughput_window": "measured_including_inflight_completion", "warmup_seconds": 10,
+          "drain_seconds": 5, "workload_revision": "synthetic-v1"}
+      }
+    },
+    "legacy_unidentified": {"current": {"platform": "ios"}, "reference": {"platform": "ios"}}
+  },
+  "expected": {
+    "matching": [],
+    "different_workload": ["Different requested workload payload or timing"],
+    "legacy_unidentified_contains": ["Missing or unsupported measurement contract", "Different or missing build_identity", "Device identity is unrecorded"]
+  }
+}

@@ -81,6 +81,8 @@ class PerfTestRunner {
     private volatile OkHttpClient sdkHttpClient;
     private PerfScenarioPlan.Case activeCase;
     private SdkTrafficMonitor sdkTraffic;
+    private boolean sdkDeliveryPending;
+    private boolean priorDeliveryBlocked;
 
     PerfTestRunner(Context context, PerfConfig config, Listener listener) {
         this.appContext = context.getApplicationContext();
@@ -114,6 +116,8 @@ class PerfTestRunner {
     private void run(Mode mode) {
         RunStore store = null;
         ResourceSampler resourceSampler = null;
+        sdkDeliveryPending = false;
+        priorDeliveryBlocked = false;
         long startMs = System.currentTimeMillis();
         int compatibilityTotal = 0;
         int compatibilityPassed = 0;
@@ -129,13 +133,24 @@ class PerfTestRunner {
                 runId = config.launchId;
             }
             store = new RunStore(appContext, runId);
+            if (mode == Mode.ALL || mode == Mode.STRESS || mode == Mode.COMPARE) {
+                throw new IllegalStateException("Sequential Android rounds require whole-round SDK delivery confirmation; run one scenario at a time");
+            }
+            try {
+                RunStore.requireNoPendingSdkDelivery(appContext);
+            } catch (IOException pending) {
+                priorDeliveryBlocked = true;
+                throw pending;
+            }
+            if (FTSdk.get() != null) {
+                throw new IllegalStateException("An SDK instance is still active; its previous-round delivery cannot be verified");
+            }
             listener.onRunStarted(runId, store.getRunDir());
             writeRunStart(store, mode, startMs);
 
             LogUtils.registerInnerLogCacheToFile(store.innerLogFile());
             resourceSampler = new ResourceSampler(appContext, store, startMs);
             resourceSampler.start();
-            safeShutdownSdk();
 
             sdkTraffic = new SdkTrafficMonitor();
             sdkTraffic.start(appContext);
@@ -166,7 +181,9 @@ class PerfTestRunner {
             store.writeJson("resource_summary.json", resourceSummary);
             JSONObject summary = new JSONObject();
             summary.put("run_id", store.getRunId());
-            summary.put("status", stopRequested.get() ? "stopped" : "completed");
+            summary.put("status", stopRequested.get() ? "stopped" : sdkDeliveryPending ? "upload_pending" : "completed");
+            summary.put("workload_status", stopRequested.get() ? "stopped" : "completed");
+            addDeliveryBoundary(summary);
             summary.put("start_time_ms", startMs);
             summary.put("end_time_ms", endMs);
             summary.put("duration_ms", endMs - startMs);
@@ -181,18 +198,21 @@ class PerfTestRunner {
             summary.put("sdk_diagnostics", sdkTraffic.finish(store));
             summary.put("result_files", store.fileList());
             store.writeJson("summary.json", summary);
-            safeShutdownSdk();
             listener.onRunFinished(store.getRunId(), store.getRunDir(), summary);
         } catch (Throwable throwable) {
             if (resourceSampler != null) {
                 resourceSampler.stopAndBuildSummary();
             }
-            safeShutdownSdk();
             if (store != null) {
                 try {
                     if (sdkTraffic != null) sdkTraffic.finish(store);
-                    store.writeJson("summary.json", new JSONObject().put("run_id", store.getRunId()).put("status", "failed")
-                            .put("reason", "Execution failed; inspect app diagnostics"));
+                    JSONObject failure = new JSONObject().put("run_id", store.getRunId()).put("status", "failed")
+                            .put("workload_status", "failed")
+                            .put("reason", priorDeliveryBlocked
+                                    ? "Previous SDK round has unconfirmed delivery; new run was blocked before execution"
+                                    : "Execution failed; inspect app diagnostics");
+                    addDeliveryBoundary(failure);
+                    store.writeJson("summary.json", failure);
                 } catch (Exception ignored) { }
             }
             String runId = store == null ? "" : store.getRunId();
@@ -200,6 +220,22 @@ class PerfTestRunner {
         } finally {
             sdkTraffic = null;
         }
+    }
+
+    private void addDeliveryBoundary(JSONObject summary) throws JSONException {
+        summary.put("measurement_status", "exploratory");
+        summary.put("delivery_status", sdkDeliveryPending ? "pending" : "not_required");
+        summary.put("verdict", sdkDeliveryPending ? "inconclusive" : "not_applicable");
+        summary.put("sdk_storage_retained", sdkDeliveryPending);
+        summary.put("upload_completion", new JSONObject()
+                .put("acknowledgement_level", sdkDeliveryPending ? "none" : "not_required")
+                .put("remaining_sdk_work", sdkDeliveryPending ? "unknown" : "not_required")
+                .put("sdk_transport_observation_complete", !sdkDeliveryPending)
+                .put("next_round_blocked", sdkDeliveryPending || priorDeliveryBlocked)
+                .put("reason", sdkDeliveryPending
+                        ? "Pinned SDK has no whole-round delivery acknowledgement; diagnostic capture ended with delivery unconfirmed"
+                        : priorDeliveryBlocked ? "Previous SDK round has unconfirmed delivery"
+                        : "SDK was not initialized for this run"));
     }
 
     private Object buildIdentity() {
@@ -218,6 +254,7 @@ class PerfTestRunner {
         run.put("run_id", store.getRunId());
         run.put("schema_version", 3);
         run.put("build_identity", buildIdentity());
+        run.put("build_type", BuildConfig.DEBUG ? "debug" : "release");
         run.put("platform", "android");
         run.put("native_platform", "android");
         run.put("measurement_contract", new JSONObject()
@@ -230,10 +267,28 @@ class PerfTestRunner {
                 .put("throughput_window", "measured_including_inflight_completion")
                 .put("warmup_seconds", config.warmupSeconds).put("drain_seconds", 0)
                 .put("workload_revision", "android-native-async-v2").put("max_inflight_samples", 256)
-                .put("http_fixture", "unverified"));
+                .put("http_fixture", config.httpWorkloadId));
+        run.put("http_workload_id", config.httpWorkloadId);
+        run.put("workload_definition", new JSONObject()
+                .put("schema_version", 1).put("implementation_id", "android-native-async-v2")
+                .put("sample_unit", "producer_iteration_attempt")
+                .put("target_rate_scope", "total_across_producers")
+                .put("scheduler", LoadScheduler.IDENTITY)
+                .put("producer_threads", config.threadCount).put("max_inflight_samples", 256)
+                .put("http_fixture_id", config.httpWorkloadId).put("http_method", "GET")
+                .put("http_request_body_bytes", 0).put("http_timeout_ms", HTTP_TIMEOUT_SECONDS * 1000)
+                .put("http_response_body_policy", "drain_and_count")
+                .put("sdk_error_index_modulus", 50)
+                .put("log_operation", "android_logcat_auto_capture_when_sdk_on")
+                .put("action_operation", "manual_rum_action_when_sdk_on")
+                .put("resource_operation", "okhttp_auto_resource_when_sdk_on")
+                .put("error_operation", "manual_rum_error_after_http_completion_when_index_multiple_of_50")
+                .put("phase_policy", "separate_warmup_and_measured"));
         run.put("cache_isolation", "same_process_preserved");
         run.put("comparison_eligibility", new JSONObject().put("eligible", false)
-                .put("reason", "Sequential scenarios; workload and cache isolation are not verified"));
+                .put("reason", mode == Mode.SINGLE
+                        ? "Single scenario has no paired baseline; existing SDK storage and whole-round delivery are unverified"
+                        : "Functional or sequential scenarios do not establish an isolated SDK overhead comparison"));
         run.put("mode", mode.name().toLowerCase(Locale.US));
         run.put("package", appContext.getPackageName());
         run.put("app_version", "0.1.0");
@@ -244,7 +299,12 @@ class PerfTestRunner {
         run.put("diagnostics_version", BuildConfig.DIAGNOSTICS_VERSION);
         run.put("sdk_traffic_collection", "enabled; completion-attributed HTTP bodies; caller process; includes collector overhead");
         run.put("start_time_ms", startMs);
-        run.put("device", DeviceSnapshot.collect(appContext));
+        JSONObject device = DeviceSnapshot.collect(appContext);
+        if (config.targetSimulator != null) {
+            device.put("simulator", config.targetSimulator);
+            device.put("simulator_evidence", "host_adb_ro.kernel.qemu");
+        }
+        run.put("device", device);
         run.put("environment", DeviceSnapshot.environment(appContext));
         run.put("config", config.toJson());
         store.writeJson("run.json", run);
@@ -348,7 +408,6 @@ class PerfTestRunner {
     private int[] runStress(RunStore store, ResourceSampler resourceSampler, Mode mode) throws Exception {
         int scenarios = 0;
         int generated = 0;
-        safeShutdownSdk();
         String selection = mode == Mode.COMPARE ? "compare" : mode == Mode.ALL ? "all" : mode == Mode.STRESS ? "stress" : config.scenario.toLowerCase(Locale.US);
         List<PerfScenarioPlan.Case> plan = PerfScenarioPlan.create(selection, config.lightRatePerSecond,
                 config.mediumRatePerSecond, config.baselineRatePerSecond, config.repetitions);
@@ -532,7 +591,11 @@ class PerfTestRunner {
     }
 
     private void installSdk(RunStore store) throws Exception {
-        safeShutdownSdk();
+        if (FTSdk.get() != null) {
+            throw new IllegalStateException("An SDK instance is already active; refusing to mix round data");
+        }
+        RunStore.markSdkDeliveryPending(appContext, store.getRunId());
+        sdkDeliveryPending = true;
         sdkHttpClient = null;
         LogUtils.registerInnerLogCacheToFile(store.innerLogFile());
         FTSDKConfig sdkConfig;
@@ -543,7 +606,7 @@ class PerfTestRunner {
         } else {
             sdkConfig = FTSDKConfig.builder();
         }
-        sdkConfig.setDebug(true)
+        sdkConfig.setDebug(config.enableSdkDebugLog)
                 .setAutoSync(config.autoSync)
                 .setCustomSyncPageSize(config.pageSize)
                 .setSyncSleepTime(config.syncSleepTimeMs)
@@ -589,18 +652,59 @@ class PerfTestRunner {
                     .setEnableLinkRUMData(config.enableRum)
                     .setTraceType(TraceType.DDTRACE));
         }
+        boolean replayInitialized = false;
+        String replayFailure = null;
         if (config.enableSessionReplay) {
             if (!config.enableRum) {
                 listener.onProgress("Session Replay init skipped: RUM disabled");
+                replayFailure = "rum_disabled";
             } else {
                 try {
                     Object sessionReplayConfig = Class.forName("com.ft.sdk.sessionreplay.FTSessionReplayConfig").newInstance();
                     FTSdk.initSessionReplayConfig(sessionReplayConfig);
+                    replayInitialized = true;
                 } catch (Throwable throwable) {
                     listener.onProgress("Session Replay init skipped: " + throwable.getMessage());
+                    replayFailure = "initialization_failed";
                 }
             }
         }
+        JSONObject applied = new JSONObject()
+                .put("schema_version", 1).put("run_id", store.getRunId())
+                .put("status", "public_initialization_returned")
+                .put("evidence_level", "api_calls_returned_no_sdk_internal_readback")
+                .put("whole_round_delivery_confirmed", false)
+                .put("connection", new JSONObject()
+                        .put("mode", !PerfConfig.isBlank(config.datawayUrl) ? "dataway"
+                                : !PerfConfig.isBlank(config.datakitUrl) ? "datakit" : "offline")
+                        .put("client_token_present", !PerfConfig.isBlank(config.clientToken)))
+                .put("FTSDKConfig", new JSONObject()
+                        .put("debug", config.enableSdkDebugLog).put("autoSync", config.autoSync)
+                        .put("syncPageSize", config.pageSize).put("syncSleepTimeMs", config.syncSleepTimeMs)
+                        .put("compressIntakeRequests", config.compress)
+                        .put("onlySupportMainProcess", true).put("useFileDataStore", config.useFileDataStore)
+                        .put("enableOkhttpRequestTag", true).put("serviceName", "ft-perf-test")
+                        .put("run_id_context_present", true))
+                .put("modules", new JSONObject()
+                        .put("log_initialized", config.enableLog).put("rum_initialized", config.enableRum)
+                        .put("trace_initialized", config.enableTrace)
+                        .put("replay_initialized", replayInitialized)
+                        .put("replay_failure", replayFailure == null ? JSONObject.NULL : replayFailure));
+        if (config.enableLog) applied.put("FTLoggerConfig", new JSONObject()
+                .put("sampleRate", config.logSamplingRate).put("enableCustomLog", true)
+                .put("enableConsoleLog", true).put("enableLinkRumData", config.enableRum)
+                .put("printCustomLogToConsole", false).put("logCacheLimitCount", 100000));
+        if (config.enableRum) applied.put("FTRUMConfig", new JSONObject()
+                .put("sampleRate", 1).put("sessionErrorSampleRate", 1)
+                .put("rumAppIdPresent", !PerfConfig.isBlank(config.rumAppId))
+                .put("enableTraceUserAction", true).put("enableTraceUserView", true)
+                .put("enableTraceUserResource", true).put("enableTrackAppUIBlock", true)
+                .put("enableTrackAppCrash", false).put("enableTrackAppANR", false)
+                .put("rumCacheLimitCount", 100000));
+        if (config.enableTrace) applied.put("FTTraceConfig", new JSONObject()
+                .put("sampleRate", config.traceSamplingRate).put("enableAutoTrace", true)
+                .put("enableLinkRUMData", config.enableRum).put("traceType", "DDTRACE"));
+        store.writeJson("sdk_applied_config.json", applied);
     }
 
     private void ensureSdk(RunStore store) throws Exception {
@@ -787,13 +891,6 @@ class PerfTestRunner {
             this.statusCode = statusCode;
             this.responseBytes = responseBytes;
             this.durationMs = durationMs;
-        }
-    }
-
-    private static void safeShutdownSdk() {
-        try {
-            FTSdk.shutDown();
-        } catch (Throwable ignored) {
         }
     }
 

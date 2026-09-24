@@ -26,15 +26,21 @@ class IOSIsolationTests(unittest.TestCase):
             root = Path(temporary) / 'history'
             run = root / 'old-run'
             run.mkdir(parents=True)
-            (run / 'run.json').write_text('{}')
+            (run / 'run.json').write_text(json.dumps({'run_id': 'old-run', 'scenario': 'baseline'}))
             (run / 'summary.json').write_text('{"status":"running"}')
             destination = Path(temporary) / 'backup'
             with self.assertRaisesRegex(RuntimeError, 'active'):
                 runner.backup_history(root, destination)
             self.assertFalse(destination.exists())
-            (run / 'summary.json').write_text('{"status":"completed"}')
+            (run / 'summary.json').write_text(json.dumps({'status': 'completed',
+                'upload_completion': {'run_id': 'old-run', 'status': 'not_required',
+                                      'safe_to_clear_sdk_storage': True}}))
             runner.backup_history(root, destination)
             self.assertEqual((destination / 'old-run/summary.json').read_bytes(), (run / 'summary.json').read_bytes())
+            (run / 'run.json').write_text(json.dumps({'run_id': 'old-run', 'scenario': 'sdk_light'}))
+            with self.assertRaisesRegex(RuntimeError, 'unconfirmed'):
+                runner.backup_history(root, Path(temporary) / 'blocked-backup')
+            (run / 'run.json').write_text(json.dumps({'run_id': 'old-run', 'scenario': 'baseline'}))
             (run / 'foreign').symlink_to(destination)
             with self.assertRaisesRegex(RuntimeError, 'symbolic'):
                 runner.backup_history(root, Path(temporary) / 'other-backup')
@@ -66,7 +72,9 @@ class IOSIsolationTests(unittest.TestCase):
                    'scenario':'baseline', 'config':{'rate_per_second':20}, 'baseline_run_id':None,
                    'isolation_evidence':{'version':1, 'launch_id':'launch-one', 'sdk_initialized_before_run':False,
                      'sdk_database_bytes_before_init':0, 'replay_cache_present_before_init':False, 'performance_runs_in_process':1}}
-            (directory / 'summary.json').write_text(json.dumps({'run_id':directory.name,'status':'completed'}))
+            (directory / 'summary.json').write_text(json.dumps({'run_id':directory.name,'status':'completed',
+                'upload_completion': {'run_id': directory.name, 'status': 'not_required',
+                                      'safe_to_clear_sdk_storage': True}}))
             (directory / 'launch.json').write_text(json.dumps({'run_id':directory.name,'launch_id':'launch-one'}))
             result = {'run_dir':str(directory)}
             def verify(seen=None):

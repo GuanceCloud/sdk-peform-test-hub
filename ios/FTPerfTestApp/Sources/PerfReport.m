@@ -1,4 +1,5 @@
 #import "PerfReport.h"
+#import "PerfReportSections.h"
 #import <math.h>
 
 static BOOL Numeric(id value) {
@@ -222,25 +223,39 @@ static NSArray *ReadRows(NSURL *directory, NSDictionary *entry, NSString *name) 
         selected[@"chart_id"]=name; [scenarios addObject:selected];
     }
     for (NSDictionary *row in result[@"cases"]) { if ([row[@"status"] isEqual:@"completed"]) completed++; if (Numeric(row[@"delta_cpu_pct"]) || Numeric(row[@"delta_footprint_bytes"]) || Numeric(row[@"delta_fps"])) pairs++; }
-    NSMutableString *html=[NSMutableString stringWithFormat:@"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>FT Perf Data Report</title><style>%@</style></head><body><main><h1>FT Perf Data Report</h1><p class='muted'>iOS · Full comparison · %@ · Status: %@</p>",style,Escape(result[@"run_id"]),Escape(result[@"status"])];
+    NSMutableString *summarySection=[NSMutableString stringWithFormat:@"<h1>FT Perf Data Report</h1><p class='muted'>iOS · Full comparison · %@ · Status: %@</p>",Escape(result[@"run_id"]),Escape(result[@"status"])];
+    NSMutableString *environmentSection=[NSMutableString new], *casesSection=[NSMutableString new];
+    NSMutableString *performanceSection=[NSMutableString new], *comparisonsSection=[NSMutableString new];
+    NSMutableString *specializedSection=[NSMutableString new], *correctnessSection=[NSMutableString new], *evidenceSection=[NSMutableString new];
+    NSMutableString *html=summarySection;
     [html appendString:@"<div class='data-note'>Same-process comparison with preserved SDK caches. Results are exploratory, not G1 acceptance. Warmup and incomplete runs are excluded from aggregates. Missing measurements are N/A. API returns and workload HTTP success do not prove SDK ingestion.</div><div class='metric-grid'>"];
     [html appendString:Card(@"Completed runs",@(completed),[NSString stringWithFormat:@"%@ planned cases",@([result[@"cases"] count])])];
     [html appendString:Card(@"Configurations",@(groups.count),@"Chart IDs map to the configurations below")];
     [html appendString:Card(@"Exploratory baseline pairs",@(pairs),@"Same-process deltas; not accepted overhead")];
     [html appendString:Card(@"Run status",result[@"status"],@"Completion does not establish performance acceptance")];
-    [html appendString:@"</div><nav><a href='#stress'>Stress Evidence</a><a href='#resources'>Resource Evidence</a><a href='#compatibility'>Compatibility</a><a href='#raw'>Raw Tables</a><a href='#json'>Raw JSON</a></nav><h2>Configuration Overview</h2>"];
+    [html appendString:Card(@"Report verdict",result[@"report_status"][@"verdict"],
+                            [result[@"report_status"][@"reasons"] componentsJoinedByString:@" | "] ?: @"No report-level threshold evaluation")];
+    [html appendString:@"</div>"];
+    html=environmentSection;
+    [html appendString:Table(@[run ?: @{}],@[@[@"platform",@"Platform"],@[@"framework",@"Framework"],@[@"device_model",@"Device"],@[@"os_version",@"OS"],@[@"build_type",@"Build"],@[@"sdk_version",@"SDK"]])];
+    html=casesSection;
+    [html appendString:@"<h3>Configuration Overview</h3>"];
     [html appendString:Table(groups,@[@[@"chart_id",@"Chart ID"],@[@"scenario",@"Mode"],@[@"tier",@"Load tier"],@[@"rate",@"Target sample/s"],@[@"completed_runs",@"Completed runs"]])];
     [html appendFormat:@"<details><summary>Requested configuration</summary><pre>%@</pre></details>",JSON(result[@"configuration"])];
+    [html appendString:Table(result[@"cases"],@[@[@"case_id",@"Case"],@[@"scenario",@"Scenario"],@[@"rate",@"Target sample/s"],@[@"status",@"Recorded status"]])];
     [html appendString:@"<p class='muted'>All main charts compare baseline → sdk_light → sdk_medium. Baseline uses the light-load SDK-off runs; the medium-load SDK-off control remains in the detail tables and matched-pair deltas.</p>"];
-    [html appendString:@"<h2 id='stress'>Stress Evidence</h2>"];
+    html=performanceSection;
+    [html appendString:@"<h3>Stress Evidence</h3>"];
     [html appendString:ChartGrid(charts[@"stress"],scenarios,NO)];
     [html appendString:Table(groups,@[@[@"chart_id",@"Chart ID"],@[@"sample_target_count",@"Planned",@1],@[@"sample_attempted_count",@"Issued",@1],@[@"sample_completed_count",@"Completed",@1],@[@"sample_failed_count",@"Failed",@1],@[@"sample_not_started_count",@"Not started",@1],@[@"sample_backpressure_count",@"Capacity rejected",@1],@[@"sample_inflight_count",@"In flight",@1],@[@"sample_inflight_peak",@"Peak in flight",@1],@[@"max_inflight_samples",@"In-flight limit",@1],@[@"issued_rate_per_second",@"Issued sample/s",@1],@[@"production_duration_ms",@"Production ms",@1]])];
-    [html appendString:@"<h2 id='resources'>Resource Evidence</h2><h3>Scenario Comparison</h3>"];
+    [html appendString:@"<h3>Resource Evidence</h3><h3>Scenario Comparison</h3>"];
     [html appendString:ChartGrid(charts[@"resources"],scenarios,NO)];
+    html=comparisonsSection;
     [html appendString:@"<h3>Estimated Overhead vs Baseline</h3><p class='muted'>Exploratory same-process deltas only. Each SDK run is matched to its recorded SDK-off case at the same load. CPU uses all active cores. Fresh-install performance eligibility is not established.</p>"];
     [html appendString:ChartGrid(charts[@"overhead"],[scenarios subarrayWithRange:NSMakeRange(1,2)],NO)];
     [html appendString:@"<h3>Comparison summary</h3>"];
     [html appendString:Table(groups,@[@[@"chart_id",@"Chart ID"],@[@"cpu_total_pct",@"CPU mean % / all cores",@1],@[@"cpu_total_pct_peak",@"CPU peak % / all cores",@1],@[@"cpu_pct",@"CPU mean % / one core",@1],@[@"delta_cpu_pct",@"CPU delta pp",@1],@[@"footprint_bytes",@"Footprint mean"],@[@"footprint_peak_bytes",@"Footprint peak"],@[@"delta_footprint_bytes",@"Footprint delta"],@[@"fps",@"Callback FPS",@1],@[@"delta_fps",@"FPS delta",@1],@[@"actual_rate",@"Actual sample/s",@1]])];
+    html=performanceSection;
     [html appendString:@"<h3>Time Series</h3><p class='muted'>Aligned measured phases, one panel per repetition: baseline → sdk_light → sdk_medium. Warmup, cooldown and gaps are omitted; the x-axis is not wall-clock time. Each segment preserves a run's samples and no line connects separate runs. Missing counters stay N/A.</p>"];
     NSMutableArray *compatibility=[NSMutableArray new]; NSMutableSet *repeats=[NSMutableSet new];
     for (NSDictionary *entry in result[@"cases"]) {
@@ -272,11 +287,20 @@ static NSArray *ReadRows(NSURL *directory, NSDictionary *entry, NSString *name) 
         [html appendString:Table(sources,@[@[@"scenario",@"Scenario"],@[@"run_id",@"Source run"]])];
         [html appendString:ChartGrid(charts[@"timelines"],aligned,YES)]; [html appendString:@"</details>"];
     }
-    [html appendString:@"<h3>SDK Inner Log Signals</h3><p class='muted'>N/A — no structured SDK log signal summary is recorded by this native adapter.</p><h2 id='compatibility'>Compatibility</h2>"];
+    html=specializedSection;
+    [html appendString:@"<h3>SDK Inner Log Signals</h3><p class='muted'>N/A — no structured SDK log signal summary is recorded by this native adapter.</p>"];
+    html=correctnessSection;
+    [html appendString:Table(result[@"cases"],@[@[@"case_id",@"Case"],@[@"workload_status",@"Execution"],@[@"measurement_status",@"Measurement"],@[@"delivery_status",@"Delivery"],@[@"verdict",@"Verdict"]])];
+    [html appendString:@"<h3>Compatibility</h3>"];
     [html appendString:Table(compatibility,@[@[@"source_case",@"Source case"],@[@"case_id",@"Case"],@[@"status",@"Status"],@[@"reason",@"Evidence / limitation"],@[@"details",@"Observed values"]])];
-    [html appendString:@"<h2 id='raw'>Raw Tables</h2><h3>All cases</h3>"];
+    html=evidenceSection;
+    [html appendString:@"<h3>All cases</h3>"];
     [html appendString:Table(result[@"cases"],@[@[@"case_id",@"Case"],@[@"status",@"Status"],@[@"samples",@"Samples"],@[@"http_failures",@"HTTP failures"],@[@"api_p95_ns",@"API P95 ns"],@[@"api_p99_ns",@"API P99 ns"],@[@"run_id",@"Run ID"]])];
-    [html appendFormat:@"<h2 id='json'>Raw JSON</h2><details><summary>Comparison summary</summary><pre>%@</pre></details><details><summary>Run</summary><pre>%@</pre></details><p class='muted'>Export includes this report, comparison_summary.json, the plan and raw per-case files. All charts work offline.</p></main></body></html>",JSON(result),JSON(run)];
-    return html;
+    [html appendFormat:@"<h3>Raw JSON</h3><details><summary>Comparison summary</summary><pre>%@</pre></details><details><summary>Run</summary><pre>%@</pre></details><p class='muted'>Export includes this report, comparison_summary.json, the plan and raw per-case files. All charts work offline.</p>",JSON(result),JSON(run)];
+    NSString *sections=[PerfReportSections renderGroups:@{@"summary":summarySection,@"environment":environmentSection,
+        @"cases":casesSection,@"performance":performanceSection,@"comparisons":comparisonsSection,
+        @"specialized":specializedSection,@"correctness":correctnessSection,@"evidence":evidenceSection} error:nil];
+    if (!sections) return nil;
+    return [NSString stringWithFormat:@"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>FT Perf Data Report</title><style>%@</style></head><body><main>%@</main></body></html>",style,sections];
 }
 @end

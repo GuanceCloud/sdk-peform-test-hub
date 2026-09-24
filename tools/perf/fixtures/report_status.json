@@ -1,0 +1,40 @@
+{
+  "inputs": {
+    "complete_without_thresholds": {
+      "cases": {
+        "baseline": {"execution": "completed", "measurement": "valid", "delivery": "not_required", "verdict": "not_applicable"},
+        "sdk": {"execution": "completed", "measurement": "valid", "delivery": "confirmed", "verdict": "not_applicable"}
+      },
+      "planned_count": 2, "excluded_count": 0, "analysis_ready": true, "comparison_eligible": true
+    },
+    "version_string_only": {
+      "cases": {"baseline": {"execution": "completed", "measurement": "valid", "delivery": "not_required", "verdict": "inconclusive"}},
+      "planned_count": 1, "excluded_count": 0, "analysis_ready": true,
+      "comparison_eligible": true, "threshold_version": "synthetic-v1"
+    },
+    "unverified_case_claim": {
+      "cases": {"baseline": {"execution": "completed", "measurement": "valid", "delivery": "not_required", "verdict": "inconclusive"}},
+      "planned_count": 1, "analysis_ready": true, "comparison_eligible": true
+    },
+    "pending_same_process": {
+      "cases": {"sdk": {"execution": "completed", "measurement": "exploratory", "delivery": "pending", "verdict": "inconclusive"}},
+      "planned_count": 1, "analysis_ready": true, "comparison_eligible": false
+    },
+    "failed_and_excluded": {
+      "cases": {"failed": {"execution": "failed", "measurement": "invalid", "delivery": "unknown", "verdict": "inconclusive"}},
+      "planned_count": 3, "excluded_count": 1, "analysis_ready": true
+    },
+    "missing_analysis": {
+      "cases": {"completed": {"execution": "completed", "measurement": "valid", "delivery": "not_required", "verdict": "inconclusive"}},
+      "planned_count": 1, "analysis_ready": false
+    }
+  },
+  "expected": {
+    "complete_without_thresholds": {"execution": "completed", "measurement": "valid", "delivery": "confirmed", "verdict": "not_applicable", "threshold_version": null, "normalized_count": 2, "excluded_count": 0},
+    "version_string_only": {"execution": "completed", "measurement": "valid", "delivery": "not_required", "verdict": "inconclusive", "threshold_version": "synthetic-v1"},
+    "unverified_case_claim": {"execution": "completed", "measurement": "valid", "delivery": "not_required", "verdict": "inconclusive"},
+    "pending_same_process": {"execution": "completed", "measurement": "exploratory", "delivery": "pending", "verdict": "inconclusive"},
+    "failed_and_excluded": {"execution": "failed", "measurement": "invalid", "delivery": "unknown", "verdict": "inconclusive", "planned_count": 3, "normalized_count": 1, "excluded_count": 1},
+    "missing_analysis": {"execution": "completed", "measurement": "invalid", "delivery": "not_required", "verdict": "inconclusive"}
+  }
+}

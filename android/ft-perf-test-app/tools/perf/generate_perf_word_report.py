@@ -916,7 +916,7 @@ def build_analysis(run, summary, completed, resource_summary, log_signals, run_d
         "sync_recommendation": localized(lang, "Retest with pageSize, syncSleep, and autoSync adjusted separately.", "复测时分别调整 pageSize、syncSleep 和 autoSync"),
         "file_cache_observation": localized(lang, f"cache drops {log_signals['cache_drop']}, file lock/write failure signals {log_signals['file_lock_or_failed']}", f"缓存丢弃 {log_signals['cache_drop']} 次，文件锁/写入失败信号 {log_signals['file_lock_or_failed']} 次"),
         "file_cache_impact": localized(lang, "Signals suggest local persistence, file lock contention, or cache queue pressure.", "存在本地落盘、文件锁竞争或缓存队列压力迹象") if log_signals["cache_drop"] or log_signals["file_lock_or_failed"] else localized(lang, "No obvious local cache anomaly was observed.", "未观察到明显本地缓存异常"),
-        "file_cache_recommendation": localized(lang, "Clear cache before retesting and compare FileDataStore versus non-FileDataStore configurations separately.", "清缓存后复测，并单独对比 FileDataStore/非 FileDataStore 配置"),
+        "file_cache_recommendation": localized(lang, "Preserve unconfirmed SDK data; retest FileDataStore configurations only in a verified isolated environment.", "保留上传未确认的 SDK 数据；仅在确认隔离的环境中复测 FileDataStore 配置。"),
         "replay_observation": (
             localized(
                 lang,
@@ -952,7 +952,7 @@ def build_analysis(run, summary, completed, resource_summary, log_signals, run_d
         "replay_recommendation": localized(lang, "Disable Session Replay or fix the upload environment, then run ablation retests.", "关闭 Session Replay 或修复上传环境后做消融复测"),
         "history_observation": localized(lang, f"old run_id references {log_signals['old_run_refs']}", f"旧 run_id 引用 {log_signals['old_run_refs']} 次"),
         "history_impact": localized(lang, "Historical cache sync may be interfering.", "可能存在历史缓存同步干扰") if log_signals["old_run_refs"] else localized(lang, "No obvious historical run interference was observed.", "未观察到历史 run 明显干扰"),
-        "history_recommendation": localized(lang, "Clear SDK cache and app data before retesting.", "复测前清空 SDK 缓存和应用数据"),
+        "history_recommendation": localized(lang, "Preserve unconfirmed SDK data and verify round isolation before retesting.", "保留上传未确认的 SDK 数据，并在复测前验证轮次隔离。"),
         "framework_judgement": (
             localized(lang, "baseline meets target, so the stress framework is not the primary bottleneck", "baseline 可打满，压测框架不是主要瓶颈")
             if baseline_status == localized(lang, "meets target", "可打满")
@@ -1025,6 +1025,8 @@ def build_placeholder_values(run_dir, lang):
     if run.get("mode") == "compare":
         raise ValueError("The legacy Word template supports three-scenario runs only. Use report.html for paired/repeated compare runs.")
     summary = read_json(run_dir / "summary.json")
+    if summary.get("delivery_status") == "pending":
+        raise ValueError("SDK delivery is pending; the legacy Word template cannot represent partial traffic or an inconclusive verdict. Use report.html and raw artifacts.")
     stress = read_jsonl(run_dir / "stress.jsonl")
     resource_summary = read_json(run_dir / "resource_summary.json")
     log_text = (run_dir / "sdk-inner.log").read_text(encoding="utf-8", errors="replace") if (run_dir / "sdk-inner.log").exists() else ""
@@ -1238,12 +1240,14 @@ def render_docx_template(template_path, out_path, values):
 
 def parse_args(argv):
     parser = argparse.ArgumentParser(
-        description="Generate a deterministic DOCX performance bottleneck report from a perf run directory.",
+        description="Generate a shared DOCX report for a current Android run, or the historical fixed-template report.",
     )
     parser.add_argument("run_dir", nargs="?", help="Perf run directory or perf-results directory. Defaults to latest known run.")
     parser.add_argument("out_docx", nargs="?", help="Output DOCX path. Defaults to <run_dir>/performance-bottleneck-report.docx.")
     parser.add_argument("--lang", choices=SUPPORTED_LANGS, default="en", help="Report language. Default: en.")
-    parser.add_argument("--template", help="DOCX template path. Defaults to the built-in template for --lang.")
+    parser.add_argument("--template", help="Custom historical DOCX template; selects the legacy renderer.")
+    parser.add_argument("--legacy-layout", action="store_true",
+                        help="Use the historical fixed-template Android Word renderer.")
     return parser.parse_args(argv)
 
 
@@ -1253,6 +1257,14 @@ def main(argv=None):
         lang = normalize_lang(args.lang)
         run_dir = resolve_run_dir(args.run_dir)
         out_docx = pathlib.Path(args.out_docx).expanduser() if args.out_docx else run_dir / "performance-bottleneck-report.docx"
+        run = read_json(run_dir / "run.json")
+        if not isinstance(run, dict):
+            raise ValueError("run.json must contain an object")
+        if run.get("platform") not in (None, "android"):
+            raise ValueError("This command only accepts Android runs")
+        if run.get("platform") == "android" and not (args.legacy_layout or args.template):
+            from generate_word_report import main as shared_main
+            return shared_main([str(run_dir), "--output", str(out_docx), "--lang", lang])
         template = pathlib.Path(args.template).expanduser() if args.template else default_template_for_lang(lang)
         values = build_placeholder_values(run_dir, lang)
         traffic = load_sdk_traffic(run_dir, read_jsonl(run_dir / "stress.jsonl"))

@@ -8,19 +8,44 @@ import sys
 import tempfile
 import unittest
 
-from report_presentation import STYLE, _android, document
+from report_presentation import STYLE, document
+from report_assets.svg_charts import build_grouped_bar_chart, build_time_series_chart
 from ios_report_presentation import CHARTS, align_samples, grid
 
 ROOT = Path(__file__).resolve().parents[2]
-CSS = ROOT / 'android/ft-perf-test-app/tools/perf/report.css'
+CSS = ROOT / 'tools/perf/report_assets/report.css'
 SPEC = ROOT / 'tools/perf/ios_report_charts.json'
 
 
 class SharedReportStyleTests(unittest.TestCase):
+    def test_shared_charts_keep_nonfinite_and_boolean_values_unavailable(self):
+        rows = [{'elapsed_ms': 1000, 'cpu': 10},
+                {'elapsed_ms': 2000, 'cpu': float('inf')},
+                {'elapsed_ms': 3000, 'cpu': True}]
+        line = build_time_series_chart('CPU', rows, [
+            {'key': 'cpu', 'label': 'CPU', 'color': '#2563eb'}], lambda value: f'{value:.1f}')
+        self.assertIn('10.0', line)
+        self.assertNotIn('inf', line.lower())
+        bar = build_grouped_bar_chart('CPU', ['good', 'bad'], [
+            {'label': 'CPU', 'color': '#2563eb', 'values': [10, float('nan')]}], lambda value: f'{value:.1f}')
+        self.assertIn('N/A', bar)
+        self.assertNotIn('nan', bar.lower())
+
     def test_android_and_host_adapters_embed_the_same_offline_style(self):
-        self.assertEqual(_android.REPORT_STYLE, CSS.read_text())
-        self.assertEqual(STYLE, _android.REPORT_STYLE)
+        self.assertEqual(STYLE, CSS.read_text())
         self.assertIn('<style>' + STYLE + '</style>', document('Report', []))
+        with tempfile.TemporaryDirectory() as temporary:
+            run_dir = Path(temporary)
+            (run_dir / 'run.json').write_text(json.dumps({
+                'run_id': 'synthetic-style-fixture', 'platform': 'android',
+                'framework': 'native', 'evidence_kind': 'synthetic_report_fixture'}))
+            (run_dir / 'summary.json').write_text(json.dumps({
+                'run_id': 'synthetic-style-fixture', 'status': 'failed'}))
+            generator = ROOT / 'android/ft-perf-test-app/tools/perf/generate_perf_report.py'
+            result = subprocess.run([sys.executable, str(generator), str(run_dir)],
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('<style>' + STYLE + '</style>', (run_dir / 'report.html').read_text())
 
     def test_chart_contract_covers_every_android_chart_slot(self):
         self.assertEqual([len(CHARTS[key]) for key in ('stress', 'resources', 'overhead', 'timelines')], [4, 4, 2, 6])
@@ -77,10 +102,12 @@ int main(int argc, const char **argv) { @autoreleasepool {
         cls.binary = folder / 'render'
         result = subprocess.run(['xcrun', '--sdk', 'macosx', 'clang', '-fobjc-arc', '-fblocks',
                                  '-framework', 'Foundation', '-I', str(sources), str(main),
-                                 str(sources / 'PerfReport.m'), '-o', str(cls.binary)],
+                                 str(sources / 'PerfReport.m'), str(sources / 'PerfReportSections.m'),
+                                 '-o', str(cls.binary)],
                                 capture_output=True, text=True, timeout=60)
         if result.returncode:
             raise AssertionError(result.stderr[-4000:])
+        shutil.copy2(ROOT / 'tools/perf/report_assets/sections.json', folder / 'sections.json')
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -99,8 +126,11 @@ int main(int argc, const char **argv) { @autoreleasepool {
         text = self.render()
         self.assertIn('<style>' + STYLE + '</style>', text)
         self.assertIn('<h1>FT Perf Data Report</h1>', text)
-        sections = ["id='stress'", "id='resources'", "id='compatibility'", "id='raw'", "id='json'"]
+        sections = [f"id='section-{key}'" for key in
+                    ('summary', 'environment', 'cases', 'performance', 'comparisons',
+                     'specialized', 'correctness', 'evidence')]
         self.assertEqual([text.index(section) for section in sections], sorted(text.index(section) for section in sections))
+        self.assertEqual(text.count("class='report-section'"), 8)
         self.assertIn('N/A', text)
         self.assertIn('&lt;script&gt;', text)
         self.assertIn('stopped', text)
@@ -108,7 +138,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
         self.assertNotIn('private-token-value', text)
         self.assertNotIn('private-url-value', text)
         self.assertEqual(re.findall(r'<h4>(.*?)</h4>', text),
-                         [chart['title'] for section in ('stress', 'resources', 'overhead', 'timelines') for chart in CHARTS[section]])
+                         [chart['title'] for section in ('stress', 'resources', 'timelines', 'overhead') for chart in CHARTS[section]])
         self.assertEqual(text.count("viewBox='0 0 1040"), 16)
         self.assertIn('File descriptor counts are N/A', text)
 

@@ -1,15 +1,43 @@
 import copy
 import json
 from pathlib import Path
+import re
+import subprocess
+import sys
 import tempfile
 import unittest
 
 from generate_report import comparison, generate, load_run, redact, summarize_frames, summarize_resources, table
 from report_presentation import format_bytes
+from report_sections import SECTIONS
+from sdk_traffic import load_sdk_traffic
 from test_measurement_contract import CONTRACT
 
 
 class ReportTests(unittest.TestCase):
+    def test_direct_android_command_defaults_to_shared_report_and_preserves_custom_path(self):
+        renderer = Path(__file__).resolve().parents[2] / 'android/ft-perf-test-app/tools/perf/generate_perf_report.py'
+        with tempfile.TemporaryDirectory() as temporary:
+            run_dir = Path(temporary) / 'run'
+            run_dir.mkdir()
+            (run_dir / 'run.json').write_text(json.dumps({
+                'run_id': 'android-direct-fixture', 'platform': 'android',
+                'evidence_kind': 'synthetic_report_fixture'}))
+            (run_dir / 'summary.json').write_text(json.dumps({
+                'run_id': 'android-direct-fixture', 'status': 'upload_pending',
+                'workload_status': 'completed', 'delivery_status': 'pending'}))
+            custom_html = Path(temporary) / 'custom.html'
+            result = subprocess.run([sys.executable, str(renderer), str(run_dir), str(custom_html)],
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(custom_html.read_bytes(), (run_dir / 'report.html').read_bytes())
+            rendered = custom_html.read_text()
+            self.assertEqual(re.findall(r'<section class="report-section" id="section-([a-z]+)">', rendered),
+                             [key for key, _, _ in SECTIONS])
+            evidence = json.loads((run_dir / 'report_summary.json').read_text())
+            self.assertEqual(evidence['run_id'], 'android-direct-fixture')
+            self.assertEqual(evidence['report_status']['verdict'], 'inconclusive')
+
     def test_byte_display_keeps_raw_values_and_binary_units(self):
         for value, expected in [(0, '0 bytes (0 B)'), (1023, '1,023 bytes (1,023 B)'),
                                 (1024, '1,024 bytes (1 KiB)'), (1048576, '1,048,576 bytes (1 MiB)'),
@@ -65,9 +93,108 @@ class ReportTests(unittest.TestCase):
             self.assertIn('&lt;script&gt;', text)
             self.assertIn('N/A', text)
             self.assertIn('<h1>IOS SDK Performance Report</h1>', text)
+            self.assertEqual(re.findall(r'<section class="report-section" id="section-([a-z]+)">', text),
+                             [key for key, _, _ in SECTIONS])
             (root / 'stress.jsonl').write_text('{"run_id":"another-run"}\n')
             with self.assertRaises(ValueError):
                 load_run(root)
+
+    def test_ios_proxy_observation_is_visible_without_confirming_delivery(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'run.json').write_text(json.dumps({'run_id': 'proxy-run', 'platform': 'ios'}))
+            (root / 'summary.json').write_text(json.dumps({'run_id': 'proxy-run', 'status': 'upload_pending',
+                'workload_status': 'completed', 'upload_completion': {'status': 'pending'}}))
+            (root / 'sdk_proxy_traffic.json').write_text(json.dumps({'run_id': 'proxy-run',
+                'status': 'observed_partial', 'acknowledgement_level': 'http_response_only',
+                'tagged_flow_count': 1, 'whole_round_delivery_confirmed': False,
+                'by_channel': {'rum': {'flows': 1, 'tx_http_body_bytes': 123, 'rx_http_body_bytes': 4}}}))
+            generate(root)
+            text = (root / 'report.html').read_text()
+            self.assertIn('External SDK proxy traffic', text)
+            self.assertIn('observed_partial', text)
+            self.assertIn('Queue emptiness and a quiet proxy do not prove server ingestion', text)
+            self.assertFalse(json.loads((root / 'report_summary.json').read_text())['external_proxy_traffic']['whole_round_delivery_confirmed'])
+
+    def test_android_shared_report_uses_the_existing_sdk_traffic_model(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            run_id = 'android-traffic-fixture'
+            (root / 'run.json').write_text(json.dumps({'run_id': run_id, 'platform': 'android',
+                                                       'scenario': 'sdk_light', 'synthetic': True}))
+            (root / 'summary.json').write_text(json.dumps({'run_id': run_id, 'status': 'upload_pending',
+                                                           'workload_status': 'completed'}))
+            snapshot = {'schema_version': 1, 'session_id': 'fixture-session', 'state': 'stopped',
+                        'incomplete': True, 'in_flight_uploads': 1, 'counters': {
+                            'log.upload_end.observations': 1,
+                            'log.upload_end.request_body_bytes': 120,
+                            'log.upload_end.request_body_bytes.samples': 1,
+                            'log.upload_end.response_body_bytes': 20,
+                            'log.upload_end.response_body_bytes.samples': 1}}
+            (root / 'sdk_diagnostics.json').write_text(json.dumps({
+                'schema_version': 1, 'run_id': run_id, 'summary': snapshot, 'duration_ms': 1000}))
+            event = {'run_id': run_id, 'scenario': 'sdk_light', 'case_id': 'sdk_light.r1',
+                     'phase': 'complete', 'measurement_phase': 'measured', 'repetition': 1}
+            (root / 'stress.jsonl').write_text(json.dumps(event) + '\n')
+            (root / 'resource_samples.jsonl').write_text(json.dumps({
+                'run_id': run_id, 'phase': 'measured', 'sample_interval_ms': 1000,
+                'memory_pss_kb': 2048}) + '\n')
+            expected = load_sdk_traffic(root, [event])
+            report = generate(root)
+            html = (root / 'report.html').read_text()
+            self.assertEqual(report['sdk_traffic'], expected)
+            self.assertEqual(report['duration_statistics'][0]['case_id'], 'sdk_light.r1')
+            self.assertEqual(report['duration_statistics'][0]['repetition'], 1)
+            self.assertIn('SDK traffic over the full test', html)
+            self.assertIn('Android PSS', html)
+            self.assertIn('2,097,152 bytes (2 MiB)', html)
+            self.assertIn('≥ 140.00 B', html)
+            self.assertIn('Direction and channel details', html)
+            self.assertEqual(report['status_dimensions']['delivery'], 'pending')
+
+    def test_android_shared_cli_uses_per_case_targets_and_portable_throughput(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            run_id = 'android-mixed-targets'
+            (root / 'run.json').write_text(json.dumps({
+                'run_id': run_id, 'platform': 'android', 'synthetic': True,
+                'config': {'scenario': 'full', 'baseline_rate_per_second': 20,
+                           'light_rate_per_second': 20, 'medium_rate_per_second': 80}}))
+            (root / 'summary.json').write_text(json.dumps({'run_id': run_id, 'status': 'completed'}))
+            events = [
+                {'run_id': run_id, 'scenario': 'baseline', 'phase': 'complete',
+                 'case_id': 'baseline.r1', 'repetition': 1, 'sample_completed_count': 10,
+                 'value': 20, 'duration_ms': 1000, 'completed_rate_per_second': 999},
+                {'run_id': run_id, 'scenario': 'sdk_medium', 'phase': 'complete',
+                 'case_id': 'sdk_medium.r1', 'repetition': 1, 'sample_completed_count': 64,
+                 'value': 80, 'duration_ms': 4000, 'completed_rate_per_second': 999},
+            ]
+            (root / 'stress.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in events))
+            command = [sys.executable, str(Path(__file__).with_name('generate_report.py')), str(root)]
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads((root / 'report_summary.json').read_text())
+            provenance = report['throughput_provenance']
+            self.assertEqual([row['actual_rate_per_second'] for row in provenance], [10, 16])
+            self.assertEqual([row['throughput_ratio'] for row in provenance], [0.5, 0.2])
+            self.assertEqual([row['count_source'] for row in provenance],
+                             ['sample_completed_count', 'sample_completed_count'])
+            rendered = (root / 'report.html').read_text()
+            self.assertIn('Per-case throughput provenance', rendered)
+            self.assertIn('baseline · 20 sample/s', rendered)
+            self.assertIn('sdk_medium · 80 sample/s', rendered)
+            self.assertEqual(re.findall(r'<section class="report-section" id="section-([a-z]+)">', rendered),
+                             [key for key, _, _ in SECTIONS])
+            baseline = root / 'baseline'
+            baseline.mkdir()
+            (baseline / 'run.json').write_text(json.dumps({
+                'run_id': 'android-baseline', 'platform': 'android', 'scenario': 'baseline',
+                'config': {'scenario': 'baseline', 'baseline_rate_per_second': 20}}))
+            (baseline / 'summary.json').write_text(json.dumps({
+                'run_id': 'android-baseline', 'status': 'completed'}))
+            compared = subprocess.run([*command, '--baseline', str(baseline)], capture_output=True, text=True)
+            self.assertEqual(compared.returncode, 0, compared.stderr)
+            self.assertFalse(json.loads((root / 'report_summary.json').read_text())['comparison']['eligible'])
 
     def test_sensitive_config_redaction(self):
         self.assertEqual(redact({'clientToken': 'secret', 'dataway_url': 'private', 'client_token_present': True,
@@ -85,8 +212,11 @@ class ReportTests(unittest.TestCase):
             generate(root)
             text = (root / 'report.html').read_text()
             self.assertIn('SDK Compatibility Evidence', text)
+            self.assertIn('Report verdict:', text)
+            self.assertEqual(json.loads((root / 'report_summary.json').read_text())['report_status']['verdict'], 'inconclusive')
             self.assertIn('bridge_present', text)
             self.assertIn('not acceptance passed', text)
+            self.assertEqual(text.count('N/A — no applicable or verified data.'), 2)
             self.assertNotIn('do-not-export', text)
             self.assertNotIn('Throughput and API latency', text)
             self.assertNotIn('Measured resource statistics', text)

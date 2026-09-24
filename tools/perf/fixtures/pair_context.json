@@ -1,0 +1,30 @@
+{
+  "pairs": {
+    "matching": {
+      "kind": "sdk_total",
+      "current": {"run": {"platform": "ios", "native_platform": "ios", "device": {"model": "synthetic-phone"}, "build_type": "release", "environment": {"thermal_state": 0, "low_power_mode": false}}},
+      "reference": {"run": {"platform": "ios", "native_platform": "ios", "device": {"model": "synthetic-phone"}, "build_type": "release", "environment": {"thermal_state": 0, "low_power_mode": false}}}
+    },
+    "different_target": {
+      "kind": "sdk_total",
+      "current": {"run": {"platform": "ios", "native_platform": "ios", "device": {"model": "synthetic-phone-a"}, "build_type": "release", "environment": {"thermal_state": 0, "low_power_mode": false}}},
+      "reference": {"run": {"platform": "android", "native_platform": "android", "device": {"model": "synthetic-phone-b"}, "build_type": "debug", "environment": {"thermal_state": 1, "low_power_mode": true}}}
+    },
+    "missing_required": {
+      "kind": "sdk_total",
+      "current": {"run": {}},
+      "reference": {"run": {}}
+    },
+    "different_optional": {
+      "kind": "replay_increment",
+      "current": {"run": {"platform": "ios", "native_platform": "ios", "device": {}, "engine": {"target_fps": 60}, "creator_version": "3.8.8", "scene_hash": "scene-a", "http_workload_id": "fixture-a"}},
+      "reference": {"run": {"platform": "ios", "native_platform": "ios", "device": {}, "engine": {"target_fps": 30}, "creator_version": "3.8.7", "scene_hash": "scene-b", "http_workload_id": "fixture-b"}}
+    }
+  },
+  "expected": {
+    "matching": [],
+    "different_target": ["Different or missing platform", "Different or missing native_platform", "Different or missing device", "Different build_type", "Initial thermal state differs", "Initial low power mode differs"],
+    "missing_required": ["Different or missing platform", "Different or missing native_platform", "Different or missing device"],
+    "different_optional": ["Different engine", "Different creator_version", "Different scene_hash", "Different http_workload_id"]
+  }
+}

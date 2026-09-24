@@ -4,18 +4,22 @@ import html
 import json
 import pathlib
 import re
+import shutil
 import sys
 from datetime import datetime
 
 
 # Shared with the host-side adapters and bundled into the iOS app.
-REPORT_STYLE = pathlib.Path(__file__).with_name("report.css").read_text(encoding="utf-8")
+REPORT_STYLE = (pathlib.Path(__file__).resolve().parents[4] / "tools/perf/report_assets/report.css").read_text(encoding="utf-8")
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / "tools" / "perf"))
 from sdk_traffic import (load_sdk_traffic, comparison_charts as sdk_traffic_comparison_charts,
                          render_html as sdk_traffic_html, render_overview as sdk_traffic_overview,
                          traffic_totals_chart)
-from measurement_contract import android_resource_summary, contract, duration_statistics, GENERATOR_VERSION
+from measurement_contract import android_resource_summary, contract, duration_statistics, status_dimensions, GENERATOR_VERSION
+from report_assets.svg_charts import build_grouped_bar_chart, build_time_series_chart, metric_card
+from report_presentation import status_cards
+from report_sections import assemble_sections
 
 RUN_MARKER_FILES = (
     "run.json",
@@ -68,7 +72,7 @@ HTML_TEXT = {
         "status_duration": "status={status}, duration={duration}",
         "sdk_config_detail": "pageSize={page_size}, sleep={sleep_ms}ms, logSample={log_sample}, traceSample={trace_sample}",
         "stress_samples_value": "{count} samples",
-        "completed_scenarios_detail": "{count} completed scenarios, records/sample≈{records_per_sample:.2f}",
+        "completed_scenarios_detail": "{count} completed scenarios, records/sample≈{records_per_sample}",
         "baseline_detail": "actual={actual:.2f}/s, target={target:.0f}/s",
         "no_sdk_scenario": "no SDK scenario",
         "resource_detail": "CPU max={cpu_max}, PSS max={pss_max}",
@@ -204,7 +208,7 @@ HTML_TEXT = {
         "status_duration": "状态={status}, 耗时={duration}",
         "sdk_config_detail": "pageSize={page_size}, sleep={sleep_ms}ms，Log采样={log_sample}，Trace采样={trace_sample}",
         "stress_samples_value": "{count} samples",
-        "completed_scenarios_detail": "{count} 个完成场景，records/sample≈{records_per_sample:.2f}",
+        "completed_scenarios_detail": "{count} 个完成场景，records/sample≈{records_per_sample}",
         "baseline_detail": "实际={actual:.2f}/s，目标={target:.0f}/s",
         "no_sdk_scenario": "未记录 SDK 场景",
         "resource_detail": "CPU 峰值={cpu_max}，PSS 峰值={pss_max}",
@@ -321,6 +325,12 @@ def local_text(lang, en, zh):
 
 def th_row(labels):
     return "<tr>" + "".join(f"<th>{html.escape(label)}</th>" for label in labels) + "</tr>"
+
+
+def scroll_table(labels, body, lang):
+    label = local_text(lang, "Scrollable data table", "可横向滚动的数据表")
+    return (f'<div class="scroll" tabindex="0" role="region" aria-label="{label}"><table>'
+            + th_row(labels) + body + '</table></div>')
 
 
 def read_json(path):
@@ -449,23 +459,6 @@ def resource_summary_rows_html(resource_summary, lang):
     return "\n".join(metric_row(label, value) for label, value in rows)
 
 
-def numeric_value(row, key, scale=1.0):
-    try:
-        value = float(row.get(key))
-    except (TypeError, ValueError):
-        return None
-    if value < 0:
-        return None
-    return value * scale
-
-
-def fmt_seconds(value):
-    try:
-        return f"{float(value):.1f}s"
-    except (TypeError, ValueError):
-        return ""
-
-
 def fmt_elapsed_ms(value):
     try:
         return f"{float(value) / 1000:.2f}s"
@@ -492,142 +485,6 @@ def fmt_count(value):
         return f"{float(value):.0f}"
     except (TypeError, ValueError):
         return ""
-
-
-def svg_text(x, y, value, size=11, color="#5f6368", anchor="start"):
-    return (
-        f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" fill="{color}" '
-        f'text-anchor="{anchor}">{html.escape(str(value))}</text>'
-    )
-
-
-def series_points(rows, key, scale):
-    points = []
-    for row in rows:
-        x = numeric_value(row, "elapsed_ms", 0.001)
-        y = numeric_value(row, key, scale)
-        if x is None or y is None:
-            continue
-        points.append((x, y))
-    return points
-
-
-def scenario_bands(rows, x_min, x_max, left, top, plot_width, plot_height):
-    if not rows or x_max <= x_min:
-        return ""
-    bands = []
-    current = None
-    start = None
-    last = None
-    for row in rows:
-        scenario = str(row.get("scenario", "unknown"))
-        elapsed = numeric_value(row, "elapsed_ms", 0.001)
-        if elapsed is None:
-            continue
-        if current is None:
-            current = scenario
-            start = elapsed
-        elif scenario != current:
-            bands.append((current, start, last if last is not None else elapsed))
-            current = scenario
-            start = elapsed
-        last = elapsed
-    if current is not None and start is not None and last is not None:
-        bands.append((current, start, last))
-
-    palette = ["#f8fbff", "#fff8ed", "#f4fbf7", "#fff5f7", "#f8f7ff"]
-    parts = []
-    for index, (scenario, start_s, end_s) in enumerate(bands):
-        start_s = max(x_min, start_s)
-        end_s = min(x_max, max(end_s, start_s + 0.001))
-        x = left + (start_s - x_min) / (x_max - x_min) * plot_width
-        width = max(2, (end_s - start_s) / (x_max - x_min) * plot_width)
-        fill = palette[index % len(palette)]
-        label_x = x + min(width / 2, 58)
-        parts.append(f'<rect x="{x:.1f}" y="{top:.1f}" width="{width:.1f}" height="{plot_height:.1f}" fill="{fill}"/>')
-        if width > 42:
-            parts.append(svg_text(label_x, top + 14, scenario, size=10, color="#7a8088", anchor="middle"))
-    return "\n".join(parts)
-
-
-def build_time_series_chart(title, rows, series, y_formatter, include_zero=True):
-    all_points = []
-    prepared = []
-    for item in series:
-        points = series_points(rows, item["key"], item.get("scale", 1.0))
-        if points:
-            prepared.append((item, points))
-            all_points.extend(points)
-    if not all_points:
-        return ""
-
-    width = 1040
-    height = 300
-    left = 72
-    right = 24
-    top = 34
-    bottom = 44
-    plot_width = width - left - right
-    plot_height = height - top - bottom
-    x_values = [point[0] for point in all_points]
-    y_values = [point[1] for point in all_points]
-    x_min = 0
-    x_max = max(x_values)
-    if x_max <= x_min:
-        x_max = x_min + 1
-    y_min = 0 if include_zero else min(y_values)
-    y_max = max(y_values)
-    if y_max <= y_min:
-        y_max = y_min + 1
-    padding = (y_max - y_min) * 0.08
-    if not include_zero:
-        y_min -= padding
-    y_max += padding
-
-    def x_pos(value):
-        return left + (value - x_min) / (x_max - x_min) * plot_width
-
-    def y_pos(value):
-        return top + plot_height - (value - y_min) / (y_max - y_min) * plot_height
-
-    parts = [
-        '<div class="chart-card">',
-        f'<h4>{html.escape(title)}</h4>',
-        f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(title)} time series">',
-        scenario_bands(rows, x_min, x_max, left, top, plot_width, plot_height),
-    ]
-
-    for i in range(5):
-        value = y_min + (y_max - y_min) * i / 4
-        y = y_pos(value)
-        parts.append(f'<line x1="{left}" y1="{y:.1f}" x2="{width - right}" y2="{y:.1f}" stroke="#edf0f3" stroke-width="1"/>')
-        parts.append(svg_text(left - 8, y + 4, y_formatter(value), anchor="end"))
-    for i in range(5):
-        value = x_min + (x_max - x_min) * i / 4
-        x = x_pos(value)
-        parts.append(f'<line x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{top + plot_height}" stroke="#f3f4f6" stroke-width="1"/>')
-        parts.append(svg_text(x, top + plot_height + 24, fmt_seconds(value), anchor="middle"))
-
-    parts.append(f'<line x1="{left}" y1="{top + plot_height}" x2="{width - right}" y2="{top + plot_height}" stroke="#c9ced6" stroke-width="1"/>')
-    parts.append(f'<line x1="{left}" y1="{top}" x2="{left}" y2="{top + plot_height}" stroke="#c9ced6" stroke-width="1"/>')
-
-    for item, points in prepared:
-        coords = " ".join(f"{x_pos(x):.1f},{y_pos(y):.1f}" for x, y in points)
-        color = item["color"]
-        parts.append(f'<polyline fill="none" stroke="{color}" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round" points="{coords}"/>')
-        if points:
-            x, y = points[-1]
-            parts.append(f'<circle cx="{x_pos(x):.1f}" cy="{y_pos(y):.1f}" r="3.2" fill="{color}"/>')
-    parts.append("</svg>")
-    parts.append('<div class="legend">')
-    for item, points in prepared:
-        last_value = points[-1][1]
-        parts.append(
-            f'<span><i style="background:{item["color"]}"></i>'
-            f'{html.escape(item["label"])} <strong>{html.escape(y_formatter(last_value))}</strong></span>'
-        )
-    parts.append("</div></div>")
-    return "\n".join(parts)
 
 
 def build_resource_charts(resource_samples, lang):
@@ -773,7 +630,7 @@ def estimate_records_per_sample(sdk_rows):
             total_samples += samples
             total_records += records
     if total_samples <= 0:
-        return 3.0
+        return None
     return total_records / total_samples
 
 
@@ -828,113 +685,6 @@ def sorted_completed_items(completed):
             item[0],
         ),
     )
-
-
-def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_missing=False):
-    prepared = []
-    all_values = []
-    for item in series:
-        values = []
-        for raw in item.get("values", []):
-            value = as_float(raw)
-            values.append(value)
-            if value is not None:
-                all_values.append(value)
-        if show_missing or any(value is not None for value in values):
-            prepared.append({**item, "values": values})
-    if not labels or not prepared or not all_values:
-        if show_missing:
-            return (f'<div class="chart-card"><h4>{html.escape(title)}</h4><p>N/A</p>'
-                    f'<p class="chart-note">{html.escape(note)}</p></div>')
-        return ""
-
-    width = max(1040, len(labels) * (300 if len(prepared) >= 4 else 190)) if show_missing else 1040
-    height = 330
-    left = 76
-    right = 24
-    top = 38
-    bottom = 78
-    plot_width = width - left - right
-    plot_height = height - top - bottom
-    y_min = min(0, min(all_values))
-    y_max = max(all_values)
-    if y_max <= y_min:
-        y_max = y_min + 1
-    padding = (y_max - y_min) * 0.08
-    y_max += padding
-    if y_min < 0:
-        y_min -= padding
-
-    def y_pos(value):
-        return top + plot_height - (value - y_min) / (y_max - y_min) * plot_height
-
-    parts = [
-        '<div class="chart-card">',
-        f'<h4>{html.escape(title)}</h4>',
-        f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(title)}"'
-        + (f' style="min-width:{width}px"' if show_missing else '') + '>',
-    ]
-    for i in range(5):
-        value = y_min + (y_max - y_min) * i / 4
-        y = y_pos(value)
-        parts.append(f'<line x1="{left}" y1="{y:.1f}" x2="{width - right}" y2="{y:.1f}" stroke="#edf0f3" stroke-width="1"/>')
-        parts.append(svg_text(left - 8, y + 4, y_formatter(value), anchor="end"))
-
-    zero_y = y_pos(0)
-    parts.append(f'<line x1="{left}" y1="{zero_y:.1f}" x2="{width - right}" y2="{zero_y:.1f}" stroke="#c9ced6" stroke-width="1"/>')
-    parts.append(f'<line x1="{left}" y1="{top}" x2="{left}" y2="{top + plot_height}" stroke="#c9ced6" stroke-width="1"/>')
-
-    group_width = plot_width / len(labels)
-    bar_gap = 22 if show_missing and len(prepared) >= 4 else 6
-    bar_width = max(5, min(42 if show_missing else 30, (group_width - 18) / len(prepared) - bar_gap))
-    total_bar_width = len(prepared) * bar_width + (len(prepared) - 1) * bar_gap
-
-    for label_index, label in enumerate(labels):
-        group_left = left + label_index * group_width + (group_width - total_bar_width) / 2
-        center_x = left + label_index * group_width + group_width / 2
-        for line_index, line in enumerate(str(label).split("\n")):
-            parts.append(svg_text(center_x, top + plot_height + 20 + line_index*13, line, size=10, color="#3c4043", anchor="middle"))
-        for series_index, item in enumerate(prepared):
-            value = item["values"][label_index] if label_index < len(item["values"]) else None
-            x = group_left + series_index * (bar_width + bar_gap)
-            if value is None:
-                parts.append(svg_text(x + bar_width / 2, zero_y - 7, "N/A", size=9, anchor="middle"))
-                continue
-            y = y_pos(max(value, 0))
-            zero = y_pos(0)
-            height_px = abs(zero - y_pos(value))
-            if height_px < 1:
-                height_px = 1
-            if value < 0:
-                y = zero
-            partial = item.get('partial', [])
-            value_text = ('≥ ' if label_index < len(partial) and partial[label_index] else '') + y_formatter(value)
-            tooltip = f'{label} · {item["label"]}: {value_text}'
-            parts.append(
-                f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_width:.1f}" height="{height_px:.1f}" '
-                f'rx="2" fill="{item["color"]}"><title>{html.escape(tooltip)}</title></rect>'
-            )
-            if show_missing:
-                caption = value_text
-            else:
-                caption = f"{value:.3g}" if abs(value) >= 10000 or 0 < abs(value) < 0.01 else f"{value:.2f}".rstrip("0").rstrip(".")
-                if label_index < len(partial) and partial[label_index]:
-                    caption = '≥ ' + caption
-            parts.append(svg_text(x + bar_width / 2, y - 7 if value >= 0 else y + height_px + 12,
-                                  caption, size=11 if show_missing else 9, anchor="middle"))
-
-    parts.append("</svg>")
-    parts.append('<div class="legend">')
-    for item in prepared:
-        parts.append(
-            f'<span><i style="background:{item["color"]}"></i>'
-            f'{html.escape(item["label"])}</span>'
-        )
-    parts.append("</div>")
-    if note:
-        parts.append(f'<p class="chart-note">{html.escape(note)}</p>')
-    parts.append("</div>")
-    return "\n".join(parts)
 
 
 def build_sdk_traffic_charts(model, lang):
@@ -1101,16 +851,6 @@ def build_overhead_charts(resource_summary, stress_rows, lang):
     return '<div class="chart-grid">' + "\n".join(charts) + "</div>" if charts else ""
 
 
-def metric_card(label, value, detail=""):
-    return (
-        '<div class="metric-card">'
-        f'<div class="metric-label">{html.escape(label)}</div>'
-        f'<div class="metric-value">{html.escape(str(value))}</div>'
-        f'<div class="metric-detail">{html.escape(str(detail))}</div>'
-        '</div>'
-    )
-
-
 def device_overview_text(device, lang):
     lang = normalize_lang(lang)
     memory_parts = []
@@ -1158,18 +898,26 @@ def build_data_overview_html(run, summary, compat_rows, stress_rows, resource_su
         status=summary.get("status", ""),
         duration=fmt_elapsed_ms(summary.get("duration_ms")),
     )
+    if summary.get("delivery_status"):
+        status_detail += "; " + local_text(lang, "delivery", "上传状态") + "=" + str(summary["delivery_status"])
+    delivery_note = ""
+    if summary.get("delivery_status") == "pending":
+        delivery_note = (
+            "SDK delivery is unconfirmed; observed traffic is partial and another round is blocked."
+            if lang == "en" else "SDK 上传未确认；已观测流量并非完整总量，下一轮测试已阻止。"
+        )
     sdk_config_detail = tr(lang, "sdk_config_detail").format(
-        page_size=config.get("page_size", ""),
-        sleep_ms=config.get("sync_sleep_time_ms", ""),
-        log_sample=config.get("log_sampling_rate", "1.0"),
-        trace_sample=config.get("trace_sampling_rate", "1.0"),
+        page_size=config.get("page_size", "N/A"),
+        sleep_ms=config.get("sync_sleep_time_ms", "N/A"),
+        log_sample=config.get("log_sampling_rate", "N/A"),
+        trace_sample=config.get("trace_sampling_rate", "N/A"),
     )
     stress_data_value = tr(lang, "stress_samples_value").format(
-        count=summary.get("stress_generated_count", "")
+        count=summary.get("stress_generated_count", "N/A")
     )
     stress_data_detail = tr(lang, "completed_scenarios_detail").format(
         count=len(completed),
-        records_per_sample=records_per_sample,
+        records_per_sample=f"{records_per_sample:.2f}" if records_per_sample is not None else "N/A",
     )
     baseline_detail = (
         tr(lang, "baseline_detail").format(
@@ -1222,6 +970,7 @@ def build_data_overview_html(run, summary, compat_rows, stress_rows, resource_su
   <section class="data-note">
     <strong>{html.escape(tr(lang, "data_note_label"))}</strong>{html.escape(tr(lang, "data_note")).format(word_link=word_link)}
   </section>
+  {f'<section class="data-note">{html.escape(delivery_note)}</section>' if delivery_note else ''}
   <section class="metric-grid">
     {"".join(cards)}
   </section>
@@ -1284,7 +1033,7 @@ def build_log_signal_html(run, summary, run_dir, lang):
     )
     return f"""
   <h3>{html.escape(tr(lang, "sdk_inner_log_signals"))}</h3>
-  <table>{th_row([tr(lang, "signal"), tr(lang, "count"), tr(lang, "evidence_scope")])}{body}</table>
+  {scroll_table([tr(lang, "signal"), tr(lang, "count"), tr(lang, "evidence_scope")], body, lang)}
 """
 
 
@@ -1455,6 +1204,8 @@ def parse_args(argv):
     parser.add_argument("run_dir", nargs="?", help="Perf run directory or perf-results directory. Defaults to the latest known run.")
     parser.add_argument("out_html", nargs="?", help="Output HTML path. Defaults to <run_dir>/report.html.")
     parser.add_argument("--lang", choices=SUPPORTED_LANGS, default="en", help="Report language. Default: en.")
+    parser.add_argument("--legacy-layout", action="store_true",
+                        help="Use the historical Android HTML renderer for a versioned run.")
     return parser.parse_args(argv)
 
 
@@ -1468,6 +1219,30 @@ def main(argv=None):
         return 1
     out = pathlib.Path(args.out_html).expanduser() if args.out_html else run_dir / "report.html"
     run = read_json(run_dir / "run.json")
+    if not isinstance(run, dict):
+        print("run.json must contain an object", file=sys.stderr)
+        return 1
+    if run.get("platform") not in (None, "android"):
+        print("This command only accepts Android runs", file=sys.stderr)
+        return 1
+    if run.get("platform") == "android" and not args.legacy_layout:
+        from generate_report import generate
+        try:
+            generate(run_dir, lang=lang)
+            shared_out = run_dir / "report.html"
+            if out.resolve() != shared_out.resolve():
+                shutil.copyfile(shared_out, out)
+        except (ValueError, OSError) as error:
+            print(f"Report failed: {error}", file=sys.stderr)
+            return 1
+        print(out)
+        return 0
+    applied_config = read_json(run_dir / "sdk_applied_config.json")
+    if applied_config and (not isinstance(applied_config, dict)
+                           or applied_config.get("run_id") != run.get("run_id")
+                           or applied_config.get("schema_version") != 1):
+        print("sdk_applied_config.json belongs to another run or uses an unsupported schema", file=sys.stderr)
+        return 1
     summary = read_json(run_dir / "summary.json")
     compat = read_jsonl(run_dir / "compatibility.jsonl")
     stress = read_jsonl(run_dir / "stress.jsonl")
@@ -1475,17 +1250,20 @@ def main(argv=None):
     resource_samples = read_jsonl(run_dir / "resource_samples.jsonl")
     resource_summary = android_resource_summary(resource_samples, resource_summary, run)
     measurement = {"generator_version": GENERATOR_VERSION, "measurement_contract": contract(run),
+                   "status_dimensions": status_dimensions(run, summary),
                    "comparison": resource_summary["comparison_eligibility"],
                    "duration_statistics": [{"scenario": row.get("scenario"), "case_id": row.get("case_id", row.get("scenario")),
                                             "repetition": row.get("repetition"), **duration_statistics(row, "android")}
                                            for row in stress if row.get("phase") == "complete"]}
     sdk_traffic = load_sdk_traffic(run_dir, stress)
     measurement["sdk_traffic"] = sdk_traffic
+    measurement["applied_config"] = applied_config or None
     (out.parent / "report_measurement.json").write_text(json.dumps(measurement, ensure_ascii=False, indent=2) + "\n")
     measurement_note = local_text(lang,
         "CPU uses all recorded cores; CPU deltas use pp. V1 resource means use measured interval weights; legacy data retains its recorded aggregation. Missing SDK-only timings are N/A. Sequential scenarios do not prove isolated SDK overhead.",
         "CPU 以记录的全部核数归一化，差值单位为 pp。V1 资源均值按 measured 时段时长加权；旧数据保留原统计口径。缺失的独立 SDK 耗时为 N/A。顺序场景不能证明 SDK 净开销。")
     overview_html = build_data_overview_html(run, summary, compat, stress, resource_summary, run_dir, lang)
+    normalized_status_html = status_cards(measurement["status_dimensions"], lang)
     stress_charts = build_stress_charts(stress, lang)
     resource_compare_charts = build_resource_comparison_charts(resource_summary, stress, lang)
     overhead_charts = build_overhead_charts(resource_summary, stress, lang)
@@ -1578,32 +1356,76 @@ def main(argv=None):
             "</tr>"
             for row in resource_samples
         )
-    resource_html = (
-        f"""
-  <h2>{html.escape(tr(lang, "resource_evidence"))}</h2>
+    resource_core_html = f"""
+  <h3>{html.escape(tr(lang, "resource_evidence"))}</h3>
   <h3>{html.escape(tr(lang, "scenario_comparison"))}</h3>
   {resource_compare_charts}
   {build_sdk_traffic_charts(sdk_traffic, lang)}
-  <h3>{html.escape(tr(lang, "estimated_overhead"))}</h3>
-  {overhead_charts}
   <h3>{html.escape(tr(lang, "time_series"))}</h3>
   {resource_charts}
-  {log_signal_html}
   <h3>{html.escape(tr(lang, "summary"))}</h3>
-  <table>{th_row([tr(lang, "metric"), tr(lang, "value")])}{resource_summary_rows}</table>
+  {scroll_table([tr(lang, "metric"), tr(lang, "value")], resource_summary_rows, lang)}
   <h3>{html.escape(tr(lang, "scenario_breakdown"))}</h3>
-  <table>{th_row([tr(lang, "scenario"), tr(lang, "samples"), tr(lang, "cpu_avg"), tr(lang, "cpu_max"), tr(lang, "pss_avg"), tr(lang, "pss_max"), tr(lang, "uid_traffic"), tr(lang, "uid_traffic_avg"), tr(lang, "device_traffic"), tr(lang, "device_traffic_avg"), tr(lang, "run_dir"), tr(lang, "threads_max"), tr(lang, "fds_max")])}{scenario_rows}</table>
-  <h3>{html.escape(tr(lang, "overhead_vs_baseline"))}</h3>
-  <table>{th_row([tr(lang, "scenario"), tr(lang, "cpu_avg_delta"), tr(lang, "single_core_cpu_avg_delta"), tr(lang, "pss_avg_delta"), tr(lang, "pss_max_delta"), tr(lang, "java_heap_max_delta"), tr(lang, "native_heap_max_delta"), tr(lang, "uid_traffic_avg_delta"), tr(lang, "threads_max_delta"), tr(lang, "fds_max_delta")])}{overhead_rows}</table>
+  {scroll_table([tr(lang, "scenario"), tr(lang, "samples"), tr(lang, "cpu_avg"), tr(lang, "cpu_max"), tr(lang, "pss_avg"), tr(lang, "pss_max"), tr(lang, "uid_traffic"), tr(lang, "uid_traffic_avg"), tr(lang, "device_traffic"), tr(lang, "device_traffic_avg"), tr(lang, "run_dir"), tr(lang, "threads_max"), tr(lang, "fds_max")], scenario_rows, lang)}
   <h3>{html.escape(tr(lang, "samples"))}</h3>
-  <table>{th_row([tr(lang, "scenario"), tr(lang, "elapsed_since_start"), tr(lang, "cpu_total"), tr(lang, "cpu_single_core"), tr(lang, "pss"), tr(lang, "java_heap"), tr(lang, "native_heap"), tr(lang, "run_dir"), tr(lang, "usable_disk"), tr(lang, "uid_rx_s"), tr(lang, "uid_tx_s"), tr(lang, "device_rx_s"), tr(lang, "device_tx_s"), tr(lang, "threads"), tr(lang, "fds")])}{resource_sample_rows}</table>
+  {scroll_table([tr(lang, "scenario"), tr(lang, "elapsed_since_start"), tr(lang, "cpu_total"), tr(lang, "cpu_single_core"), tr(lang, "pss"), tr(lang, "java_heap"), tr(lang, "native_heap"), tr(lang, "run_dir"), tr(lang, "usable_disk"), tr(lang, "uid_rx_s"), tr(lang, "uid_tx_s"), tr(lang, "device_rx_s"), tr(lang, "device_tx_s"), tr(lang, "threads"), tr(lang, "fds")], resource_sample_rows, lang)}
 """
-        if resource_summary or resource_samples
-        else """
-  <h2>{}</h2>
-  <p>{}</p>
-""".format(html.escape(tr(lang, "resource_evidence")), html.escape(tr(lang, "resource_missing")))
-    )
+    resource_comparison_html = f"""
+  <h3>{html.escape(tr(lang, "estimated_overhead"))}</h3>
+  {overhead_charts}
+  <h3>{html.escape(tr(lang, "overhead_vs_baseline"))}</h3>
+  {scroll_table([tr(lang, "scenario"), tr(lang, "cpu_avg_delta"), tr(lang, "single_core_cpu_avg_delta"), tr(lang, "pss_avg_delta"), tr(lang, "pss_max_delta"), tr(lang, "java_heap_max_delta"), tr(lang, "native_heap_max_delta"), tr(lang, "uid_traffic_avg_delta"), tr(lang, "threads_max_delta"), tr(lang, "fds_max_delta")], overhead_rows, lang)}
+  <p class="muted">{html.escape(str(resource_summary.get("comparison_eligibility", {}).get("reason", "N/A — no eligible isolated baseline pair.")))}</p>
+"""
+    environment_rows = "".join(metric_row(local_text(lang, en, zh),
+                                           json.dumps(value, ensure_ascii=False, sort_keys=True) if isinstance(value, (dict, list)) else value)
+                               for en, zh, value in [
+                                   ("Platform / framework", "平台 / 框架", "android / native"),
+                                   ("Device", "设备", run.get("device")),
+                                   ("Environment", "环境", run.get("environment")),
+                                   ("SDK version", "SDK 版本", run.get("sdk_version")),
+                                   ("Build identity", "构建标识", run.get("build_identity")),
+                                   ("Collector version", "采集器版本", contract(run).get("collector_version")),
+                               ])
+    groups = {
+        "summary": [f'<p class="muted">{html.escape(tr(lang, "generated_from").format(run_dir=str(run_dir)))}</p>',
+                    overview_html, normalized_status_html, f'<div class="data-note">{html.escape(measurement_note)}</div>'],
+        "environment": [scroll_table([tr(lang, "metric"), tr(lang, "value")], environment_rows, lang)],
+        "cases": [f'<p>{html.escape(local_text(lang, "Mode", "模式"))}: {html.escape(str(run.get("mode", "N/A")))}</p>',
+                  f'<h3>{html.escape(local_text(lang, "Recorded native configuration", "记录的原生配置"))}</h3>',
+                  f'<pre>{html.escape(json.dumps(run.get("config", {}), ensure_ascii=False, indent=2))}</pre>',
+                  (f'<h3>{html.escape(local_text(lang, "SDK public API call evidence", "SDK 公共 API 调用证据"))}</h3>'
+                   f'<p class="muted">{html.escape(local_text(lang, "Initialization returned; SDK internal state and backend ingestion are unverified.", "初始化调用已返回；SDK 内部状态与服务端入库尚未验证。"))}</p>'
+                   f'<pre>{html.escape(json.dumps(applied_config, ensure_ascii=False, indent=2))}</pre>'
+                   if applied_config else
+                   f'<p class="muted">{html.escape(local_text(lang, "SDK applied configuration unavailable or not required for this run.", "本次运行没有可用的 SDK 应用配置，或无需初始化 SDK。"))}</p>'),
+                  (f'<details><summary>{html.escape(local_text(lang, "Versioned workload definition", "版本化负载定义"))}</summary>'
+                   f'<pre>{html.escape(json.dumps(run["workload_definition"], ensure_ascii=False, indent=2))}</pre></details>'
+                   if isinstance(run.get("workload_definition"), dict) else
+                   f'<p class="muted">{html.escape(local_text(lang, "Versioned workload definition unavailable for this run.", "本次运行没有版本化负载定义。"))}</p>')],
+        "performance": [f'<h3>{html.escape(tr(lang, "stress_evidence"))}</h3>', stress_charts,
+                        load_evidence_table(stress, lang), resource_core_html],
+        "comparisons": [resource_comparison_html],
+        "specialized": [f'<h3>{html.escape(tr(lang, "compatibility"))}</h3>',
+                        scroll_table([tr(lang, "case"), tr(lang, "status"), tr(lang, "reason")], compat_rows, lang)],
+        "correctness": [log_signal_html,
+                        f'<h3>{html.escape(local_text(lang, "Upload boundary", "上传边界"))}</h3>',
+                        f'<pre>{html.escape(json.dumps(summary.get("upload_completion", {"status": summary.get("delivery_status", "unknown"), "reason": "No whole-round receipt recorded"}), ensure_ascii=False, indent=2))}</pre>'],
+        "evidence": [f'<details><summary>Measurement contract / 指标口径</summary><pre>{html.escape(json.dumps(measurement, ensure_ascii=False, indent=2))}</pre></details>',
+                     f'<h3>{html.escape(tr(lang, "raw_tables"))}</h3>',
+                     f'<h4>{html.escape(tr(lang, "stress_raw_rows"))}</h4>',
+                     scroll_table([tr(lang, "scenario"), tr(lang, "phase"), tr(lang, "metric"), tr(lang, "value"), tr(lang, "logs"), tr(lang, "rum_actions"), tr(lang, "rum_resources"), tr(lang, "rum_errors"), tr(lang, "errors"), tr(lang, "actual_per_s"), tr(lang, "p95_ns"), tr(lang, "p99_ns")], stress_rows, lang),
+                     f'<h3>{html.escape(tr(lang, "raw_json"))}</h3>',
+                     f'<h4>{html.escape(tr(lang, "summary"))}</h4>',
+                     f'<pre>{html.escape(json.dumps(summary, ensure_ascii=False, indent=2))}</pre>',
+                     f'<h4>{html.escape(tr(lang, "run"))}</h4>',
+                     f'<pre>{html.escape(json.dumps(run, ensure_ascii=False, indent=2))}</pre>'],
+    }
+    if run.get('evidence_kind') == 'synthetic_report_fixture':
+        groups['summary'].insert(0, '<p class="notice">' + html.escape(local_text(lang,
+            'Synthetic report fixture only. Values are not device measurements or performance acceptance.',
+            '仅用于报告验证的合成数据；数值不是真机测量，也不是性能验收结论。')) + '</p>')
+    section_html = "\n".join(assemble_sections(groups, lang))
     out.write_text(
         f"""<!doctype html>
 <html>
@@ -1616,24 +1438,7 @@ def main(argv=None):
 <body>
 <main>
   <h1>{html.escape(tr(lang, "report_title"))}</h1>
-  <p class="muted">{html.escape(tr(lang, "generated_from").format(run_dir=str(run_dir)))}</p>
-  {overview_html}
-  <section class="data-note">{html.escape(measurement_note)}</section>
-  <details><summary>Measurement contract / 指标口径</summary><pre>{html.escape(json.dumps(measurement, ensure_ascii=False, indent=2))}</pre></details>
-  <h2>{html.escape(tr(lang, "stress_evidence"))}</h2>
-  {stress_charts}
-  {load_evidence_table(stress, lang)}
-  {resource_html}
-  <h2>{html.escape(tr(lang, "compatibility"))}</h2>
-  <table>{th_row([tr(lang, "case"), tr(lang, "status"), tr(lang, "reason")])}{compat_rows}</table>
-  <h2>{html.escape(tr(lang, "raw_tables"))}</h2>
-  <h3>{html.escape(tr(lang, "stress_raw_rows"))}</h3>
-  <table>{th_row([tr(lang, "scenario"), tr(lang, "phase"), tr(lang, "metric"), tr(lang, "value"), tr(lang, "logs"), tr(lang, "rum_actions"), tr(lang, "rum_resources"), tr(lang, "rum_errors"), tr(lang, "errors"), tr(lang, "actual_per_s"), tr(lang, "p95_ns"), tr(lang, "p99_ns")])}{stress_rows}</table>
-  <h2>{html.escape(tr(lang, "raw_json"))}</h2>
-  <h3>{html.escape(tr(lang, "summary"))}</h3>
-  <pre>{html.escape(json.dumps(summary, ensure_ascii=False, indent=2))}</pre>
-  <h3>{html.escape(tr(lang, "run"))}</h3>
-  <pre>{html.escape(json.dumps(run, ensure_ascii=False, indent=2))}</pre>
+  {section_html}
 </main>
 </body>
 </html>

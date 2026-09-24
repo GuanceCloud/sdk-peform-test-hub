@@ -1,0 +1,48 @@
+{
+  "pairs": {
+    "pending_sdk": {
+      "kind": "sdk_total",
+      "current": {
+        "run": {"scenario": "sdk_light", "workload_definition": {"schema_version": 1, "payload_bytes": 512}},
+        "summary": {"status": "upload_pending", "workload_status": "completed", "measurement_status": "valid", "delivery_status": "pending"}
+      },
+      "reference": {
+        "run": {"scenario": "baseline", "workload_definition": {"schema_version": 1, "payload_bytes": 512}},
+        "summary": {"status": "completed", "measurement_status": "valid", "delivery_status": "not_required"}
+      }
+    },
+    "different_workload": {
+      "kind": "sdk_total",
+      "current": {
+        "run": {"scenario": "sdk_light", "workload_definition": {"schema_version": 1, "payload_bytes": 1024}},
+        "summary": {"status": "completed", "measurement_status": "valid", "delivery_status": "confirmed"}
+      },
+      "reference": {
+        "run": {"scenario": "baseline", "workload_definition": {"schema_version": 1, "payload_bytes": 512}},
+        "summary": {"status": "completed", "measurement_status": "valid", "delivery_status": "not_required"}
+      }
+    },
+    "embedded_fingerprint_collision": {
+      "kind": "sdk_total",
+      "current": {
+        "run": {"scenario": "sdk_light", "workload_definition": {"schema_version": 1, "payload_bytes": 1024, "fingerprint": "same-placeholder"}},
+        "summary": {"status": "completed", "measurement_status": "valid", "delivery_status": "confirmed"}
+      },
+      "reference": {
+        "run": {"scenario": "baseline", "workload_definition": {"schema_version": 1, "payload_bytes": 512, "fingerprint": "same-placeholder"}},
+        "summary": {"status": "completed", "measurement_status": "valid", "delivery_status": "not_required"}
+      }
+    },
+    "missing_definition": {
+      "kind": "sdk_total",
+      "current": {"run": {"scenario": "sdk_light"}, "summary": {"status": "failed"}},
+      "reference": {"run": {"scenario": "baseline"}, "summary": {"status": "completed"}}
+    }
+  },
+  "expected": {
+    "pending_sdk": ["Current delivery is not verified as confirmed"],
+    "different_workload": ["Current delivery is not verified as confirmed", "Versioned workload definitions differ"],
+    "embedded_fingerprint_collision": ["Current delivery is not verified as confirmed", "Versioned workload definitions differ"],
+    "missing_definition": ["Current execution is not completed", "Current measurement validity is unverified", "Current delivery is not verified as confirmed", "Reference measurement validity is unverified", "Reference delivery is not verified as not_required", "Versioned workload definition is unavailable"]
+  }
+}

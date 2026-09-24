@@ -10,7 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from profile_contract import (ROOT, WORKLOAD_DEFAULTS, canonical_from_legacy, legacy_default,
+from profile_contract import (ROOT, REGISTRY, WORKLOAD_DEFAULTS, SAMPLING_DEFAULTS,
+                              canonical_from_legacy, legacy_default,
                               resolve_profile, validate_capability)
 from runner_cli import add_common_arguments, add_cocos_arguments, normalize
 
@@ -25,6 +26,188 @@ def arguments(project, extra=(), platform='ios'):
 
 
 class ProfileContractTests(unittest.TestCase):
+    def test_each_common_field_obeys_profile_cli_precedence_and_host_mapping(self):
+        cli_names = {
+            'duration_seconds': '--duration-seconds', 'warmup_seconds': '--warmup-seconds',
+            'cooldown_seconds': '--cooldown-seconds', 'repetitions': '--repetitions',
+            'baseline_rate_per_second': '--baseline-rate', 'light_rate_per_second': '--light-rate',
+            'medium_rate_per_second': '--medium-rate', 'thread_count': '--threads',
+            'log_percent': '--log-sample-rate', 'trace_percent': '--trace-sample-rate',
+        }
+        for project in ('android', 'ios'):
+            for group in ('workload', 'sampling'):
+                for field, spec in REGISTRY[group].items():
+                    with self.subTest(project=project, field=field), tempfile.TemporaryDirectory() as temporary:
+                        profile_value = spec['minimum'] if spec['minimum'] != spec['default'] else spec['maximum']
+                        cli_value = spec['maximum'] if spec['maximum'] != profile_value else spec['default']
+                        path = Path(temporary) / 'profile.json'
+                        path.write_text(json.dumps({'schema_version': 2, group: {field: profile_value}}))
+                        extra = ['--profile', str(path)]
+                        if field == 'baseline_rate_per_second':
+                            extra += ['--scenario', 'baseline']
+                        if field in ('cooldown_seconds', 'repetitions'):
+                            extra += ['--mode', 'compare']
+                        option = cli_names[field]
+                        profile_host, profile_evidence = resolve_profile(arguments(project, extra,
+                            platform=project))
+                        cli_host, cli_evidence = resolve_profile(arguments(project,
+                            [*extra, option, str(cli_value)], platform=project))
+                        key = f'{group}.{field}'
+                        self.assertEqual(profile_evidence['resolved_config'][group][field], profile_value)
+                        self.assertEqual(profile_evidence['config_sources'][key], 'profile')
+                        self.assertEqual(cli_evidence['resolved_config'][group][field], cli_value)
+                        self.assertEqual(cli_evidence['config_sources'][key], 'cli')
+                        if group == 'sampling':
+                            host_key = ('log_sample_rate' if field == 'log_percent' else 'trace_sample_rate')
+                            if project == 'ios':
+                                host_key = 'FTLoggerConfig' if field == 'log_percent' else 'FTTraceConfig'
+                                self.assertEqual(profile_host['sdk_config'][host_key]['sampleRate'], profile_value)
+                                self.assertEqual(cli_host['sdk_config'][host_key]['sampleRate'], cli_value)
+                            else:
+                                self.assertEqual(profile_host['sdk_config'][host_key], profile_value)
+                                self.assertEqual(cli_host['sdk_config'][host_key], cli_value)
+                        elif field != 'baseline_rate_per_second':
+                            self.assertEqual(profile_host['workload'][field], profile_value)
+                            self.assertEqual(cli_host['workload'][field], cli_value)
+
+    def test_sampling_zero_25_and_100_percent_reaches_host_units(self):
+        for project in ('android', 'ios'):
+            for percent in (0, 25, 100):
+                with self.subTest(project=project, percent=percent):
+                    host, evidence = resolve_profile(arguments(project,
+                        ['--log-sample-rate', str(percent), '--trace-sample-rate', str(percent)],
+                        platform=project))
+                    self.assertEqual(evidence['resolved_config']['sampling'],
+                                     {'log_percent': percent, 'trace_percent': percent})
+                    if project == 'android':
+                        self.assertEqual(host['sdk_config']['log_sample_rate'], percent)
+                        self.assertEqual(host['sdk_config']['trace_sample_rate'], percent)
+                    else:
+                        self.assertEqual(host['sdk_config']['FTLoggerConfig']['sampleRate'], percent)
+                        self.assertEqual(host['sdk_config']['FTTraceConfig']['sampleRate'], percent)
+
+    def test_every_common_field_rejects_out_of_range_cli_and_profile_values(self):
+        options = {
+            'duration_seconds': '--duration-seconds', 'warmup_seconds': '--warmup-seconds',
+            'cooldown_seconds': '--cooldown-seconds', 'repetitions': '--repetitions',
+            'baseline_rate_per_second': '--baseline-rate', 'light_rate_per_second': '--light-rate',
+            'medium_rate_per_second': '--medium-rate', 'thread_count': '--threads',
+            'log_percent': '--log-sample-rate', 'trace_percent': '--trace-sample-rate',
+        }
+        for project in ('android', 'ios'):
+            for group in ('workload', 'sampling'):
+                for field, spec in REGISTRY[group].items():
+                    mode = (['--mode', 'compare'] if field in ('cooldown_seconds', 'repetitions')
+                            else ['--scenario', 'baseline'] if field == 'baseline_rate_per_second' else [])
+                    for value in (spec['minimum'] - 1, spec['maximum'] + 1):
+                        with self.subTest(project=project, field=field, value=value):
+                            with patch('sys.stderr', new_callable=io.StringIO), self.assertRaises(SystemExit):
+                                arguments(project, [*mode, options[field], str(value)], platform=project)
+                            with tempfile.TemporaryDirectory() as temporary:
+                                path = Path(temporary) / 'profile.json'
+                                path.write_text(json.dumps({'schema_version': 2, group: {field: value}}))
+                                with self.assertRaises(ValueError):
+                                    resolve_profile(arguments(project,
+                                        ['--profile', str(path), *mode], platform=project))
+
+    def test_legacy_cli_aliases_and_nondefault_profiles_match_canonical_inputs(self):
+        for project in ('android', 'ios'):
+            legacy = legacy_default(project)
+            legacy['workload'].update(duration_seconds=7, warmup_seconds=1,
+                                      cooldown_seconds=2, repetitions=4,
+                                      light_rate_per_second=11, medium_rate_per_second=31,
+                                      thread_count=3)
+            if project == 'android':
+                legacy['sdk_config']['log_sample_rate'] = 25
+                legacy['sdk_config']['trace_sample_rate'] = 0
+            else:
+                legacy['sdk_config']['FTLoggerConfig']['sampleRate'] = 25
+                legacy['sdk_config']['FTTraceConfig']['sampleRate'] = 0
+            canonical = canonical_from_legacy(legacy, project, 'native')
+            with tempfile.TemporaryDirectory() as temporary:
+                host_inputs = []
+                for name, value in (('legacy', legacy), ('canonical', canonical)):
+                    path = Path(temporary) / (name + '.json')
+                    path.write_text(json.dumps(value))
+                    for duration_flag, cooldown_flag in (('--duration-seconds', '--cooldown-seconds'),
+                                                         ('--seconds', '--cooldown')):
+                        host, evidence = resolve_profile(arguments(project,
+                            ['--mode', 'compare', '--profile', str(path),
+                             duration_flag, '9', cooldown_flag, '5'], platform=project))
+                        self.assertEqual(evidence['resolved_config']['sampling'],
+                                         {'log_percent': 25, 'trace_percent': 0})
+                        self.assertEqual(evidence['config_sources']['workload.duration_seconds'], 'cli')
+                        self.assertEqual(evidence['config_sources']['workload.cooldown_seconds'], 'cli')
+                        host_inputs.append(host)
+                self.assertTrue(all(host == host_inputs[0] for host in host_inputs))
+
+    def test_registry_defaults_match_host_inputs_and_android_ui_initial_values(self):
+        self.assertEqual(REGISTRY['source_precedence'],
+                         ['explicit_cli', 'explicit_profile', 'shared_default'])
+        for project in ('android', 'ios'):
+            host, evidence = resolve_profile(arguments(project,
+                platform='android' if project == 'android' else 'ios'))
+            self.assertEqual(evidence['resolved_config']['workload'], WORKLOAD_DEFAULTS)
+            self.assertEqual(evidence['resolved_config']['sampling'], SAMPLING_DEFAULTS)
+            self.assertEqual(host['workload']['thread_count'], WORKLOAD_DEFAULTS['thread_count'])
+        java = (ROOT / 'android/ft-perf-test-app/perf-test-app/src/main/java/com/ft/perftest/PerfConfig.java').read_text()
+        for field, key in (('durationSeconds', 'duration_seconds'), ('warmupSeconds', 'warmup_seconds'),
+                           ('cooldownSeconds', 'cooldown_seconds'), ('repetitions', 'repetitions'),
+                           ('lightRatePerSecond', 'light_rate_per_second'),
+                           ('mediumRatePerSecond', 'medium_rate_per_second'), ('threadCount', 'thread_count')):
+            self.assertIn(f'int {field} = {WORKLOAD_DEFAULTS[key]};', java)
+
+    def test_android_legacy_and_canonical_profiles_use_one_resolution_path(self):
+        legacy = legacy_default('android')
+        canonical = canonical_from_legacy(legacy, 'android', 'native')
+        with tempfile.TemporaryDirectory() as temporary:
+            host_profiles = []
+            for name, value in (('legacy', legacy), ('canonical', canonical)):
+                path = Path(temporary) / (name + '.json')
+                path.write_text(json.dumps(value))
+                host, evidence = resolve_profile(arguments('android', ['--profile', str(path)], platform='android'))
+                host_profiles.append(host)
+                self.assertEqual(evidence['resolved_config']['sampling'],
+                                 {'log_percent': 100, 'trace_percent': 100})
+                self.assertEqual(evidence['applied_evidence'], 'unknown_until_host_observation')
+            self.assertEqual(host_profiles, [legacy, legacy])
+
+    def test_android_precedence_sources_and_sampling_conversion(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'profile.json'
+            path.write_text(json.dumps({'schema_version': 2, 'workload': {
+                'duration_seconds': 75, 'baseline_rate_per_second': 45},
+                'sampling': {'log_percent': 50}}))
+            args = arguments('android', ['--profile', str(path), '--scenario', 'baseline',
+                '--duration-seconds', '90', '--trace-sample-rate', '25'], platform='android')
+            host, evidence = resolve_profile(args)
+            self.assertEqual(host['workload']['duration_seconds'], 90)
+            self.assertEqual(host['sdk_config']['log_sample_rate'], 50)
+            self.assertEqual(host['sdk_config']['trace_sample_rate'], 25)
+            self.assertEqual(args.baseline_rate, 45)
+            self.assertEqual(evidence['config_sources']['workload.duration_seconds'], 'cli')
+            self.assertEqual(evidence['config_sources']['workload.baseline_rate_per_second'], 'profile')
+            self.assertEqual(evidence['config_sources']['sampling.log_percent'], 'profile')
+            self.assertEqual(evidence['config_sources']['sampling.trace_percent'], 'cli')
+
+    def test_android_invalid_profiles_fail_during_resolution(self):
+        cases = [
+            {'workload': {'thread_count': 9}},
+            {'workload': {'thread_count': True}},
+            {'sdk_config': {'log_sample_rate': 101}},
+            {'sdk_config': {'enable_sdk_debug_log': 1}},
+            {'modules': {'rum': False}},
+            {'sdk_config': {'client_token': 'private'}},
+            {'schema_version': 2, 'sampling': {'trace_percent': .5}},
+            {'schema_version': 2, 'extensions': {'android': {'workload': {'unknown': 1}}}},
+        ]
+        for value in cases:
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary) / 'profile.json'
+                path.write_text(json.dumps(value))
+                with self.assertRaises(ValueError):
+                    resolve_profile(arguments('android', ['--profile', str(path)], platform='android'))
+
     def test_shared_defaults_and_single_thread_exception(self):
         for project in ('ios', 'cocos'):
             legacy, evidence = resolve_profile(arguments(project))
@@ -122,8 +305,8 @@ class ProfileContractTests(unittest.TestCase):
                     resolve_profile(arguments('ios', ['--profile', str(path)]))
 
     def test_documented_mappings_match_actual_resolved_defaults(self):
-        for project in ('ios', 'cocos'):
-            host, evidence = resolve_profile(arguments(project))
+        for project in ('android', 'ios', 'cocos'):
+            host, evidence = resolve_profile(arguments(project, platform='android' if project == 'android' else 'ios'))
             mapping = json.loads((ROOT / project / 'configs/parameter-mappings.json').read_text())
             for row in mapping['parameters']:
                 value = evidence['resolved_config']

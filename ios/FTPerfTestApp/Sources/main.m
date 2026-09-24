@@ -156,8 +156,11 @@
     else if ([args containsObject:@"--compatibility"]) self.mode = @"compatibility";
     NSUInteger rateIndex = [args indexOfObject:@"--baseline-rate"];
     if (rateIndex != NSNotFound) {
-        NSInteger rate = rateIndex+1 < args.count ? [args[rateIndex+1] integerValue] : 0;
-        if (rate < 1 || rate > 500) failure = @"Baseline rate must be 1–500. Autostart cancelled.";
+        NSString *raw = rateIndex+1 < args.count ? args[rateIndex+1] : @"";
+        NSScanner *scanner = [NSScanner scannerWithString:raw];
+        long long rate = 0;
+        if (![scanner scanLongLong:&rate] || !scanner.isAtEnd || rate < 1 || rate > 500)
+            failure = @"Baseline rate must be a whole number in 1–500. Autostart cancelled.";
         else self.launchBaselineRate = @(rate);
     }
     if ([args containsObject:@"--autostart"]) self.runMode.selectedSegmentIndex = [args containsObject:@"--full-comparison"] ? 1 : 0;
@@ -256,7 +259,7 @@
     [self.ticker invalidate]; if (self.active) self.ticker = [NSTimer scheduledTimerWithTimeInterval:1 target:self selector:@selector(refreshRun) userInfo:nil repeats:YES];
 }
 - (void)startComparison {
-    [self startError:@"Independent comparison cases require a fresh installation and process for every run. Start the full comparison from the computer-side iOS matrix runner, then open its combined report."];
+    [self startError:@"Independent comparison cases require confirmed SDK delivery before each new round. The pinned SDK cannot yet provide that boundary. Use the computer-side runner to inspect a matrix plan; existing reports remain available in History."];
 }
 - (void)setControlsRunning:(BOOL)running {
     self.startButton.hidden = running; self.stopButton.hidden = !running; self.stopButton.enabled = !self.stopping;
@@ -375,14 +378,23 @@
 @end
 
 @interface AppDelegate : UIResponder <UIApplicationDelegate>
-@property(nonatomic, strong) UIWindow *window;
 @end
 @implementation AppDelegate
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
     [RunStore recoverInterruptedRuns];
-    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    return YES;
+}
+@end
+
+@interface PerfSceneDelegate : UIResponder <UIWindowSceneDelegate>
+@property(nonatomic, strong) UIWindow *window;
+@end
+@implementation PerfSceneDelegate
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+    if (![scene isKindOfClass:UIWindowScene.class]) return;
+    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     self.window.rootViewController = [[UINavigationController alloc] initWithRootViewController:[PerfViewController new]];
-    [self.window makeKeyAndVisible]; return YES;
+    [self.window makeKeyAndVisible];
 }
 @end
 int main(int argc, char *argv[]) { @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass(AppDelegate.class)); } }

@@ -1,27 +1,27 @@
-"""Versioned shared inputs and explicit adapters for legacy iOS/Cocos profiles.
+"""Versioned shared inputs and explicit adapters for legacy host profiles.
 
 This module resolves requests, not runtime evidence. Native hosts still consume
 their v1 profiles; a resolved request must never be labeled verified applied data.
 """
 import copy
 import json
+import re
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = 2
-WORKLOAD_DEFAULTS = dict(duration_seconds=60, warmup_seconds=10, cooldown_seconds=15,
-                         repetitions=3, baseline_rate_per_second=20,
-                         light_rate_per_second=20, medium_rate_per_second=80, thread_count=2)
-WORKLOAD_RANGES = dict(duration_seconds=(1, 1800), warmup_seconds=(0, 60),
-                       cooldown_seconds=(0, 120), repetitions=(1, 20),
-                       baseline_rate_per_second=(1, 500), light_rate_per_second=(1, 500),
-                       medium_rate_per_second=(1, 500), thread_count=(1, 8))
-WORKLOAD_OPTIONS = dict(seconds='duration_seconds', warmup_seconds='warmup_seconds',
-                        cooldown='cooldown_seconds', repetitions='repetitions',
-                        baseline_rate='baseline_rate_per_second', light_rate='light_rate_per_second',
-                        medium_rate='medium_rate_per_second', threads='thread_count')
+REGISTRY = json.loads((Path(__file__).parent / 'parameter_registry.json').read_text())
+if REGISTRY['schema_version'] != 1 or REGISTRY['profile_schema_version'] != VERSION:
+    raise ValueError('Unsupported parameter registry version')
+WORKLOAD_DEFAULTS = {key: field['default'] for key, field in REGISTRY['workload'].items()}
+WORKLOAD_RANGES = {key: (field['minimum'], field['maximum'])
+                   for key, field in REGISTRY['workload'].items()}
+WORKLOAD_OPTIONS = {field['cli_dest']: key for key, field in REGISTRY['workload'].items()}
+SAMPLING_DEFAULTS = {key: field['default'] for key, field in REGISTRY['sampling'].items()}
+SAMPLING_RANGES = {key: (field['minimum'], field['maximum'])
+                   for key, field in REGISTRY['sampling'].items()}
 
 
 def validate_native_connection(profile, environment):
@@ -40,6 +40,9 @@ def validate_native_connection(profile, environment):
                 raise ValueError('Runtime URLs must use HTTP(S) with a host')
     if profile['modules']['rum'] and not environment.get('FT_PERF_RUM_APP_ID', 'perf_offline_rum_app'):
         raise ValueError('RUM app ID is required')
+    fixture = environment.get('FT_PERF_HTTP_WORKLOAD_ID', '')
+    if fixture and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', fixture):
+        raise ValueError('FT_PERF_HTTP_WORKLOAD_ID must be a 1–128 character fixture identifier')
 
 
 def read_object(path):
@@ -76,19 +79,15 @@ def merge_known(base, overrides, path='profile'):
 def project_name(platform, framework):
     if framework == 'cocos' and platform in ('ios', 'android'):
         return 'cocos'
-    if (platform, framework) == ('ios', 'native'):
-        return 'ios'
+    if framework == 'native' and platform in ('ios', 'android'):
+        return platform
     raise ValueError(f'No profile adapter for {platform}/{framework}')
 
 
-def capability_for(platform, framework):
-    project = project_name(platform, framework)
-    registry = read_object(ROOT / project / 'configs/capabilities.json')
-    return registry['adapters'][platform]
-
-
 def validate_capability(args):
-    capability = capability_for(args.platform, args.framework)
+    project = project_name(args.platform, args.framework)
+    registry = read_object(ROOT / project / 'configs/capabilities.json')
+    capability = registry['adapters'][args.platform]
     if args.target not in capability['targets']:
         raise ValueError(f'Adapter not implemented: {args.platform}/{args.framework}/{args.target}')
     allowed = capability['plan_modes'] if args.plan_only else capability['execution_modes']
@@ -99,23 +98,60 @@ def validate_capability(args):
         raise ValueError('Unsupported suite; choose ' + ', '.join(capability['suites']))
     if args.fresh_install and not capability['fresh_install']:
         raise ValueError('Fresh installation is unavailable: SDK upload preservation is unverified')
+    if (project in ('ios', 'android') and args.mode in ('compare', 'matrix') and not args.plan_only
+            and not getattr(args, 'resume', None)
+            and registry['sdk']['whole_run_delivery_confirmation'] is not True):
+        raise ValueError(f'{project} independent repetitions require whole-round SDK delivery confirmation; '
+                         'the pinned SDK has no verified completion barrier. '
+                         'Collect one partial-evidence run with --mode single'
+                         + (' or plan with --mode matrix --plan-only' if project == 'ios' else ''))
     return capability
 
 
 def legacy_default(project):
-    name = 'native-default.json' if project == 'ios' else 'standalone-default.json'
+    name = 'standalone-default.json' if project == 'cocos' else 'native-default.json'
     return read_object(ROOT / project / 'configs' / name)
 
 
 def sampling_groups(project):
-    return ('FTLoggerConfig', 'FTTraceConfig', 1) if project == 'ios' else ('logger', 'trace', 100)
+    if project == 'ios':
+        return 'FTLoggerConfig', 'FTTraceConfig', 1
+    if project == 'android':
+        return 'log_sample_rate', 'trace_sample_rate', 1
+    return 'logger', 'trace', 100
+
+
+def validate_android_legacy(profile):
+    """Validate every Android host input before any ADB operation."""
+    workload, modules, sdk = profile['workload'], profile['modules'], profile['sdk_config']
+    for key, (low, high) in WORKLOAD_RANGES.items():
+        if key == 'baseline_rate_per_second':
+            continue  # Sent as a separate intent extra by the current host adapter.
+        value = workload[key]
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f'workload.{key}: expected integer {low}–{high}')
+    for key in modules:
+        if type(modules[key]) is not bool:
+            raise ValueError(f'modules.{key}: expected boolean')
+    if modules['replay'] and not modules['rum']:
+        raise ValueError('Replay requires RUM')
+    for key, field in (('log_sample_rate', 'log_percent'), ('trace_sample_rate', 'trace_percent')):
+        low, high = SAMPLING_RANGES[field]
+        if type(sdk[key]) is not int or not low <= sdk[key] <= high:
+            raise ValueError(f'sdk_config.{key}: expected integer percentage {low}–{high}')
+    for key in ('auto_sync', 'enable_sdk_debug_log', 'compress', 'enable_file_datastore'):
+        if type(sdk[key]) is not bool:
+            raise ValueError(f'sdk_config.{key}: expected boolean')
+    for key, low, high in (('page_size', 5, 10000), ('sync_sleep_time_ms', 0, 5000)):
+        if type(sdk[key]) is not int or not low <= sdk[key] <= high:
+            raise ValueError(f'sdk_config.{key}: expected integer {low}–{high}')
 
 
 def canonical_from_legacy(profile, platform, framework):
     project = project_name(platform, framework)
     extension = copy.deepcopy(profile)
     for key in ('schema_version', 'platform'):
-        extension.pop(key)
+        extension.pop(key, None)
     workload = dict(WORKLOAD_DEFAULTS)
     for key in WORKLOAD_DEFAULTS:
         if key in extension['workload']:
@@ -123,7 +159,9 @@ def canonical_from_legacy(profile, platform, framework):
     log, trace, scale = sampling_groups(project)
     sampling = {}
     for key, group in (('log_percent', log), ('trace_percent', trace)):
-        percent = Decimal(str(extension['sdk_config'][group].pop('sampleRate'))) * scale
+        raw = (extension['sdk_config'].pop(group) if project == 'android'
+               else extension['sdk_config'][group].pop('sampleRate'))
+        percent = Decimal(str(raw)) * scale
         if percent != percent.to_integral_value():
             raise ValueError(f'{key}: legacy sampling cannot be represented as an integer percentage')
         sampling[key] = int(percent)
@@ -134,13 +172,18 @@ def canonical_from_legacy(profile, platform, framework):
 def legacy_from_canonical(profile):
     project = project_name(profile['platform'], profile['framework'])
     legacy = copy.deepcopy(profile['extensions'][project])
-    legacy.update(schema_version=1, platform='cocos' if project == 'cocos' else 'ios')
+    legacy['platform'] = 'cocos' if project == 'cocos' else project
+    if project != 'android':
+        legacy['schema_version'] = 1
     legacy['workload'].update({key: value for key, value in profile['workload'].items()
                                if key != 'baseline_rate_per_second'})
     log, trace, scale = sampling_groups(project)
     for key, group in (('log_percent', log), ('trace_percent', trace)):
         value = profile['sampling'][key]
-        legacy['sdk_config'][group]['sampleRate'] = value if scale == 1 else value / scale
+        if project == 'android':
+            legacy['sdk_config'][group] = value
+        else:
+            legacy['sdk_config'][group]['sampleRate'] = value if scale == 1 else value / scale
     return legacy
 
 
@@ -165,20 +208,28 @@ def resolve_profile(args):
         raise ValueError('Profile schema_version must be integer 1 or 2')
     legacy_input = bool(requested) and requested.get('schema_version') != VERSION
     if legacy_input:
-        merged = merge_known(legacy_template, requested)
+        legacy_requested = copy.deepcopy(requested)
+        if project == 'android' and legacy_requested.get('schema_version') == 1:
+            legacy_requested.pop('schema_version')
+        merged = merge_known(legacy_template, legacy_requested)
         if merged['platform'] != legacy_template['platform']:
             raise ValueError('Profile platform does not match the selected adapter')
         # Validate the legacy request as well as the translated values.
-        from validate_configs import validate
-        validate(merged)
+        if project == 'android':
+            validate_android_legacy(merged)
+        else:
+            from validate_configs import validate
+            validate(merged)
         resolved = canonical_from_legacy(merged, args.platform, args.framework)
         supplied = set()
         log, trace, _ = sampling_groups(project)
         for key in leaves(requested):
             if key.startswith('workload.') and key.split('.')[1] in WORKLOAD_DEFAULTS:
                 supplied.add(key)
-            elif key in (f'sdk_config.{log}.sampleRate', f'sdk_config.{trace}.sampleRate'):
-                supplied.add('sampling.log_percent' if f'.{log}.' in key else 'sampling.trace_percent')
+            elif key in (f'sdk_config.{log}.sampleRate', f'sdk_config.{trace}.sampleRate',
+                         f'sdk_config.{log}', f'sdk_config.{trace}'):
+                supplied.add('sampling.log_percent' if key in (f'sdk_config.{log}.sampleRate', f'sdk_config.{log}')
+                             else 'sampling.trace_percent')
             elif key not in ('platform', 'schema_version'):
                 supplied.add(f'extensions.{project}.{key}')
     else:
@@ -190,6 +241,9 @@ def resolve_profile(args):
     for key, value in WORKLOAD_DEFAULTS.items():
         if 'workload.' + key not in supplied and resolved['workload'][key] == value:
             sources['workload.' + key] = 'shared_default'
+    for key, value in SAMPLING_DEFAULTS.items():
+        if 'sampling.' + key not in supplied and resolved['sampling'][key] == value:
+            sources['sampling.' + key] = 'shared_default'
     for option, key in WORKLOAD_OPTIONS.items():
         value = getattr(args, option, None)
         # normalize() retains the old baseline default for native Android.
@@ -208,13 +262,17 @@ def resolve_profile(args):
         if type(value) is not int or not low <= value <= high:
             raise ValueError(f'workload.{key}: expected integer {low}–{high}')
     for key, value in resolved['sampling'].items():
-        if type(value) is not int or not 0 <= value <= 100:
-            raise ValueError(f'sampling.{key}: expected integer percentage 0–100')
+        low, high = SAMPLING_RANGES[key]
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f'sampling.{key}: expected integer percentage {low}–{high}')
     if project == 'cocos' and resolved['workload']['thread_count'] != 1:
         raise ValueError('Cocos requires --threads 1; logical lanes are extensions.cocos.workload.producer_count')
     legacy = legacy_from_canonical(resolved)
-    from validate_configs import validate
-    validate(legacy)
+    if project == 'android':
+        validate_android_legacy(legacy)
+    else:
+        from validate_configs import validate
+        validate(legacy)
     if project == 'cocos' and legacy['engine']['scene'] == 'battle_3d':
         raise ValueError('battle_3d scene adapter is not implemented')
     args.baseline_rate = resolved['workload']['baseline_rate_per_second']

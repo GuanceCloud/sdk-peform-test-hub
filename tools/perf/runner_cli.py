@@ -5,7 +5,7 @@ must reject unsupported combinations instead of substituting another test.
 """
 import argparse
 from pathlib import Path
-from profile_contract import WORKLOAD_OPTIONS, WORKLOAD_RANGES, WORKLOAD_DEFAULTS
+from profile_contract import WORKLOAD_OPTIONS, WORKLOAD_RANGES, WORKLOAD_DEFAULTS, SAMPLING_RANGES
 
 MODES = ('single', 'compare', 'matrix', 'compatibility', 'network')
 
@@ -91,7 +91,9 @@ def normalize(parser, args):
     args.compatibility = args.mode == 'compatibility'
     args.network_probe = args.mode == 'network'
     ranges = [(option, *WORKLOAD_RANGES[key]) for option, key in WORKLOAD_OPTIONS.items()]
-    for name, low, high in ranges + [('log_sample_rate', 0, 100), ('trace_sample_rate', 0, 100)]:
+    for name, field in (('log_sample_rate', 'log_percent'), ('trace_sample_rate', 'trace_percent')):
+        ranges.append((name, *SAMPLING_RANGES[field]))
+    for name, low, high in ranges:
         value = getattr(args, name)
         if value is not None and not low <= value <= high:
             parser.error(f'{name}: expected {low}–{high}')

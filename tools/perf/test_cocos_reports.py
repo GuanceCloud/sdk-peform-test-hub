@@ -165,6 +165,8 @@ class CocosFrameEvidenceTests(unittest.TestCase):
         self.assertEqual(result['foreground_duration_ms'], 1000)
         self.assertIsNone(result['slow_frame_ratio'])
         transformed = frame_rows(rows)
+        self.assertIsNone(transformed[0]['render_fps'])
+        self.assertIsNone(transformed[0]['frame_time_p99_ms'])
         self.assertIsNone(transformed[1]['slow_frame_ratio_pct'])
         self.assertIsNone(transformed[2]['render_fps'])
         self.assertEqual(transformed[1]['frame_time_p99_ms'], 30)

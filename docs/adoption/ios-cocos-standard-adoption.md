@@ -31,10 +31,10 @@ reads the adapter entries before installation or launch.
 | Log / RUM / Trace | Module settings are mapped by SDKAdapter | Complete standalone SDK configuration | Do not infer independently switchable Cocos modules |
 | Replay | Explicit module; requires RUM | Explicit recorder switch; requires sampled RUM | On/off controls must match every other recorded condition |
 | Threads | 1–8 actual producers; default 2 | Exactly one engine thread | Cocos logical lanes (default 8) and in-flight capacity (256) are namespaced extensions |
-| Compare | Isolated core matrix on both targets | Current-profile same-process comparison | Cocos remains exploratory; not isolated module/total overhead evidence |
-| Matrix | Five suites, isolated execution or planning | Six suites, planning plus manual stage/register | No automatic Cocos matrix execution claim |
-| Fresh install | Upload-preserving native queue boundary | Rejected by the shared/direct runner | History backup alone cannot protect pending SDK storage |
-| Delivery confirmation | Queue drain observable; ingestion unknown | Flush/recording observations only | Neither adapter establishes whole-run server ingestion |
+| Compare | Isolated core matrix plans on both targets; new execution gated | Current-profile same-process comparison | iOS cannot advance a SDK round without whole-round delivery evidence; Cocos remains exploratory |
+| Matrix | Five suites, planning and historical checkpoint recovery | Six suites, planning plus manual stage/register | New native iOS execution is gated; no automatic Cocos matrix execution claim |
+| Fresh install | Baseline-only when no SDK data exists; SDK cache retained | Rejected by the shared/direct runner | Queue emptiness and history backup cannot authorize deleting unconfirmed SDK data |
+| Delivery confirmation | Queue drain observable; whole-round acknowledgement absent | Flush/recording observations only | Neither adapter establishes whole-run server ingestion |
 | iOS simulator Cocos transport | Not applicable | Unimplemented | Missing adapter is not a missing SDK capability |
 
 Native iOS compare uses rate-matched baseline/light and baseline/medium cases.
@@ -44,8 +44,9 @@ case collections, not interchangeable counts or SDK module decompositions.
 ## Parameter and source mappings
 
 Machine-readable mappings live in each project's `configs/parameter-mappings.json`.
-Shared defaults, range validation and translation live in
-`tools/perf/profile_contract.py`; CLI names/aliases live in `runner_cli.py`.
+The versioned `tools/perf/parameter_registry.json` owns common defaults and bounds;
+`profile_contract.py` resolves and translates them. CLI names/aliases live in
+`runner_cli.py`.
 
 | Common field | Host mapping | Defaults / conversion | Unsupported behavior |
 | --- | --- | --- | --- |
@@ -97,8 +98,10 @@ The Cocos scene seed and static/moving/churn scene controls are explicit. `battl
 is rejected by the shared resolver until implemented.
 
 Phases remain prepare, warmup, measured, drain and finalize, with cooldown between
-cases. iOS has a 120-second queue-drain limit plus collection slack; physical and
-simulator matrix launchers budget for it. Cocos retains its existing drain and
+cases. iOS has a 120-second queue-observation limit plus collection slack. A queue
+empty observation is partial evidence; SDK runs retain storage and new compare/matrix
+execution rejects before device access until a whole-round completion mechanism
+exists. Cocos retains its existing drain and
 same-process behavior; do not treat it as equivalent isolation. No new destructive
 Crash/ANR action is enabled or executed.
 
@@ -119,11 +122,11 @@ full P2 report compliance.
 
 | Generation entry point | Coverage | Remaining gaps |
 | --- | --- | --- |
-| `tools/perf/generate_report.py` | Single iOS/Cocos HTML + numeric JSON; shared calculations/assets | Full eight-section ordering and four-dimensional status model are not yet implemented |
+| `tools/perf/generate_report.py` | Single iOS/Cocos HTML + numeric JSON; shared calculations/assets, four per-run status dimensions and eight-section order | Full versioned report model and format parity remain pending |
 | `tools/perf/generate_matrix_report.py` | Paired/repeated iOS/Cocos HTML + JSON; failed/excluded evidence | Legacy platform identity and report schema remain; target report model migration pending |
-| `tools/perf/generate_word_report.py` | Reuses matrix calculations, pairing and missing-value semantics; JSON companion | Full eight-section ordering and parity with all native in-app outputs pending |
+| `tools/perf/generate_word_report.py` | Reuses matrix calculations, pairing and missing-value semantics; JSON companion and eight-section order | Parity with all native in-app outputs pending |
 | `ios/tools/export_latest.py`, Cocos runner/register tools | Call shared report generators | Preserve reader compatibility; do not invent applied configuration from launcher input |
-| Native `PerfReport` / `PerfComparison` and History exports | Offline in-app HTML and old comparison artifacts | Native calculation paths remain; full shared-model/format consistency unverified |
+| Native `PerfReport` / `PerfComparison` and History exports | Offline in-app HTML and old comparison artifacts; active `PerfComparison` and native `PerfReport` preview renderer use the shared eight-section catalog | Resource weighted, merged frame-timing, duration scope and legacy mapping, repeated-run, scalar-pair, per-case and report-level status, contract-level pair, strict status/workload prerequisites, baseline-link/cache-isolation, workload/HTTP-fixture and target/build/environment checks use bundled `report_core.js`; Replay rule has an offline fixture but the active App has no Replay increment pair, and versioned threshold evaluation/full format consistency remain unverified |
 | `generate_ios_network_report.py`, native transport/UI/Replay suites | Specialized functional/transport evidence | Specialized layouts/status vocabulary need explicit P2 adapters |
 
 Threshold review lines remain heuristic review flags, not versioned performance
@@ -156,7 +159,7 @@ xcodebuild -workspace ios/FTPerfTestApp/FTPerfTestApp.xcworkspace \
 | --- | --- | --- |
 | Common defaults, precedence, sampling and unknown-field rejection | `python3 -m unittest discover -s tools/perf -p 'test_profile_contract.py'` | Host contract regression tests; no device evidence |
 | Cocos target/mode rejection before device operations | Same contract tests and `test_cocos_run.py` | Includes offline planning for both native platforms |
-| iOS target-equivalent comparison and profile forwarding | `test_ios_unified_runner.py`, `test_runner_parity.py`, contract tests | Compare uses core isolated matrix on both targets |
+| iOS target-equivalent comparison plans and profile forwarding | `test_ios_unified_runner.py`, `test_runner_parity.py`, contract tests | Core plans agree across targets; new repeated execution rejects before device operations |
 | Legacy readers, pairing, reports, upload storage | `python3 -m unittest discover -s tools/perf -p 'test_*.py'` | Optional Word dependencies and loopback server permission required for all checks |
 | Cocos host scheduling, profile import, export | `cd cocos/creator3 && npm test` | Mock host and bounded real-event-loop tests; not native acceptance |
 | Native build/export | Platform README build commands | Build success alone cannot verify device collection/ingestion |
@@ -167,3 +170,8 @@ Adoption conclusion: versioned iOS/Cocos input resolution, capability declaratio
 documented mappings and shared runner integration are implemented. Routing-in-profile,
 full UI validation convergence, the complete shared report model, Cocos automated
 matrix isolation and physical performance acceptance remain explicit migration work.
+
+2026-09-24 update: the shared suite passed 258 tests (3 skipped) with loopback
+permission; two focused iOS simulator upload-boundary XCTests passed. The pinned
+iOS SDK still cannot confirm complete delivery for a sealed round, so these checks
+do not lift the execution gate or establish physical-device acceptance.

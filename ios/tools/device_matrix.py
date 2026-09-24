@@ -167,7 +167,7 @@ def report_run(directory,baseline=None):
     if result.returncode:raise device.DeviceError('Raw evidence retained; report generation failed')
 
 
-def execute(core,path,matrix,profiles,app,identifier,wait_seconds=None):
+def execute(core,path,matrix,profiles,app,identifier,wait_seconds=None,allow_new_launch=False):
     original=matrix.get('device_id')
     if original and original!=identifier:raise device.DeviceError('Resume must use the original device')
     if original is None:matrix['device_id']=identifier
@@ -198,6 +198,9 @@ def execute(core,path,matrix,profiles,app,identifier,wait_seconds=None):
                 if launch['phase']!='finished':
                     device.collect(core,launch,attempt,wait_seconds or 120)
             else:
+                if not allow_new_launch:
+                    raise device.DeviceError('Whole-round SDK delivery confirmation is unavailable; '
+                                             'collect attempted cases only and retain pending cases')
                 if case.get('status')!='pending':raise device.DeviceError('Attempt checkpoint is missing; refusing to relaunch')
                 if app is None:raise device.DeviceError('Provide --app to launch remaining pending cases with the original build')
                 device.select_device(core.call('list','devices'),identifier);device.check_app(app)
@@ -246,6 +249,10 @@ def execute_request(args, profile=None):
     """Plan, execute or recover a matrix from the unified entry."""
     path=None
     try:
+        confirmed_delivery = read(ROOT/'ios/configs/capabilities.json')['sdk']['whole_run_delivery_confirmation'] is True
+        if not args.plan_only and not args.resume and not confirmed_delivery:
+            raise device.DeviceError('Whole-round SDK delivery confirmation is unavailable; '
+                                     'new iOS matrices cannot start')
         if args.resume:path=args.resume.resolve()
         else:
             directory=args.output.resolve()/(time.strftime('%Y%m%d-%H%M%S')+'-'+args.suite+'-'+uuid.uuid4().hex[:6])
@@ -258,7 +265,8 @@ def execute_request(args, profile=None):
             lock_path=ROOT/'perf-results/ios-device-matrix-locks'/f'{digest(identifier)}.lock'
             lock_path.parent.mkdir(parents=True,exist_ok=True)
             with lock(lock_path):
-                execute(device.CoreDevice(),path,matrix,profiles,args.app.resolve() if args.app else None,identifier,args.wait_seconds)
+                execute(device.CoreDevice(),path,matrix,profiles,args.app.resolve() if args.app else None,
+                        identifier,args.wait_seconds,allow_new_launch=confirmed_delivery)
         print(json.dumps({'matrix':str(path),'status':'collected','acceptance_status':'pending'}));return 0
     except (device.DeviceError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,KeyboardInterrupt) as error:
         message=str(error) if isinstance(error,device.DeviceError) else 'Matrix interrupted or invalid; inspect retained checkpoints before continuing'

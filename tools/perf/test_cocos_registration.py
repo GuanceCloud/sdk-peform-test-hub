@@ -195,7 +195,8 @@ class CocosRegistrationTests(unittest.TestCase):
         render_docx(build_analysis(paths, links, planned), output, 'zh')
         text = '\n'.join(p.text for p in Document(output).paragraphs)
         self.assertLess(text.index('SDK 关闭基线差异'), text.index('Replay 相对无录制 SDK 的增量'))
-        self.assertIn('1 个有效配对，使用 1 个独立无 Replay 对照', text)
+        self.assertIn('Replay 分析配对：1；独立无 Replay 对照：1；', text)
+        self.assertIn('已验证执行、测量与整轮上传的严格配对：0', text)
 
 
 if __name__ == '__main__':

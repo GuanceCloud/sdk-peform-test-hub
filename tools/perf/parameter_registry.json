@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "profile_schema_version": 2,
+  "source_precedence": ["explicit_cli", "explicit_profile", "shared_default"],
+  "workload": {
+    "duration_seconds": {"cli_dest": "seconds", "type": "integer", "unit": "s", "minimum": 1, "maximum": 1800, "default": 60, "modes": ["single", "compare", "matrix"]},
+    "warmup_seconds": {"cli_dest": "warmup_seconds", "type": "integer", "unit": "s", "minimum": 0, "maximum": 60, "default": 10, "modes": ["single", "compare", "matrix"]},
+    "cooldown_seconds": {"cli_dest": "cooldown", "type": "integer", "unit": "s", "minimum": 0, "maximum": 120, "default": 15, "modes": ["compare", "matrix"]},
+    "repetitions": {"cli_dest": "repetitions", "type": "integer", "unit": "count", "minimum": 1, "maximum": 20, "default": 3, "modes": ["compare", "matrix"]},
+    "baseline_rate_per_second": {"cli_dest": "baseline_rate", "type": "integer", "unit": "samples/s", "minimum": 1, "maximum": 500, "default": 20, "modes": ["single:baseline"]},
+    "light_rate_per_second": {"cli_dest": "light_rate", "type": "integer", "unit": "samples/s total", "minimum": 1, "maximum": 500, "default": 20, "modes": ["single", "compare", "matrix"]},
+    "medium_rate_per_second": {"cli_dest": "medium_rate", "type": "integer", "unit": "samples/s total", "minimum": 1, "maximum": 500, "default": 80, "modes": ["single", "compare", "matrix"]},
+    "thread_count": {"cli_dest": "threads", "type": "integer", "unit": "producer threads", "minimum": 1, "maximum": 8, "default": 2, "modes": ["single", "compare", "matrix"]}
+  },
+  "sampling": {
+    "log_percent": {"cli_dest": "log_sample_rate", "type": "integer", "unit": "%", "minimum": 0, "maximum": 100, "default": 100, "modes": ["single", "compare", "matrix"]},
+    "trace_percent": {"cli_dest": "trace_sample_rate", "type": "integer", "unit": "%", "minimum": 0, "maximum": 100, "default": 100, "modes": ["single", "compare", "matrix"]}
+  },
+  "host_mapping": {
+    "android": {"sampling_unit": "fraction_at_intent_boundary", "profile": "android/configs/native-default.json", "capabilities": "android/configs/capabilities.json"},
+    "ios": {"sampling_unit": "integer_percent", "profile": "ios/configs/native-default.json", "capabilities": "ios/configs/capabilities.json"},
+    "cocos": {"sampling_unit": "fraction", "profile": "cocos/configs/standalone-default.json", "capabilities": "cocos/configs/capabilities.json"}
+  }
+}

@@ -1,23 +1,12 @@
-"""Android-style presentation for the iOS/Cocos evidence adapters.
-
-Reuse Android's SVG renderers; keep platform statistics and eligibility in the
-callers. All assets are inline so exported reports work offline.
-"""
+"""Shared offline presentation for Android, iOS, and Cocos reports."""
 import html
-import importlib.util
-import math
 import json
+import math
 from pathlib import Path
+from report_assets.svg_charts import build_grouped_bar_chart, build_time_series_chart, metric_card
 
-_path = Path(__file__).resolve().parents[2] / 'android/ft-perf-test-app/tools/perf/generate_perf_report.py'
-_spec = importlib.util.spec_from_file_location('_android_perf_presentation', _path)
-_android = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_android)
-metric_card = _android.metric_card
-
-# Same typography, spacing, colors and cards as the Android report, with narrow
-# screen containment for long native configuration values and run identities.
-STYLE = _android.REPORT_STYLE
+ASSETS = Path(__file__).parent / 'report_assets'
+STYLE = (ASSETS / 'report.css').read_text(encoding='utf-8')
 
 
 def finite(value):
@@ -44,18 +33,18 @@ def byte_field(name):
                                       or name == 'frame_byte_limit')
 
 
-def document(title, sections, lang='en'):
+def document(title, sections, lang='en', language_switch=True):
     if lang not in ('en', 'zh'):
         raise ValueError('Language must be en or zh')
-    assets = Path(__file__).parent / 'report_assets'
-    translations = (assets / 'translations.json').read_text().replace('<', '\\u003c')
-    script = (assets / 'report.js').read_text()
+    translations = (ASSETS / 'translations.json').read_text().replace('<', '\\u003c')
+    script = (ASSETS / 'report.js').read_text()
     return (f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<title>{html.escape(title)}</title><style>{STYLE}</style></head>'
-            '<body><main><div class="language-switch" aria-label="Report language">'
-            '<button type="button" data-lang="en">English</button>'
-            '<button type="button" data-lang="zh">中文</button></div>'
+            '<body><main>'
+            + ('<div class="language-switch" aria-label="Report language">'
+               '<button type="button" data-lang="en">English</button>'
+               '<button type="button" data-lang="zh">中文</button></div>' if language_switch else '')
             + '\n'.join(sections) + '</main>'
             + '<script type="application/json" id="report-translations">' + translations + '</script>'
             + '<script type="text/javascript">' + script + '</script></body></html>')
@@ -63,6 +52,54 @@ def document(title, sections, lang='en'):
 
 def cards(items):
     return '<div class="metric-grid">' + ''.join(metric_card(*item) for item in items) + '</div>'
+
+
+def status_value(value, lang='en'):
+    """Translate one already-normalized status for any presentation format."""
+    zh_values = {
+        'completed': '已完成', 'stopped': '已停止', 'failed': '失败',
+        'skipped': '已跳过', 'unsupported': '不支持', 'valid': '有效',
+        'exploratory': '探索性', 'invalid': '无效', 'confirmed': '已确认',
+        'pending': '待确认', 'unknown': '未知', 'not_required': '不适用',
+        'pass': '通过', 'fail': '未通过', 'inconclusive': '结论未定',
+        'not_applicable': '不适用',
+    }
+    if lang not in ('en', 'zh'):
+        raise ValueError('Language must be en or zh')
+    return zh_values.get(value, value) if lang == 'zh' else value
+
+
+def report_reason_text(reasons, lang='en'):
+    """Use the HTML translation catalog for report-level Word explanations."""
+    if lang not in ('en', 'zh'):
+        raise ValueError('Language must be en or zh')
+    if lang == 'en':
+        return '; '.join(reasons)
+    translations = json.loads((ASSETS / 'translations.json').read_text())
+    prefixes = (('Excluded or unreadable runs: ', '排除或无法读取的运行：'),
+                ('Planned cases without evidence: ', '缺少证据的计划用例：'))
+    def translate(reason):
+        if reason in translations:
+            return translations[reason]
+        for prefix, translated in prefixes:
+            if reason.startswith(prefix):
+                return translated + reason[len(prefix):]
+        return reason
+    return '；'.join(translate(reason) for reason in reasons)
+
+
+def status_cards(dimensions, lang='en'):
+    """Show the four normalized statuses without deriving them in a renderer."""
+    labels = {
+        'en': ('Execution', 'Measurement', 'Delivery', 'Verdict'),
+        'zh': ('执行', '测量', '上传', '结论'),
+    }
+    if lang not in labels:
+        raise ValueError('Language must be en or zh')
+    keys = ('execution', 'measurement', 'delivery', 'verdict')
+    values = [dimensions.get(key) or 'N/A' for key in keys]
+    values = [status_value(value, lang) for value in values]
+    return cards([(label, value, '') for label, value in zip(labels[lang], values)])
 
 
 def chart_grid(charts, missing='N/A — no valid measurements recorded.'):
@@ -94,8 +131,8 @@ def bars(title, labels, series, unit, note=''):
     unit, factor = chart_unit(unit, [value for item in cleaned for value in item['values']])
     cleaned = [{**item, 'values': [value * factor if value is not None else None for value in item['values']]}
                for item in cleaned]
-    return _android.build_grouped_bar_chart(title, labels, cleaned,
-                                           lambda value: chart_number(value, unit), note)
+    return build_grouped_bar_chart(title, labels, cleaned,
+                                   lambda value: chart_number(value, unit), note)
 
 
 # Deliberately separate memory definitions and CPU denominators.
@@ -127,7 +164,7 @@ def timelines(data):
             ('disk_usable_bytes', 'Free disk space', ' MiB', 1 / 1048576)]:
         clean = [{**row, key: row.get(key) if finite(row.get(key)) else None} for row in rows]
         unit, factor = chart_unit(unit, [row[key] * scale for row in clean if row[key] is not None])
-        charts.append(_android.build_time_series_chart(label, clean,
+        charts.append(build_time_series_chart(label, clean,
                       [{'key': key, 'label': label, 'color': '#2563eb', 'scale': scale * factor}],
                       lambda value, unit=unit: chart_number(value, unit)))
     frame_rows = []
@@ -136,18 +173,25 @@ def timelines(data):
         if (row.get('phase') == 'measured' and finite(row.get('elapsed_ms'))
                 and finite(duration) and duration > 0 and finite(count)):
             frame_rows.append({**row, 'render_fps': count * 1000 / duration})
-    charts.append(_android.build_time_series_chart('Render FPS', sorted(frame_rows, key=lambda row: row['elapsed_ms']),
+    charts.append(build_time_series_chart('Render FPS', sorted(frame_rows, key=lambda row: row['elapsed_ms']),
                   [{'key': 'render_fps', 'label': 'Observed FPS per sample window', 'color': '#16a34a'}],
                   lambda value: f'{value:,.1f} FPS'))
     return chart_grid(charts, 'N/A — no measured samples with recorded elapsed times.')
 
 
-def stress_chart_data(labels, metrics, targets):
+def stress_chart_data(labels, metrics, targets, lang='en'):
     """One set of series and units for HTML and Word."""
+    if lang not in ('en', 'zh'):
+        raise ValueError('Language must be en or zh')
+    translations = json.loads((ASSETS / 'translations.json').read_text()) if lang == 'zh' else {}
+    def translated(value):
+        return translations.get(value, value)
     def values(key, scale=1):
         return [row[key] * scale if finite(row.get(key)) else None for row in metrics]
     def chart(title, series, unit, note=''):
-        return dict(title=title, labels=labels, series=series, unit=unit, note=note)
+        return dict(title=translated(title), labels=labels,
+                    series=[{**item, 'label': translated(item['label'])} for item in series],
+                    unit=unit, note=translated(note))
     return [
         chart('Stress Throughput: Target vs Actual', [
             {'label': 'Target sample/s', 'color': '#94a3b8', 'values': targets},

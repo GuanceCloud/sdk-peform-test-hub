@@ -15,6 +15,7 @@ class PerfConfig {
     String clientToken = "";
     String datakitUrl = "";
     String httpRequestUrl = DEFAULT_HTTP_REQUEST_URL;
+    String httpWorkloadId = "unverified";
     String rumAppId = DEFAULT_RUM_APP_ID;
     boolean enableLog = true;
     boolean enableRum = true;
@@ -22,6 +23,7 @@ class PerfConfig {
     boolean enableSessionReplay = true;
     boolean useFileDataStore = true;
     boolean autoSync = true;
+    boolean enableSdkDebugLog = false;
     boolean compress = true;
     boolean allowDestructive = false;
     float logSamplingRate = 1f;
@@ -35,39 +37,49 @@ class PerfConfig {
     int baselineRatePerSecond = -1;
     String mode = "";
     String launchId = "";
+    Boolean targetSimulator = null;
     int lightRatePerSecond = 20;
     int mediumRatePerSecond = 80;
-    int threadCount = 8;
+    int threadCount = 2;
     String scenario = "all";
 
     static PerfConfig load(Context context, Intent intent) {
         PerfConfig config = new PerfConfig();
-        SharedPreferences sp = context.getSharedPreferences("perf_config", Context.MODE_PRIVATE);
-        config.datawayUrl = sp.getString("datawayUrl", config.datawayUrl);
-        config.clientToken = sp.getString("clientToken", config.clientToken);
-        config.datakitUrl = sp.getString("datakitUrl", config.datakitUrl);
-        config.httpRequestUrl = sp.getString("httpRequestUrl", config.httpRequestUrl);
-        config.rumAppId = sp.getString("rumAppId", config.rumAppId);
-        config.enableLog = sp.getBoolean("enableLog", config.enableLog);
-        config.enableRum = sp.getBoolean("enableRum", config.enableRum);
-        config.enableTrace = sp.getBoolean("enableTrace", config.enableTrace);
-        config.enableSessionReplay = sp.getBoolean("enableSessionReplay", config.enableSessionReplay);
-        config.useFileDataStore = sp.getBoolean("useFileDataStore", config.useFileDataStore);
-        config.autoSync = sp.getBoolean("autoSync", config.autoSync);
-        config.compress = sp.getBoolean("compress", config.compress);
-        config.allowDestructive = sp.getBoolean("allowDestructive", config.allowDestructive);
-        config.logSamplingRate = sp.getFloat("logSamplingRate", config.logSamplingRate);
-        config.traceSamplingRate = sp.getFloat("traceSamplingRate", config.traceSamplingRate);
-        config.pageSize = sp.getInt("pageSize", config.pageSize);
-        config.syncSleepTimeMs = sp.getInt("syncSleepTimeMs", config.syncSleepTimeMs);
-        config.warmupSeconds = sp.getInt("warmupSeconds", config.warmupSeconds);
-        config.durationSeconds = sp.getInt("durationSeconds", config.durationSeconds);
-        config.lightRatePerSecond = sp.getInt("lightRatePerSecond", config.lightRatePerSecond);
-        config.mediumRatePerSecond = sp.getInt("mediumRatePerSecond", config.mediumRatePerSecond);
-        config.threadCount = sp.getInt("threadCount", config.threadCount);
-        config.scenario = sp.getString("scenario", config.scenario);
+        boolean autoRun = intent != null && intent.getBooleanExtra("auto_run", false);
+        if (autoRun) config.baselineRatePerSecond = 20;
+        if (!autoRun) {
+            SharedPreferences sp = context.getSharedPreferences("perf_config", Context.MODE_PRIVATE);
+            config.datawayUrl = sp.getString("datawayUrl", config.datawayUrl);
+            config.clientToken = sp.getString("clientToken", config.clientToken);
+            config.datakitUrl = sp.getString("datakitUrl", config.datakitUrl);
+            config.httpRequestUrl = sp.getString("httpRequestUrl", config.httpRequestUrl);
+            config.rumAppId = sp.getString("rumAppId", config.rumAppId);
+            config.enableLog = sp.getBoolean("enableLog", config.enableLog);
+            config.enableRum = sp.getBoolean("enableRum", config.enableRum);
+            config.enableTrace = sp.getBoolean("enableTrace", config.enableTrace);
+            config.enableSessionReplay = sp.getBoolean("enableSessionReplay", config.enableSessionReplay);
+            config.useFileDataStore = sp.getBoolean("useFileDataStore", config.useFileDataStore);
+            config.autoSync = sp.getBoolean("autoSync", config.autoSync);
+            config.enableSdkDebugLog = sp.getBoolean("enableSdkDebugLog", config.enableSdkDebugLog);
+            config.compress = sp.getBoolean("compress", config.compress);
+            config.allowDestructive = sp.getBoolean("allowDestructive", config.allowDestructive);
+            config.logSamplingRate = sp.getFloat("logSamplingRate", config.logSamplingRate);
+            config.traceSamplingRate = sp.getFloat("traceSamplingRate", config.traceSamplingRate);
+            config.pageSize = sp.getInt("pageSize", config.pageSize);
+            config.syncSleepTimeMs = sp.getInt("syncSleepTimeMs", config.syncSleepTimeMs);
+            config.warmupSeconds = sp.getInt("warmupSeconds", config.warmupSeconds);
+            config.durationSeconds = sp.getInt("durationSeconds", config.durationSeconds);
+            config.lightRatePerSecond = sp.getInt("lightRatePerSecond", config.lightRatePerSecond);
+            config.mediumRatePerSecond = sp.getInt("mediumRatePerSecond", config.mediumRatePerSecond);
+            config.threadCount = sp.getInt("threadCount", config.threadCount);
+            config.scenario = sp.getString("scenario", config.scenario);
+        }
         config.applyIntent(intent);
-        config.normalize();
+        if (autoRun) {
+            config.validateAutomatedRun();
+        } else {
+            config.normalize();
+        }
         return config;
     }
 
@@ -85,6 +97,7 @@ class PerfConfig {
                 .putBoolean("enableSessionReplay", enableSessionReplay)
                 .putBoolean("useFileDataStore", useFileDataStore)
                 .putBoolean("autoSync", autoSync)
+                .putBoolean("enableSdkDebugLog", enableSdkDebugLog)
                 .putBoolean("compress", compress)
                 .putBoolean("allowDestructive", allowDestructive)
                 .putFloat("logSamplingRate", logSamplingRate)
@@ -116,36 +129,89 @@ class PerfConfig {
             intentHttpUrl = intent.getStringExtra("http_url");
         }
         httpRequestUrl = intentHttpUrl != null ? intentHttpUrl : httpRequestUrl;
+        String intentWorkloadId = intent.getStringExtra("http_workload_id");
+        if (intentWorkloadId != null && intentWorkloadId.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")) {
+            httpWorkloadId = intentWorkloadId;
+        }
         rumAppId = intent.getStringExtra("rum_app_id") != null ? intent.getStringExtra("rum_app_id") : rumAppId;
         scenario = intent.getStringExtra("scenario") != null ? intent.getStringExtra("scenario") : scenario;
         mode = intent.getStringExtra("mode") != null ? intent.getStringExtra("mode") : mode;
         launchId = intent.getStringExtra("launch_id") != null ? intent.getStringExtra("launch_id") : launchId;
+        if (intent.hasExtra("target_simulator")) {
+            targetSimulator = intent.getBooleanExtra("target_simulator", false);
+        }
         if ("single".equals(mode) && !intent.hasExtra("scenario")) scenario = "sdk_light";
-        repetitions = intent.getIntExtra("repetitions", repetitions);
-        cooldownSeconds = intent.getIntExtra("cooldown_seconds", cooldownSeconds);
-        baselineRatePerSecond = intent.getIntExtra("baseline_rate_per_second", baselineRatePerSecond);
+        repetitions = getIntExtra(intent, "repetitions", repetitions);
+        cooldownSeconds = getIntExtra(intent, "cooldown_seconds", cooldownSeconds);
+        baselineRatePerSecond = getIntExtra(intent, "baseline_rate_per_second", baselineRatePerSecond);
         enableLog = intent.getBooleanExtra("enable_log", enableLog);
         enableRum = intent.getBooleanExtra("enable_rum", enableRum);
         enableTrace = intent.getBooleanExtra("enable_trace", enableTrace);
         enableSessionReplay = intent.getBooleanExtra("enable_session_replay", enableSessionReplay);
         useFileDataStore = intent.getBooleanExtra("enable_file_datastore", useFileDataStore);
         autoSync = intent.getBooleanExtra("auto_sync", autoSync);
+        enableSdkDebugLog = intent.getBooleanExtra("enable_sdk_debug_log", enableSdkDebugLog);
         compress = intent.getBooleanExtra("compress", compress);
         allowDestructive = intent.getBooleanExtra("allow_destructive", allowDestructive);
         logSamplingRate = getFloatExtra(intent, "log_sampling_rate", logSamplingRate);
         traceSamplingRate = getFloatExtra(intent, "trace_sampling_rate", traceSamplingRate);
-        pageSize = intent.getIntExtra("page_size", pageSize);
-        syncSleepTimeMs = intent.getIntExtra("sync_sleep_time_ms", syncSleepTimeMs);
-        warmupSeconds = intent.getIntExtra("warmup_seconds", warmupSeconds);
-        durationSeconds = intent.getIntExtra("duration_seconds", durationSeconds);
-        lightRatePerSecond = intent.getIntExtra("light_rate_per_second", lightRatePerSecond);
-        mediumRatePerSecond = intent.getIntExtra("medium_rate_per_second", mediumRatePerSecond);
-        int flatRate = intent.getIntExtra("rate_per_second", -1);
-        if (flatRate > 0) {
+        pageSize = getIntExtra(intent, "page_size", pageSize);
+        syncSleepTimeMs = getIntExtra(intent, "sync_sleep_time_ms", syncSleepTimeMs);
+        warmupSeconds = getIntExtra(intent, "warmup_seconds", warmupSeconds);
+        durationSeconds = getIntExtra(intent, "duration_seconds", durationSeconds);
+        lightRatePerSecond = getIntExtra(intent, "light_rate_per_second", lightRatePerSecond);
+        mediumRatePerSecond = getIntExtra(intent, "medium_rate_per_second", mediumRatePerSecond);
+        int flatRate = getIntExtra(intent, "rate_per_second", -1);
+        if (intent.hasExtra("rate_per_second")) {
+            if ((intent.hasExtra("light_rate_per_second") && lightRatePerSecond != flatRate)
+                    || (intent.hasExtra("medium_rate_per_second") && mediumRatePerSecond != flatRate)) {
+                throw new IllegalArgumentException("rate_per_second conflicts with explicit tier rates");
+            }
             lightRatePerSecond = flatRate;
             mediumRatePerSecond = flatRate;
         }
-        threadCount = intent.getIntExtra("thread_count", threadCount);
+        threadCount = getIntExtra(intent, "thread_count", threadCount);
+    }
+
+    private static int getIntExtra(Intent intent, String key, int fallback) {
+        if (!intent.hasExtra(key)) return fallback;
+        Object raw = intent.getExtras().get(key);
+        if (!(raw instanceof Integer)) {
+            throw new IllegalArgumentException(key + " must be an integer Intent extra");
+        }
+        return (Integer) raw;
+    }
+
+    void validateAutomatedRun() {
+        requireRange("duration_seconds", durationSeconds, 1, 1800);
+        requireRange("warmup_seconds", warmupSeconds, 0, 60);
+        requireRange("cooldown_seconds", cooldownSeconds, 0, 120);
+        requireRange("repetitions", repetitions, 1, 20);
+        requireRange("light_rate_per_second", lightRatePerSecond, 1, 500);
+        requireRange("medium_rate_per_second", mediumRatePerSecond, 1, 500);
+        requireRange("thread_count", threadCount, 1, 8);
+        requireRange("baseline_rate_per_second", baselineRatePerSecond, 1, 500);
+        requireRange("page_size", pageSize, 5, 10000);
+        requireRange("sync_sleep_time_ms", syncSleepTimeMs, 0, 5000);
+        requireSampling("log_sampling_rate", logSamplingRate);
+        requireSampling("trace_sampling_rate", traceSamplingRate);
+        if (enableSessionReplay && !enableRum) {
+            throw new IllegalArgumentException("Session Replay requires RUM");
+        }
+    }
+
+    private static void requireRange(String key, int value, int low, int high) {
+        if (value < low || value > high) {
+            throw new IllegalArgumentException(key + " must be in " + low + ".." + high);
+        }
+    }
+
+    private static void requireSampling(String key, float value) {
+        float percent = value * 100f;
+        if (!Float.isFinite(percent) || percent < 0f || percent > 100f
+                || Math.abs(percent - Math.round(percent)) > 0.0001f) {
+            throw new IllegalArgumentException(key + " must represent an integer percentage in 0..100");
+        }
     }
 
     void normalize() {
@@ -177,6 +243,7 @@ class PerfConfig {
         json.put("client_token_present", !isBlank(clientToken));
         json.put("datakit_url_present", !isBlank(datakitUrl));
         json.put("http_request_url_present", !isBlank(httpRequestUrl));
+        json.put("http_workload_id", httpWorkloadId);
         json.put("rum_app_id", rumAppId);
         json.put("enable_log", enableLog);
         json.put("log_sampling_rate", logSamplingRate);
@@ -186,6 +253,7 @@ class PerfConfig {
         json.put("enable_session_replay", enableSessionReplay);
         json.put("use_file_datastore", useFileDataStore);
         json.put("auto_sync", autoSync);
+        json.put("enable_sdk_debug_log", enableSdkDebugLog);
         json.put("page_size", pageSize);
         json.put("sync_sleep_time_ms", syncSleepTimeMs);
         json.put("compress", compress);
@@ -231,19 +299,17 @@ class PerfConfig {
         }
         if (raw instanceof String) {
             String value = ((String) raw).trim();
-            if (isBlank(value)) {
-                return fallback;
-            }
+            if (isBlank(value)) throw new IllegalArgumentException(key + " must be a sampling fraction");
             try {
                 return Float.parseFloat(value);
-            } catch (NumberFormatException ignored) {
-                return fallback;
+            } catch (NumberFormatException error) {
+                throw new IllegalArgumentException(key + " must be a sampling fraction", error);
             }
         }
         try {
             return intent.getFloatExtra(key, fallback);
-        } catch (ClassCastException ignored) {
-            return fallback;
+        } catch (ClassCastException error) {
+            throw new IllegalArgumentException(key + " must be a sampling fraction", error);
         }
     }
 

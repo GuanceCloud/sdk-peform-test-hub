@@ -1,5 +1,6 @@
 #import "PerfMetrics.h"
 #import "PerfSystemMetrics.h"
+#import "PerfReportCore.h"
 #import <mach/mach.h>
 #import <sys/resource.h>
 
@@ -115,18 +116,24 @@
 - (NSDictionary *)stop {
     [self sample]; [self.timer invalidate]; [self.displayLink invalidate]; self.timer = nil; self.displayLink = nil;
     NSMutableDictionary *summary = [@{@"sample_count":@(self.measuredSamples.count), @"measurement_contract_version":@1, @"phase":@"measured", @"aggregation":@"duration_weighted"} mutableCopy];
-    for (NSString *key in @[@"cpu_process_pct_single_core", @"cpu_process_pct_total", @"memory_phys_footprint_bytes", @"memory_resident_bytes", @"thread_count", @"fd_count", @"disk_sdk_database_bytes", @"network_workload_bytes_per_sec", @"network_workload_rx_bytes_per_sec", @"network_workload_tx_bytes_per_sec", @"network_total_rx_bytes_per_sec", @"network_total_tx_bytes_per_sec", @"collector_duration_ms"]) {
-        double weighted = 0, coverage = 0, peak = 0; NSUInteger validCount = 0;
-        for (NSDictionary *row in self.measuredSamples) {
-            if (![row[key] isKindOfClass:NSNumber.class]) continue;
-            double weight = [row[@"sample_interval_ms"] doubleValue], value = [row[key] doubleValue];
-            if (!isfinite(value) || !isfinite(weight) || weight <= 0 || value < 0) continue;
-            validCount++; weighted += value * weight; coverage += weight; peak = MAX(peak, value);
-        }
-        summary[[key stringByAppendingString:@"_avg"]] = coverage ? @(weighted/coverage) : NSNull.null;
-        summary[[key stringByAppendingString:@"_max"]] = coverage ? @(peak) : NSNull.null;
-        summary[[key stringByAppendingString:@"_coverage_ms"]] = @(coverage);
-        summary[[key stringByAppendingString:@"_sample_count"]] = @(validCount);
+    NSArray *keys = @[@"cpu_process_pct_single_core", @"cpu_process_pct_total", @"memory_phys_footprint_bytes", @"memory_resident_bytes", @"thread_count", @"fd_count", @"disk_sdk_database_bytes", @"network_workload_bytes_per_sec", @"network_workload_rx_bytes_per_sec", @"network_workload_tx_bytes_per_sec", @"network_total_rx_bytes_per_sec", @"network_total_tx_bytes_per_sec", @"collector_duration_ms"];
+    // measuredSamples is populated only during the measured phase. Stamp that
+    // known provenance for historical/injected rows that omitted a phase key.
+    NSMutableArray *measuredRows = [NSMutableArray new];
+    for (NSDictionary *row in self.measuredSamples) {
+        NSMutableDictionary *copy = [row mutableCopy]; copy[@"phase"] = @"measured";
+        [measuredRows addObject:copy];
+    }
+    NSError *analysisError = nil;
+    NSDictionary *statistics = [PerfReportCore weightedMetrics:measuredRows keys:keys error:&analysisError];
+    if (analysisError) summary[@"analysis_error"] = analysisError.localizedDescription;
+    summary[@"analysis_core"] = statistics ? @"report_core.js:v1" : @"unavailable";
+    for (NSString *key in keys) {
+        NSDictionary *stat = statistics[key];
+        summary[[key stringByAppendingString:@"_avg"]] = stat[@"avg"] ?: NSNull.null;
+        summary[[key stringByAppendingString:@"_max"]] = stat[@"max"] ?: NSNull.null;
+        summary[[key stringByAppendingString:@"_coverage_ms"]] = stat[@"coverage_ms"] ?: NSNull.null;
+        summary[[key stringByAppendingString:@"_sample_count"]] = stat[@"sample_count"] ?: NSNull.null;
     }
     NSDictionary *result = @{@"run_id":self.store.runID, @"scenario_summaries":@{self.scenario:summary}, @"summary":summary};
     [self.store write:@"resource_summary.json" object:result];

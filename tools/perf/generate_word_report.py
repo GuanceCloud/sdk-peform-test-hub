@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate iOS/Cocos analysis DOCX from raw runs using the shared report model.
+"""Generate Android/iOS/Cocos analysis DOCX from raw runs using the shared report model.
 
 Requires python-docx and Pillow for Word output and shared workload charts. HTML/JSON tooling stays dependency-free.
 The adjacent .analysis.json preserves complete grouped configuration and metrics.
@@ -12,9 +12,12 @@ from pathlib import Path
 import re
 import sys
 
-from generate_matrix_report import THRESHOLDS, collect_inputs, summarize
-from generate_report import numeric, redact
-from report_presentation import stress_chart_data
+from generate_matrix_report import THRESHOLDS, collect_inputs, conditions, summarize
+from generate_report import load_run, numeric, read_json, redact
+from measurement_contract import status_dimensions
+from report_presentation import status_value, report_reason_text, stress_chart_data
+from report_sections import SECTIONS
+from sdk_traffic import load_sdk_traffic, presentation as sdk_traffic_presentation
 
 
 def tr(lang, en, zh):
@@ -129,6 +132,10 @@ def reason_text(reason, lang):
         'Fewer than three valid independent repetitions': '有效独立重复运行少于三次',
         'Fewer than three valid pairs with independent baselines': '使用独立基线的有效配对少于三组',
         'Fewer than three valid Replay pairs with independent no-Replay controls': '使用独立无 Replay 对照的有效配对少于三组',
+        'Fewer than three analytical workload pairs with independent baselines': '使用独立基线的负载匹配分析配对少于三组',
+        'Fewer than three analytical Replay pairs with independent no-Replay controls': '使用独立无 Replay 对照的 Replay 分析配对少于三组',
+        'Fewer than three strict pairs with verified execution, measurement and whole-round delivery': '已验证执行、测量与整轮上传的严格配对少于三组',
+        'Fewer than three strict Replay pairs with verified delivery': '上传已验证的严格 Replay 配对少于三组',
         'Initial thermal/power metadata unavailable': '缺少初始温度或低电量模式信息',
         'Initial thermal/power conditions require review': '初始温度或低电量模式需要核查',
         'Measurement shorter than the 60-second core acceptance duration': '测量时长小于核心验收要求的 60 秒',
@@ -146,15 +153,50 @@ def reason_text(reason, lang):
     return translations.get(reason, reason) if lang == 'zh' else reason
 
 
-def build_analysis(paths, links=None, planned=None, thresholds=None):
-    result = summarize(paths, links, thresholds)
-    result['excluded'].extend(planned or [])
+def build_analysis(paths, links=None, planned=None, thresholds=None, acceptance_profile=None):
+    result = summarize(paths, links, thresholds, allowed_platforms=('android', 'ios', 'cocos'),
+                       planned_excluded=planned or (), acceptance_profile=acceptance_profile)
     result['generated_at_utc'] = datetime.now(timezone.utc).isoformat()
     result['report_generator'] = 'ft-perf-word-v1'
     result['source_files'] = []
+    result['android_sdk_traffic'] = []
+    result['external_proxy_traffic'] = []
+    result['excluded_run_context'] = []
+    excluded_paths = {row.get('path'): row for row in result['excluded'] if row.get('run_id')}
     for path in paths:
-        for name in ('run.json', 'summary.json', 'stress.jsonl', 'compatibility.jsonl',
-                     'resource_samples.jsonl', 'frame_samples.jsonl', 'replay_samples.jsonl'):
+        data = None
+        try:
+            data = load_run(path)
+            excluded_row = excluded_paths.get(str(path))
+            if excluded_row:
+                result['excluded_run_context'].append({
+                    'run_id': data['run']['run_id'], 'conditions': conditions(data),
+                    'status_dimensions': excluded_row.get('status_dimensions') or
+                                         status_dimensions(data['run'], data['summary'])})
+            if data['run'].get('platform') == 'android':
+                traffic = {
+                    'run_id': data['run']['run_id'],
+                    'run_directory': path.name,
+                    'status_dimensions': (excluded_row or {}).get('status_dimensions') or
+                                         status_dimensions(data['run'], data['summary'])}
+                try:
+                    traffic['model'] = load_sdk_traffic(path, data['stress'])
+                except (ValueError, OSError, TypeError, KeyError) as error:
+                    traffic['model'] = None
+                    traffic['unavailable_reason'] = 'SDK traffic artifact could not be normalized: ' + str(error)
+                result['android_sdk_traffic'].append(traffic)
+        except (ValueError, OSError, TypeError, KeyError):
+            # The matrix analyzer records unreadable runs in excluded. They
+            # cannot supply an identity-safe SDK traffic model here either.
+            pass
+        proxy = read_json(path / 'sdk_proxy_traffic.json') if data is not None else None
+        if proxy is not None:
+            if not isinstance(proxy, dict) or proxy.get('run_id') != data['run']['run_id']:
+                raise ValueError('External proxy evidence belongs to another run')
+            result['external_proxy_traffic'].append(proxy)
+        for name in ('run.json', 'summary.json', 'sdk_applied_config.json', 'stress.jsonl', 'compatibility.jsonl',
+                     'resource_samples.jsonl', 'resource_summary.json', 'frame_samples.jsonl',
+                     'replay_samples.jsonl', 'sdk_diagnostics.json', 'sdk_proxy_traffic.json'):
             source = path / name
             if source.is_file():
                 result['source_files'].append({'run_directory': path.name, 'file': name,
@@ -173,22 +215,22 @@ def document_setup(lang):
     doc = Document()
     section = doc.sections[0]
     section.page_width, section.page_height = Cm(21), Cm(29.7)
-    section.top_margin = section.bottom_margin = Cm(1.8)
+    section.top_margin = section.bottom_margin = Cm(1.2)
     section.left_margin = section.right_margin = Cm(1.8)
     for name in ('Normal', 'Title', 'Subtitle', 'Heading 1', 'Heading 2', 'Heading 3'):
         style = doc.styles[name]
-        style.font.name = 'Arial'
+        style.font.name = 'Arial Unicode MS' if lang == 'zh' else 'Arial'
         style.font.color.rgb = RGBColor(0, 0, 0)
         fonts = style.element.get_or_add_rPr().get_or_add_rFonts()
         for key in list(fonts.attrib):
             if 'theme' in key.lower():
                 del fonts.attrib[key]
-        fonts.set(qn('w:eastAsia'), 'Heiti SC')
+        fonts.set(qn('w:eastAsia'), 'Arial Unicode MS')
         for border in list(style.element.xpath('./w:pPr/w:pBdr')):
             border.getparent().remove(border)
     doc.styles['Normal'].font.size = Pt(10)
-    doc.styles['Normal'].paragraph_format.space_after = Pt(7)
-    doc.styles['Normal'].paragraph_format.line_spacing = 1.15
+    doc.styles['Normal'].paragraph_format.space_after = Pt(5)
+    doc.styles['Normal'].paragraph_format.line_spacing = 1.08
     doc.styles['Title'].font.size = Pt(23)
     doc.styles['Heading 1'].font.size = Pt(16)
     doc.styles['Heading 2'].font.size = Pt(12)
@@ -198,7 +240,7 @@ def document_setup(lang):
     footer._p.append(field)
     footer.style = doc.styles['Normal']
     doc.core_properties.author = 'FT SDK Performance Test Hub'
-    doc.core_properties.subject = tr(lang, 'iOS and Cocos performance test evidence', 'iOS 与 Cocos 性能测试证据')
+    doc.core_properties.subject = tr(lang, 'Mobile performance test evidence', '移动端性能测试证据')
     return doc
 
 
@@ -250,7 +292,12 @@ def add_stress_charts(doc, groups, lang):
     from io import BytesIO
     from PIL import Image, ImageDraw, ImageFont
     from docx.shared import Cm, Pt
-    font_paths = ['/System/Library/Fonts/Supplemental/Arial.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf']
+    font_paths = (['/Library/Fonts/Arial Unicode.ttf',
+                   '/System/Library/Fonts/Hiragino Sans GB.ttc',
+                   '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
+                   '/usr/share/fonts/truetype/wqy/wqy-microhei.ttc'] if lang == 'zh' else
+                  ['/System/Library/Fonts/Supplemental/Arial.ttf',
+                   '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'])
     font_path = next((p for p in font_paths if Path(p).exists()), None)
     font = ImageFont.truetype(font_path, 23) if font_path else ImageFont.load_default(size=23)
     title_font = ImageFont.truetype(font_path, 30) if font_path else ImageFont.load_default(size=30)
@@ -265,7 +312,7 @@ def add_stress_charts(doc, groups, lang):
             labels.append(f'C{i} {c["scenario"]}\n{tier} {target} sample/s\nR:{state} {scene}')
             metrics.append({key:value.get('median') for key,value in group['metrics'].items()})
             targets.append(target)
-        for spec in stress_chart_data(labels, metrics, targets):
+        for spec in stress_chart_data(labels, metrics, targets, lang=lang):
             image = Image.new('RGB', (1600, 710), 'white'); draw = ImageDraw.Draw(image)
             draw.text((28,18),spec['title'],font=title_font,fill='#172033')
             x = 30
@@ -293,60 +340,152 @@ def add_stress_charts(doc, groups, lang):
             draw.text((30,670),'Unit: '+(spec['unit'] or 'calls'),font=font,fill='#475569')
             stream=BytesIO(); image.save(stream,format='PNG'); stream.seek(0)
             paragraph=doc.add_paragraph(); paragraph.paragraph_format.keep_with_next=True
-            paragraph.add_run().add_picture(stream,width=Cm(17.4))
-            doc.add_paragraph(spec['note']).paragraph_format.space_after=Pt(10)
+            paragraph.add_run().add_picture(stream,width=Cm(16.2))
+            doc.add_paragraph(spec['note']).paragraph_format.space_after=Pt(8)
 
 
 def render_docx(analysis, output, lang='en'):
     doc = document_setup(lang)
     groups = analysis['groups']
-    platforms = sorted({g['conditions']['platform'] for g in groups})
-    platform = ' '.join('iOS' if p == 'ios' else 'Cocos' for p in platforms) or 'SDK'
+    if not groups:
+        from docx.shared import Cm, Pt
+        doc.sections[0].top_margin = doc.sections[0].bottom_margin = Cm(1.2)
+        doc.styles['Normal'].paragraph_format.space_after = Pt(5)
+    platforms = sorted({g['conditions']['platform'] for g in groups} |
+                       {row['conditions']['platform'] for row in analysis.get('excluded_run_context', [])} |
+                       ({'android'} if analysis.get('android_sdk_traffic') else set()))
+    platform = ' '.join({'android': 'Android', 'ios': 'iOS', 'cocos': 'Cocos'}.get(p, p) for p in platforms) or 'SDK'
     title = platform + tr(lang, ' SDK Performance Test Analysis', ' SDK 性能测试分析报告')
     doc.core_properties.title = title
     doc.add_paragraph(title, 'Title')
+    title_element = doc.paragraphs[0]._p
+    blocks = {key: [] for key, _, _ in SECTIONS}
+
+    def capture(key):
+        """Keep OOXML relationships (notably chart images) in this document."""
+        body = doc.element.body
+        for element in list(body)[:-1]:  # The final sectPr stays in the body.
+            if element is title_element:
+                continue  # Keep the title at the front of the final document.
+            body.remove(element)
+            blocks[key].append(element)
     if analysis.get('fixture_only') or any(g['conditions'].get('evidence_kind') == 'synthetic_report_fixture' for g in groups):
         doc.add_paragraph(tr(lang, 'Synthetic layout fixture only. No SDK or device performance test was executed.',
                              '仅用于版式验证的合成数据。未执行 SDK 或设备性能测试。'))
     functional = any(g['status'] == 'functional_only' for g in groups)
-    doc.add_paragraph(tr(lang,
-        'This report supports SDK integration review using structured workload, resource and frame evidence. '
-        'Device acceptance is not evaluated, and no optimal configuration is established.',
-        '本报告依据结构化负载、资源和帧数据，供 SDK 集成人员核查测试结果。报告不执行真机验收，当前未形成最优配置结论。'))
+    if analysis['report_status'].get('acceptance_evaluation'):
+        doc.add_paragraph(tr(lang,
+            'This report evaluates the declared versioned acceptance rules against available evidence. '
+            'The verdict and limitations below determine the result; no optimal configuration is established.',
+            '本报告依据现有证据评估指定的版本化验收规则。结果以以下结论及限制为准；当前未形成最优配置结论。'))
+    else:
+        doc.add_paragraph(tr(lang,
+            'This report supports SDK integration review using structured workload, resource and frame evidence. '
+            'Device acceptance is not evaluated, and no optimal configuration is established.',
+            '本报告依据结构化负载、资源和帧数据，供 SDK 集成人员核查测试结果。报告不执行真机验收，当前未形成最优配置结论。'))
     if functional:
         doc.add_paragraph(tr(lang, 'Simulator or debug groups provide functional evidence only and cannot support device performance conclusions.',
                              '包含模拟器或 Debug 组；这些组仅验证功能与数据链路，不能用于真机性能结论。'))
+    doc.add_paragraph(tr(lang,
+        'Completed workloads with pending delivery contribute to exploratory statistics. Delivery remains pending; these observations do not establish complete upload or strict isolation.',
+        '负载已完成但上传待确认的运行可参与探索性统计。上传状态保持待确认；这些观测不证明整轮上传完成或严格隔离。'))
+    if analysis.get('android_sdk_traffic') and not groups:
+        doc.add_paragraph(tr(lang,
+            'Android SDK traffic is retained from excluded runs as partial observation. It is not a valid performance repetition or proof of whole-round delivery.',
+            '排除运行中的 Android SDK 流量作为部分观测证据保留，不计入有效性能重复运行，也不证明整轮上传完成。'))
     doc.add_paragraph(tr(lang, f'{len(groups)} configuration groups · {len(analysis["runs"])} valid runs · {len(analysis["excluded"])} excluded entries',
                          f'{len(groups)} 个配置组 · {len(analysis["runs"])} 个有效运行 · {len(analysis["excluded"])} 项排除记录'))
-    doc.add_heading(tr(lang, 'Evidence overview', '证据概览'), 1)
-    overview = []
-    for i, group in enumerate(groups, 1):
-        c = group['conditions']; work = c.get('config') or {}
-        switch = '' if c['platform'] != 'cocos' else ' ' + replay_switch_label(c, lang)
-        overview.append([f'C{i} {c["platform"]} {c["scenario"]}' + switch, work.get('rate_per_second'),
-                         group['valid_repetitions'], group['independent_baselines'], evidence_label(group['status'], lang)])
-    add_table(doc, [tr(lang, 'Group and scenario', '组与场景'), 'samples/s', tr(lang, 'Runs', '运行数'),
-                    tr(lang, 'Baselines', '独立基线'), tr(lang, 'Scope', '证据范围')], overview, [6, 2, 1.6, 2, 5.8])
+    parent_status=analysis['report_status']
+    evaluation = parent_status.get('acceptance_evaluation')
+    gate = (f"{evaluation['profile_id']} · {evaluation['threshold_version']}" if evaluation else
+            tr(lang, 'Not evaluated', '未评估'))
+    doc.add_paragraph(tr(lang, 'Acceptance gate: ', '验收：') + gate)
+    doc.add_paragraph(tr(lang, 'Report verdict: ', '报告结论：') +
+                      status_value(parent_status['verdict'], lang) + ' · ' +
+                      report_reason_text(parent_status['reasons'], lang))
+    capture('summary')
     if groups:
-        doc.add_heading(tr(lang, 'Workload charts', '负载对比图'), 1)
+        doc.add_heading(tr(lang, 'Evidence overview', '证据概览'), 2)
+        overview = []
+        for i, group in enumerate(groups, 1):
+            c = group['conditions']; work = c.get('config') or {}
+            switch = '' if c['platform'] != 'cocos' else ' ' + replay_switch_label(c, lang)
+            overview.append([f'C{i} {c["platform"]} {c["scenario"]}' + switch, work.get('rate_per_second'),
+                             group['valid_repetitions'], group['independent_baselines'], evidence_label(group['status'], lang)])
+        add_table(doc, [tr(lang, 'Group and scenario', '组与场景'), 'samples/s', tr(lang, 'Runs', '运行数'),
+                        tr(lang, 'Baselines', '独立基线'), tr(lang, 'Scope', '证据范围')], overview, [6, 2, 1.6, 2, 5.8])
+        add_table(doc, [tr(lang, 'Run', '运行'), tr(lang, 'Execution', '执行'), tr(lang, 'Measurement', '测量'),
+                        tr(lang, 'Delivery', '上传'), tr(lang, 'Verdict', '结论')], [
+            [row['run_id']] + [status_value((row.get('status_dimensions') or {}).get(key, 'N/A'), lang)
+                               for key in ('execution', 'measurement', 'delivery', 'verdict')]
+            for row in analysis['runs']
+        ], [4.2, 3.1, 3.4, 3.1, 3.6])
+    capture('summary')
+    if groups:
+        doc.add_heading(tr(lang, 'Per-run throughput provenance', '各次运行吞吐来源'), 2)
+        doc.add_paragraph(tr(lang,
+            'Completed sample count is the numerator when recorded. Older runs fall back to attempted workload counts and retain that limitation.',
+            '有完成 sample 数时以它为分子。旧运行会回退到发起的负载数量，并保留这一口径限制。'))
+        add_table(doc, [tr(lang, 'Run', '运行'), tr(lang, 'Count source', '数量来源'),
+                        tr(lang, 'Rate availability', '速率可用性'),
+                        tr(lang, 'Ratio availability', '比率可用性')], [
+            [row['run_id'], row['throughput_provenance'].get('count_source'),
+             row['throughput_provenance'].get('rate_availability_reason'),
+             row['throughput_provenance'].get('ratio_availability_reason')]
+            for row in analysis['runs']
+        ], [5.8, 4.2, 3.8, 3.7])
+        doc.add_heading(tr(lang, 'Workload charts', '负载对比图'), 2)
         add_stress_charts(doc, groups, lang)
-    doc.add_heading(tr(lang, 'Measurement definitions', '测试口径'), 1)
+        capture('performance')
+    doc.add_heading(tr(lang, 'Source index', '数据索引'), 2)
+    for i, group in enumerate(groups, 1):
+        doc.add_paragraph(f'C{i}: ' + ', '.join(group['run_ids']))
+    doc.add_paragraph(tr(lang, 'Machine-readable evidence: ', '机器可读证据：') + output.with_suffix('.analysis.json').name)
+    if groups:
+        doc.add_paragraph(tr(lang, 'The companion JSON contains complete conditions, review thresholds, per-run metrics, baseline identities and source SHA256 hashes. Hashes support reproducibility and do not certify device authenticity or acceptance.',
+                                 '配套 JSON 保存完整条件、检查阈值、单次指标、基线标识与源文件 SHA256。哈希用于复现核对，不证明设备真实性或验收通过。'))
+    doc.add_heading(tr(lang, 'Measurement definitions', '测试口径'), 2)
     for en, zh in [
         ('A sample is one workload attempt, not a count of accepted, cached or uploaded SDK events. API return latency excludes HTTP waiting and does not prove ingestion.',
          '一个 sample 表示一次负载尝试，不等于 SDK 接收、缓存或上传的数据条数。API 返回耗时不含 HTTP 等待，也不证明服务端入库。'),
         ('Only measured windows are included. Resource means are interval-weighted; frame quantiles merge raw frames per run. Repetition tables show median and min–max of per-run results. N/A means unavailable, never zero.',
          '仅统计 measured 阶段。资源均值按采样时长加权；帧分位数在每次运行内合并原始帧计算。重复结果展示各次指标的中位数与最小至最大值。N/A 表示不可用，不代表零。'),
-        ('Comparisons require matching device, build, workload, sampling interval, scene, cache and thermal conditions. Footprint, RSS and PSS remain distinct. CPU deltas use percentage points.',
-         '配对需要设备、构建、负载、采样周期、场景、缓存与温度条件匹配。footprint、RSS 与 PSS 分别解释；CPU 差值使用百分点。'),
-        ('Render loop FPS does not measure display presentation. Replay observation-window FPS is distinct from exact recording FPS. Missing recording duration cannot be replaced by the workload duration.',
-         '渲染循环 FPS 不等于屏幕实际呈现帧率。Replay 观察窗口保存 FPS 与有效录制时长下的保存 FPS 分开计算；缺失录制时长时不使用负载时长替代。'),
+        ('Match device, build, workload, sampling interval, scene, cache and thermal conditions before comparing. Keep footprint, RSS and PSS distinct; CPU deltas use percentage points.',
+         '配对前须匹配设备、构建、负载、采样周期、场景、缓存与温度条件。footprint、RSS 与 PSS 分别解释；CPU 差值使用百分点。'),
+        ('Render loop FPS is not display FPS. Replay observation-window saved FPS differs from recording-duration FPS; missing recording duration never falls back to workload duration.',
+         '渲染循环 FPS 不等于屏幕呈现帧率。Replay 观察窗口保存 FPS 与录制时长下的保存 FPS 不同；缺失录制时长时不用负载时长替代。'),
     ]:
         doc.add_paragraph(tr(lang, en, zh))
+    capture('evidence')
+    for row in analysis.get('excluded_run_context', []):
+        c = row['conditions']; device = c.get('device') or {}; work = c.get('config') or {}
+        identifier = text(row['run_id'])
+        doc.add_heading(tr(lang, 'Excluded run device and versions: ', '排除运行的设备与版本：') + identifier, 2)
+        doc.add_paragraph(tr(lang, 'Platform / scenario / build: ', '平台／场景／构建：') +
+                          ' / '.join(text(c.get(key)) for key in ('platform', 'scenario', 'build_type')))
+        doc.add_paragraph(tr(lang, 'Device / OS / simulator: ', '设备／系统／模拟器：') +
+                          ' / '.join(text(device.get(key)) for key in ('model', 'os_version', 'simulator')))
+        doc.add_paragraph(tr(lang, 'SDK / collector: ', 'SDK／采集器：') +
+                          text(c.get('sdk_version')) + ' / ' +
+                          text((c.get('measurement_contract') or {}).get('collector_version')))
+        capture('environment')
+        doc.add_heading(tr(lang, 'Excluded run configuration: ', '排除运行的配置：') + identifier, 2)
+        doc.add_paragraph(tr(lang, 'Workload: ', '负载配置：') +
+                          f'{text(work.get("rate_per_second"))} samples/s · '
+                          f'{text(work.get("duration_seconds"))} s · '
+                          f'{text(work.get("thread_count"))} producer threads')
+        doc.add_paragraph(tr(lang, 'Collection / cache isolation: ', '采集／缓存隔离：') +
+                          text((c.get('measurement') or {}).get('sample_interval_ms')) +
+                          ' ms / ' + text(c.get('cache_isolation')))
+        doc.add_paragraph(tr(lang, 'Applied SDK evidence level: ', 'SDK 应用证据级别：') +
+                          text((c.get('applied_config') or {}).get('evidence_level')))
+        doc.add_paragraph(tr(lang,
+            'This configuration is retained for reproduction; exclusion prevents performance acceptance. The sanitized condition record is in the companion JSON.',
+            '保留该配置供复现；排除状态阻止性能验收。脱敏后的条件记录保存在配套 JSON 中。'))
+        capture('cases')
     for index, group in enumerate(groups, 1):
-        if index == 1:
-            doc.add_page_break()
         c = group['conditions']; work = c.get('config') or {}; device = c.get('device') or {}
-        doc.add_heading(f'C{index} ' + tr(lang, 'Test conditions and results', '测试条件与结果'), 1)
+        doc.add_heading(f'C{index} ' + tr(lang, 'Device and versions', '设备与版本'), 2)
         doc.add_paragraph(f'{c["platform"]} · {c.get("native_platform") or c["platform"]} · {c["scenario"]} · {evidence_label(group["status"], lang)}').paragraph_format.keep_with_next = True
         doc.add_paragraph(tr(lang, 'Device and build: ', '设备与构建：') + ' · '.join(text(value) for value in
                           (device.get('model'), device.get('os_version'), c.get('build_type'))) +
@@ -354,6 +493,8 @@ def render_docx(analysis, output, lang='en'):
                                    f' · 模拟器={text(device.get("simulator"))} · {text(device.get("cpu_core_count"))} 核')).paragraph_format.keep_with_next = True
         versions = {key: c[key] for key in ('sdk_version', 'session_replay_version', 'sdk_versions', 'creator_version') if c.get(key)}
         doc.add_paragraph(tr(lang, 'Dependencies: ', '依赖版本：') + text(versions))
+        capture('environment')
+        doc.add_heading(f'C{index} ' + tr(lang, 'Case and configuration', '测试用例与配置'), 2)
         doc.add_paragraph(tr(lang, 'Workload: ', '负载配置：') + f'{text(work.get("rate_per_second"))} samples/s · {text(work.get("duration_seconds"))} s · ' +
                           tr(lang, f'{text(work.get("thread_count"))} producer threads', f'{text(work.get("thread_count"))} 个生产线程'))
         if c['platform'] == 'cocos':
@@ -382,7 +523,23 @@ def render_docx(analysis, output, lang='en'):
                                      '本基线不初始化 SDK；请求的模块开关仅用于匹配负载内容。'))
         doc.add_paragraph(tr(lang, 'Full requested and effective SDK/engine configuration is retained in the adjacent analysis JSON. Configuration values are initialization evidence, not proof of backend ingestion or every runtime internal state.',
                                  '完整请求配置与生效 SDK／引擎配置保存在同名 analysis JSON 中。配置值属于初始化证据，不代表服务端入库或所有内部运行状态。'))
-        doc.add_heading(tr(lang, 'Throughput resources and frames', '吞吐资源与帧指标'), 2)
+        if isinstance(c.get('applied_config'), dict):
+            applied = c['applied_config']
+            doc.add_paragraph(tr(lang, 'SDK configuration evidence: ', 'SDK 配置证据：')
+                              + text(applied.get('evidence_level')))
+            settings = applied.get('FTSDKConfig') or {}
+            add_table(doc, [tr(lang, 'SDK setting', 'SDK 设置'), tr(lang, 'API argument', 'API 参数')],
+                      [[key, text(value)] for key, value in sorted(settings.items())], [7, 10])
+        definition = c.get('workload_definition')
+        if isinstance(definition, dict):
+            doc.add_heading(tr(lang, 'Versioned workload definition', '版本化负载定义'), 3)
+            add_table(doc, [tr(lang, 'Field', '字段'), tr(lang, 'Recorded value', '记录值')],
+                      [[key, text(value)] for key, value in sorted(definition.items())], [7, 10])
+        else:
+            doc.add_paragraph(tr(lang, 'Versioned workload definition unavailable for this run.',
+                                     '本次运行没有版本化负载定义。'))
+        capture('cases')
+        doc.add_heading(f'C{index} ' + tr(lang, 'Throughput resources and frames', '吞吐资源与帧指标'), 2)
         keys = ['actual_rate_per_second', 'issued_rate_per_second', 'completed_rate_per_second',
                 'sample_duration_p95_ms', 'sample_duration_p99_ms', 'http_duration_p95_ms', 'http_duration_p99_ms',
                 'sample_target_count', 'sample_attempted_count', 'sample_completed_count', 'sample_failed_count',
@@ -391,22 +548,29 @@ def render_docx(analysis, output, lang='en'):
                 'render_fps', 'frame_time_p95_ms', 'frame_time_p99_ms', 'slow_frame_ratio']
         native = c.get('native_platform') or c['platform']
         keys = [key for key in keys if not (native == 'ios' and key == 'memory_pss_kb') and not (native == 'android' and key in ('memory_phys_footprint_bytes', 'memory_resident_bytes'))]
+        headers = [tr(lang, 'Metric', '指标'), tr(lang, 'Unit', '单位'), tr(lang, 'Median', '中位数'), tr(lang, 'Range', '范围'), 'n']
+        add_table(doc, headers, [metric_row(key, group['metrics'].get(key, {}), lang) for key in keys], [6.1, 2, 2.7, 5.3, 1.3])
+        capture('performance')
         if c['platform'] == 'cocos':
-            keys += ['cocos_scene_update_mean_ms', 'cocos_scene_update_window_p99_max_ms',
+            keys = ['cocos_scene_update_mean_ms', 'cocos_scene_update_window_p99_max_ms',
                      'cocos_created_nodes', 'cocos_destroyed_nodes', 'cocos_transform_updates', 'cocos_active_nodes_peak', 'replay_saved_fps', 'replay_observed_saved_fps', 'replay_image_mib_per_min',
                      'replay_image_payload_bytes', 'replay_segment_payload_bytes', 'replay_generated_observed_mib_per_min',
                      'replay_drain_image_payload_bytes', 'replay_drain_segment_payload_bytes', 'replay_upload_bytes']
+            doc.add_heading(f'C{index} ' + tr(lang, 'Cocos and Replay measurements', 'Cocos 与 Replay 指标'), 2)
             doc.add_paragraph(tr(lang,
                 'Replay image and segment bytes are generated payload, not upload traffic. Observed rates use the measured observation window; drain bytes are separate. Actual upload bytes remain unavailable.',
                 'Replay 图片与分段字节为生成的数据量，不等于上传流量。观察速率按测量阶段观察窗口计算，结束尾段字节单独统计，实际上传字节仍不可用。'))
-        headers = [tr(lang, 'Metric', '指标'), tr(lang, 'Unit', '单位'), tr(lang, 'Median', '中位数'), tr(lang, 'Range', '范围'), 'n']
-        add_table(doc, headers, [metric_row(key, group['metrics'].get(key, {}), lang) for key in keys], [6.1, 2, 2.7, 5.3, 1.3])
-        doc.add_heading(tr(lang, 'SDK-off baseline differences and anomaly evidence', 'SDK 关闭基线差异与异常证据'), 2)
+            add_table(doc, headers, [metric_row(key, group['metrics'].get(key, {}), lang) for key in keys], [6.1, 2, 2.7, 5.3, 1.3])
+            capture('specialized')
+        doc.add_heading(f'C{index} ' + tr(lang, 'SDK-off baseline differences', 'SDK 关闭基线差异'), 2)
         if c['scenario'] == 'baseline':
             doc.add_paragraph(tr(lang, 'This is an SDK-off baseline. SDK overhead comparisons do not apply.', '本组为 SDK 关闭基线，不计算 SDK 开销差值。'))
         else:
-            doc.add_paragraph(tr(lang, f'{group["paired_repetitions"]} valid pairs using {group["independent_baselines"]} independent baselines.',
-                                     f'{group["paired_repetitions"]} 个有效配对，使用 {group["independent_baselines"]} 个独立基线。'))
+            doc.add_paragraph(tr(lang,
+                f'Analytical workload pairs: {group["paired_repetitions"]}; independent baselines: {group["independent_baselines"]}; '
+                f'strict pairs with verified execution, measurement and whole-round delivery: {group.get("strict_paired_repetitions", 0)}.',
+                f'负载匹配的分析配对：{group["paired_repetitions"]}；独立基线：{group["independent_baselines"]}；'
+                f'已验证执行、测量与整轮上传的严格配对：{group.get("strict_paired_repetitions", 0)}。'))
             delta_keys = [key for key in group['paired_deltas'] if key.endswith('_delta') or key == 'render_fps_relative_pct']
             delta_keys = [key for key in delta_keys if not (native == 'ios' and key == 'memory_pss_kb_delta') and not (native == 'android' and key in ('memory_phys_footprint_bytes_delta', 'memory_resident_bytes_delta'))]
             if delta_keys:
@@ -417,10 +581,12 @@ def render_docx(analysis, output, lang='en'):
             for reason in reasons:
                 doc.add_paragraph(tr(lang, 'Pair excluded: ', '配对排除原因：') + text(reason_text(reason, lang)))
         if c['platform'] == 'cocos' and c.get('replay_enabled') is True and c['scenario'] != 'baseline':
-            doc.add_heading(tr(lang, 'Replay increment relative to SDK without Replay', 'Replay 相对无录制 SDK 的增量'), 2)
+            doc.add_heading(tr(lang, 'Replay increment relative to SDK without Replay', 'Replay 相对无录制 SDK 的增量'), 3)
             doc.add_paragraph(tr(lang,
-                f'{group["replay_paired_repetitions"]} valid pairs using {group["independent_replay_controls"]} independent no-Replay controls.',
-                f'{group["replay_paired_repetitions"]} 个有效配对，使用 {group["independent_replay_controls"]} 个独立无 Replay 对照。'))
+                f'Analytical Replay pairs: {group["replay_paired_repetitions"]}; independent no-Replay controls: {group["independent_replay_controls"]}; '
+                f'strict pairs with verified execution, measurement and whole-round delivery: {group.get("strict_replay_paired_repetitions", 0)}.',
+                f'Replay 分析配对：{group["replay_paired_repetitions"]}；独立无 Replay 对照：{group["independent_replay_controls"]}；'
+                f'已验证执行、测量与整轮上传的严格配对：{group.get("strict_replay_paired_repetitions", 0)}。'))
             replay_keys = [key for key in group['replay_paired_deltas'] if key.endswith('_delta') or key == 'render_fps_relative_pct']
             replay_keys = [key for key in replay_keys if not (native == 'ios' and key == 'memory_pss_kb_delta') and not (native == 'android' and key in ('memory_phys_footprint_bytes_delta', 'memory_resident_bytes_delta'))]
             if replay_keys:
@@ -430,6 +596,8 @@ def render_docx(analysis, output, lang='en'):
             replay_reasons = sorted({reason for row in analysis['runs'] if row['group_id'] == group['group_id'] and not row['replay_pair']['eligible'] for reason in row['replay_pair']['reasons']})
             for reason in replay_reasons:
                 doc.add_paragraph(tr(lang, 'Replay pair excluded: ', 'Replay 配对排除原因：') + text(reason_text(reason, lang)))
+        capture('comparisons')
+        doc.add_heading(f'C{index} ' + tr(lang, 'Limitations and review findings', '局限与待核查项'), 2)
         for concern in group['concerns']:
             doc.add_paragraph(tr(lang, 'Limitation: ', '局限：') + text(reason_text(concern, lang)))
         if group['review_flags']:
@@ -442,12 +610,118 @@ def render_docx(analysis, output, lang='en'):
                                      '可用中位数未触发配置的检查阈值；这不能证明无开销，也不代表性能测试通过。'))
         doc.add_paragraph(tr(lang, 'SDK internal logs and server ingestion are not verified by this report. Failed or incomplete runs are listed separately rather than silently treated as successful measurements.',
                                  '本报告未核验 SDK 内部日志和服务端入库。失败或未完成运行单独列出，不计为成功测量。'))
-    doc.add_heading(tr(lang, 'Tuning decisions and further validation', '调优决策与后续验证'), 1)
-    doc.add_paragraph(tr(lang, 'No optimal load, game FPS or quality preset is recommended from these artifacts alone. Verify physical Release repetitions and compatibility first. For Cocos, complete iOS G1 acceptance before measurements; then vary one game or Replay setting at a time with a matching baseline.',
-                             '仅凭这些产物不推荐最优负载、游戏 FPS 或画质。先补齐真机 Release 重复运行及兼容性验收；Cocos 实测须先通过 iOS G1，再逐项改变游戏或 Replay 设置并配对相同条件的基线。'))
-    doc.add_paragraph(tr(lang, 'A review-line crossing identifies a follow-up measurement, not a bottleneck cause. Correlate device profiling, frame timing, workload HTTP and actual upload evidence before attributing changes to the SDK.',
-                             '超出检查阈值仅用于确定复测项，不能直接定位瓶颈。归因前应核对设备分析工具、帧时间、负载 HTTP 和真实上传证据。'))
-    doc.add_heading(tr(lang, 'Excluded runs and source index', '排除记录与数据索引'), 1)
+        capture('correctness')
+    for row in analysis['excluded']:
+        metrics = row.get('metrics')
+        if not isinstance(metrics, dict):
+            continue
+        coverage = row.get('metric_coverage_ms') or {}
+        keys = ('actual_rate_per_second', 'throughput_ratio', 'cpu_process_pct_total',
+                'memory_phys_footprint_bytes', 'memory_resident_bytes', 'memory_pss_kb')
+        observed = []
+        for key in keys:
+            value = metrics.get(key)
+            if not numeric(value):
+                continue
+            label, unit, divisor = metric_info(key, lang)
+            duration = coverage.get(key)
+            observed.append([label, number(value / divisor), unit,
+                             str(int(duration)) if numeric(duration) else 'N/A'])
+        if observed:
+            doc.add_heading(tr(lang, 'Excluded run measured observations: ', '排除运行的测量观测：') +
+                            text(row.get('run_id')), 2)
+            doc.add_paragraph(tr(lang,
+                'These per-run values remain visible as partial evidence. The run is not a valid performance repetition or a passed upload.',
+                '这些单次运行数值仅作为部分证据展示；该运行不计为有效性能重复运行，也不代表上传验收通过。'))
+            add_table(doc, [tr(lang, 'Metric', '指标'), tr(lang, 'Value', '数值'),
+                            tr(lang, 'Unit', '单位'), tr(lang, 'Coverage (ms)', '覆盖时长（ms）')],
+                      observed, [7, 3, 2, 5.4])
+            capture('performance')
+    for proxy in analysis.get('external_proxy_traffic', []):
+        doc.add_heading(tr(lang, 'External SDK proxy traffic: ', '外部 SDK 代理流量：') +
+                        text(proxy.get('run_id')), 2)
+        doc.add_paragraph(tr(lang,
+            'Observed HTTP body bytes from tagged forwarding-proxy flows only. An HTTP response is not an ingest receipt or whole-round delivery confirmation.',
+            '仅统计转发代理中可归属到本轮的 HTTP body 字节。HTTP 响应不是入库回执，也不确认整轮上传完成。'))
+        doc.add_paragraph(tr(lang, 'Capture status / acknowledgement: ', '捕获状态／确认级别：') +
+                          text(proxy.get('status')) + ' / ' + text(proxy.get('acknowledgement_level')))
+        if proxy.get('scope'):
+            doc.add_paragraph(tr(lang, 'Observation scope: ', '观测范围：') + text(proxy['scope']))
+        channels = proxy.get('by_channel') if isinstance(proxy.get('by_channel'), dict) else {}
+        rows = []
+        for channel, item in sorted(channels.items()):
+            if not isinstance(item, dict):
+                continue
+            tx = item.get('tx_http_body_bytes') if item.get('tx_coverage_complete') is True else None
+            rx = item.get('rx_http_body_bytes') if item.get('rx_coverage_complete') is True else None
+            rows.append([channel, text(item.get('flows')), text(tx), text(rx)])
+        if rows:
+            add_table(doc, [tr(lang, 'Channel', '通道'), tr(lang, 'Flows', '请求数'),
+                            tr(lang, 'TX body bytes', '发送 body 字节'),
+                            tr(lang, 'RX body bytes', '接收 body 字节')],
+                      rows, [4, 3, 5.2, 5.2])
+        else:
+            doc.add_paragraph(tr(lang, 'N/A — no attributable SDK channel bytes.',
+                                     'N/A — 没有可归属到 SDK 通道的字节数。'))
+        doc.add_paragraph(tr(lang, 'Tagged / mixed / unattributed flows: ',
+                                  '已归属／混合／无法归属请求：') + ' / '.join(
+            text(proxy.get(key)) for key in
+            ('tagged_flow_count', 'mixed_run_flow_count', 'unattributed_flow_count')))
+        doc.add_paragraph(tr(lang, 'Successful HTTP responses / failed or missing responses: ',
+                                  '成功 HTTP 响应／失败或无响应：') + ' / '.join(
+            text(proxy.get(key)) for key in
+            ('successful_http_response_count', 'failed_or_missing_response_count')))
+        capture('performance')
+    for item in analysis.get('android_sdk_traffic', []):
+        model = item['model']
+        doc.add_heading(tr(lang, 'Android SDK transport traffic: ', 'Android SDK 传输流量：') + text(item['run_id']), 2)
+        dimensions = item['status_dimensions']
+        doc.add_paragraph(' · '.join(tr(lang, en, zh) + ': ' + status_value(dimensions[key], lang)
+                                     for key, en, zh in (('execution', 'Execution', '执行'),
+                                                         ('measurement', 'Measurement', '测量'),
+                                                         ('delivery', 'Delivery', '上传'),
+                                                         ('verdict', 'Verdict', '结论'))))
+        if model is None:
+            doc.add_paragraph(text(item['unavailable_reason']))
+            capture('performance')
+            continue
+        view = sdk_traffic_presentation(model, lang)
+        doc.add_paragraph(view['note'])
+        observed = any(window['aggregate']['observed_total_bytes'] is not None or
+                       any(row['completed_attempts'] is not None for row in window['rows'])
+                       for window in model['windows']) or any(
+            metric['value'] is not None for group in model['scenario_totals']
+            for metric in group['metrics'].values())
+        if not observed:
+            doc.add_paragraph(tr(lang,
+                'N/A — no usable SDK diagnostic or UID traffic observation. The unavailable model remains in the companion JSON.',
+                'N/A — 没有可用的 SDK 诊断或 UID 流量观测；不可用模型保留在配套 JSON 中。'))
+            capture('performance')
+            continue
+        comparison = view['comparison']
+        doc.add_heading(comparison['title'], 3)
+        doc.add_paragraph(comparison['note'])
+        add_table(doc, comparison['headers'], comparison['rows'], [4.2, 3.3, 3.3, 3.3, 3.3])
+        for raw_window, window in zip(item['model']['windows'], view['windows']):
+            doc.add_heading(window['label'], 3)
+            doc.add_paragraph(window['overview'])
+            doc.add_paragraph(window['status'])
+            if raw_window['aggregate']['status'] != 'unavailable':
+                add_table(doc, view['headers'], window['rows'], [2.1, 4.5, 4.5, 2.8, 3.5])
+            if window['reasons']:
+                doc.add_paragraph(window['reasons'])
+        capture('performance')
+    doc.add_heading(tr(lang, 'Tuning decisions and further validation', '调优决策与后续验证'), 2)
+    if groups:
+        doc.add_paragraph(tr(lang, 'No optimal load, game FPS or quality preset is recommended from these artifacts alone. Verify physical Release repetitions and compatibility first. For Cocos, complete iOS G1 acceptance before measurements; then vary one game or Replay setting at a time with a matching baseline.',
+                                 '仅凭这些产物不推荐最优负载、游戏 FPS 或画质。先补齐真机 Release 重复运行及兼容性验收；Cocos 实测须先通过 iOS G1，再逐项改变游戏或 Replay 设置并配对相同条件的基线。'))
+        doc.add_paragraph(tr(lang, 'A review-line crossing identifies a follow-up measurement, not a bottleneck cause. Correlate device profiling, frame timing, workload HTTP and actual upload evidence before attributing changes to the SDK.',
+                                 '超出检查阈值仅用于确定复测项，不能直接定位瓶颈。归因前应核对设备分析工具、帧时间、负载 HTTP 和真实上传证据。'))
+    else:
+        doc.add_paragraph(tr(lang, 'No valid performance repetitions are available. Resolve the excluded-run reasons and verify whole-round delivery before evaluating overhead or tuning.',
+                                 '当前没有有效性能重复运行。须先处理运行排除原因并验证整轮上传，才能评估开销或调优。'))
+    capture('summary')
+    doc.add_heading(tr(lang, 'Excluded runs', '排除记录'), 2)
     if analysis['excluded']:
         for row in analysis['excluded']:
             if row.get('metrics'):
@@ -458,11 +732,14 @@ def render_docx(analysis, output, lang='en'):
                   [[row.get('run_id') or Path(row.get('path', '')).name, row.get('reason')] for row in analysis['excluded']], [6, 11.4])
     else:
         doc.add_paragraph(tr(lang, 'No runs were excluded by raw-data validation.', '原始数据校验未排除运行。'))
-    for i, group in enumerate(groups, 1):
-        doc.add_paragraph(f'C{i}: ' + ', '.join(group['run_ids']))
-    doc.add_paragraph(tr(lang, 'Machine-readable evidence: ', '机器可读证据：') + output.with_suffix('.analysis.json').name)
-    doc.add_paragraph(tr(lang, 'The companion JSON contains complete conditions, review thresholds, per-run metrics, baseline identities and source SHA256 hashes. Hashes support reproducibility and do not certify device authenticity or acceptance.',
-                             '配套 JSON 保存完整条件、检查阈值、单次指标、基线标识与源文件 SHA256。哈希用于复现核对，不证明设备真实性或验收通过。'))
+    capture('correctness')
+    for key, en, zh in SECTIONS:
+        doc.add_heading(tr(lang, en, zh), 1)
+        if blocks[key]:
+            for element in blocks[key]:
+                doc.element.body.insert(len(doc.element.body) - 1, element)
+        else:
+            doc.add_paragraph(tr(lang, 'N/A — no applicable or verified data.', 'N/A — 没有适用或可验证的数据。'))
     output.parent.mkdir(parents=True, exist_ok=True)
     doc.save(output)
 
@@ -473,6 +750,8 @@ def main(argv=None):
     parser.add_argument('--matrix', action='append', type=Path, default=[])
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--lang', choices=('en', 'zh'), default='en')
+    parser.add_argument('--acceptance-profile', type=Path,
+                        help='Explicit versioned acceptance rules; review lines are separate')
     for key, default in THRESHOLDS.items():
         parser.add_argument('--' + key.replace('_', '-'), type=float, default=default)
     args = parser.parse_args(argv)
@@ -484,7 +763,14 @@ def main(argv=None):
     paths, links, planned = collect_inputs(args.run_dirs, args.matrix)
     if not paths and not planned:
         parser.error('Supply raw run directories or a matrix manifest')
-    analysis = build_analysis(paths, links, planned, thresholds)
+    profile = None
+    if args.acceptance_profile:
+        if not args.acceptance_profile.is_file():
+            parser.error('Acceptance profile file does not exist')
+        profile = json.loads(args.acceptance_profile.read_text())
+        if not isinstance(profile, dict) or profile.get('schema_version') != 1:
+            parser.error('Acceptance profile must be a schema_version 1 object')
+    analysis = build_analysis(paths, links, planned, thresholds, profile)
     render_docx(analysis, args.output, args.lang)
     args.output.with_suffix('.analysis.json').write_text(json.dumps(analysis, ensure_ascii=False, indent=2) + '\n')
     print(f'{len(analysis["groups"])} groups, {len(analysis["excluded"])} excluded; {args.output}')

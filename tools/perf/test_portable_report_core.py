@@ -1,0 +1,319 @@
+import unittest
+import json
+import copy
+from pathlib import Path
+from unittest.mock import patch
+
+from portable_report_core import (weighted_metrics, frame_timings, duration_statistics,
+                                  repeated_metrics, paired_deltas,
+                                  status_dimensions, report_status, evaluate_acceptance,
+                                  workload_validity, workload_throughput,
+                                  contract_pair_reasons, strict_pair_prerequisites,
+                                  pair_identity_reasons, pair_workload_reasons, pair_context_reasons,
+                                  replay_pair_reasons)
+
+
+class PortableReportCoreTests(unittest.TestCase):
+    def test_weighted_resources_preserve_missing_zero_and_phase(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/resource_weighted.json').read_text())
+        result = weighted_metrics(fixture['rows'], fixture['keys'])
+        for key, expected in fixture['expected'].items():
+            for field, value in expected.items():
+                self.assertEqual(result[key][field], value)
+
+    def test_frame_windows_use_merged_nearest_rank_quantiles(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/frame_timing.json').read_text())
+        result = frame_timings(fixture['cases'])
+        for case_id, expected in fixture['expected'].items():
+            for field, value in expected.items():
+                self.assertEqual(result[case_id][field], value)
+        self.assertAlmostEqual(result['merged_windows']['render_fps'], 20000 / 290)
+        self.assertEqual(result['missing_intervals']['render_fps'], 0)
+
+    def test_frame_adapter_sends_no_unrelated_metadata(self):
+        rows = [{'phase': 'measured', 'frame_times_ms': [16], 'device_serial': 'private-frame-marker',
+                 'frame_count': 1, 'foreground_duration_ms': 16}]
+        with patch('portable_report_core.invoke', return_value={'run': {}}) as invoke:
+            frame_timings({'run': rows})
+        self.assertNotIn('private-frame-marker', json.dumps(invoke.call_args.args[0]))
+
+    def test_duration_scope_and_legacy_fallback_use_shared_fixture(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/duration_scopes.json').read_text())
+        result = duration_statistics(fixture['cases'])
+        for case_id, durations in fixture['expected'].items():
+            for prefix, expected in durations.items():
+                for field, value in expected.items():
+                    self.assertEqual(result[case_id][prefix][field], value)
+
+    def test_duration_adapter_sends_no_unrelated_metadata(self):
+        event = {'platform': 'ios', 'row': {'sdk_api_duration_p95_ns': 2_000_000,
+                 'private_token': 'private-duration-marker'}}
+        with patch('portable_report_core.invoke', return_value={'run': {}}) as invoke:
+            duration_statistics({'run': event})
+        self.assertNotIn('private-duration-marker', json.dumps(invoke.call_args.args[0]))
+
+    def test_booleans_and_negative_values_are_not_numeric_samples(self):
+        rows = [{'phase': 'measured', 'sample_interval_ms': 1000, 'value': True},
+                {'phase': 'measured', 'sample_interval_ms': 1000, 'value': -1},
+                {'phase': 'measured', 'sample_interval_ms': 1000, 'value': 0}]
+        self.assertEqual(weighted_metrics(rows, ('value',))['value']['sample_count'], 1)
+
+    def test_repeated_statistics_use_shared_fixture(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/repeated_stats.json').read_text())
+        self.assertEqual(repeated_metrics(fixture['series']), fixture['expected'])
+
+    def test_paired_differences_use_shared_fixture(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/paired_deltas.json').read_text())
+        actual = paired_deltas(fixture['pairs'])
+        for key, expected in fixture['expected'].items():
+            for field, value in expected.items():
+                if key == 'near_zero' and field == 'absolute':
+                    self.assertAlmostEqual(actual[key][field], value)
+                else:
+                    self.assertEqual(actual[key][field], value)
+
+    def test_status_dimensions_use_shared_fixture(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/status_dimensions.json').read_text())
+        actual = status_dimensions(fixture['cases'])
+        for case_id, expected in fixture['expected'].items():
+            self.assertEqual({key: actual[case_id][key] for key in expected}, expected)
+        self.assertIn('whole-round completion adapter unavailable',
+                      actual['unproved_pass']['sources']['delivery'])
+        self.assertIn('threshold version alone', actual['baseline_pass']['sources']['verdict'])
+
+    def test_parent_report_status_uses_shared_fixture(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/report_status.json').read_text())
+        for case_id, item in fixture['inputs'].items():
+            actual = report_status(item['cases'], **{key: value for key, value in item.items()
+                                                    if key != 'cases'})
+            for field, value in fixture['expected'][case_id].items():
+                self.assertEqual(actual[field], value, (case_id, field))
+        self.assertIn('No versioned acceptance thresholds configured',
+                      report_status(fixture['inputs']['complete_without_thresholds']['cases'])['reasons'])
+        with self.assertRaises(RuntimeError):
+            report_status(fixture['inputs']['complete_without_thresholds']['cases'],
+                          planned_count=2, excluded_count=1, analysis_ready=True)
+
+    def test_parent_status_adapter_sends_only_normalized_statuses(self):
+        case = {'execution': 'completed', 'measurement': 'valid', 'delivery': 'not_required',
+                'private_token': 'private-status-marker'}
+        with patch('portable_report_core.invoke', return_value={'report': {}}) as invoke:
+            report_status({'case': case})
+        self.assertNotIn('private-status-marker', json.dumps(invoke.call_args.args[0]))
+
+    def test_workload_validity_uses_shared_fixture(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/workload_validity.json').read_text())
+        self.assertTrue(fixture['fixture_only'])
+        self.assertEqual(workload_validity(fixture['cases']), fixture['expected'])
+
+    def test_workload_validity_adapter_omits_private_metadata(self):
+        item = {'summary_status': 'completed', 'target_duration_seconds': 60,
+                'complete_event_count': 1, 'compatibility_failed': False,
+                'private_token': 'private-workload-marker',
+                'event': {'duration_ms': 60000, 'value': 100,
+                          'private_url': 'private-workload-marker'}}
+        with patch('portable_report_core.invoke', return_value={'case': {}}) as invoke:
+            workload_validity({'case': item})
+        self.assertNotIn('private-workload-marker', json.dumps(invoke.call_args.args[0]))
+
+    def test_workload_throughput_uses_shared_fixture(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/workload_throughput.json').read_text())
+        self.assertTrue(fixture['fixture_only'])
+        self.assertEqual(workload_throughput(fixture['cases']), fixture['expected'])
+
+    def test_workload_throughput_adapter_ignores_recorder_rate_and_private_metadata(self):
+        item = {'target_rate_per_second': 20, 'private_token': 'private-rate-marker',
+                'event': {'duration_ms': 4000, 'sample_completed_count': 64,
+                          'completed_rate_per_second': 999, 'private_url': 'private-rate-marker'}}
+        with patch('portable_report_core.invoke', return_value={'case': {}}) as invoke:
+            workload_throughput({'case': item})
+        request = json.dumps(invoke.call_args.args[0])
+        self.assertNotIn('private-rate-marker', request)
+        self.assertNotIn('completed_rate_per_second', request)
+
+    def test_versioned_acceptance_requires_exact_target_definition_and_repeat_range(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/acceptance_rules.json').read_text())
+        self.assertTrue(fixture['fixture_only'])
+        source = fixture['input']
+        self.assertEqual(evaluate_acceptance(source)['verdict'], 'pass')
+        metric = source['cases']['sdk_light']['metrics']['throughput_ratio']
+        for lower, upper, verdict in ((.88, .92, 'fail'), (.94, .97, 'inconclusive')):
+            changed = copy.deepcopy(source)
+            changed['cases']['sdk_light']['metrics']['throughput_ratio'].update(
+                min=lower, median=(lower + upper) / 2, max=upper)
+            self.assertEqual(evaluate_acceptance(changed)['verdict'], verdict)
+        for change in ('pending', 'simulator', 'wrong_tier', 'wrong_model', 'wrong_definition',
+                       'too_few_repeats', 'duplicate_round', 'short_coverage', 'not_isolated'):
+            changed = copy.deepcopy(source)
+            fact = changed['cases']['sdk_light']['metrics']['throughput_ratio']
+            if change == 'pending':
+                changed['cases']['sdk_light']['status']['delivery'] = 'pending'
+            elif change == 'simulator':
+                changed['target']['simulator'] = True
+            elif change == 'wrong_tier':
+                changed['target']['device_tier'] = 'tier-b'
+            elif change == 'wrong_model':
+                changed['target']['device_model'] = 'Another Phone'
+            elif change == 'wrong_definition':
+                fact['definition']['scope'] = 'sdk_http_bytes'
+            elif change == 'too_few_repeats':
+                fact['count'] = 2
+            elif change == 'duplicate_round':
+                fact['round_ids'][2] = fact['round_ids'][0]
+            elif change == 'short_coverage':
+                fact['minimum_run_coverage_ms'] = 1000
+            else:
+                changed['target']['isolation'] = 'same_process'
+            self.assertEqual(evaluate_acceptance(changed)['verdict'], 'inconclusive', change)
+        self.assertEqual(metric['min'], .96)
+
+    def test_parent_status_uses_shared_acceptance_only_with_matching_case_evidence(self):
+        source = json.loads((Path(__file__).parent / 'fixtures/acceptance_rules.json').read_text())['input']
+        case_status = {**source['cases']['sdk_light']['status'], 'verdict': 'inconclusive'}
+        self.assertEqual(report_status({'sdk_light': case_status}, acceptance=source)['verdict'], 'pass')
+        self.assertEqual(report_status({'sdk_light': case_status},
+                                       threshold_version='fixture-v1')['verdict'], 'inconclusive')
+        mismatch = copy.deepcopy(case_status); mismatch['delivery'] = 'pending'
+        self.assertEqual(report_status({'sdk_light': mismatch}, acceptance=source)['verdict'], 'inconclusive')
+        self.assertEqual(report_status({'sdk_light': case_status}, acceptance=source,
+                                       excluded_count=1)['verdict'], 'inconclusive')
+        self.assertEqual(report_status({'sdk_light': case_status}, acceptance=source,
+                                       comparison_eligible=False)['verdict'], 'inconclusive')
+
+    def test_acceptance_adapter_omits_unrelated_private_metadata(self):
+        source = json.loads((Path(__file__).parent / 'fixtures/acceptance_rules.json').read_text())['input']
+        source['target']['private_token'] = 'private-acceptance-marker'
+        source['cases']['sdk_light']['metrics']['throughput_ratio']['private_data'] = 'private-acceptance-marker'
+        source['cases']['sdk_light']['metrics']['throughput_ratio']['round_ids'][0] = 'private-acceptance-marker'
+        with patch('portable_report_core.invoke', return_value={'report': {}}) as invoke:
+            evaluate_acceptance(source)
+        self.assertNotIn('private-acceptance-marker', json.dumps(invoke.call_args.args[0]))
+
+    def test_acceptance_profile_rejects_less_than_three_repetitions(self):
+        source = json.loads((Path(__file__).parent / 'fixtures/acceptance_rules.json').read_text())['input']
+        source['profile']['cases']['sdk_light']['rules'][0]['min_valid_count'] = 1
+        with self.assertRaises(RuntimeError):
+            evaluate_acceptance(source)
+
+    def test_contract_pair_reasons_use_shared_fixture(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/contract_pairs.json').read_text())
+        actual = contract_pair_reasons(fixture['pairs'])
+        self.assertEqual(actual['matching']['reasons'], fixture['expected']['matching'])
+        self.assertEqual(actual['different_workload']['reasons'], fixture['expected']['different_workload'])
+        for reason in fixture['expected']['legacy_unidentified_contains']:
+            self.assertTrue(any(reason in item for item in actual['legacy_unidentified']['reasons']), reason)
+
+    def test_contract_pair_adapter_does_not_send_private_workload_values_to_node(self):
+        run = {'platform': 'ios', 'measurement_contract': {'http_fixture': 'https://private.example/path'},
+               'requested_config': {'workload': {'payload': 'private-payload-marker'}},
+               'device': {'serial': 'private-device-marker'}}
+        with patch('portable_report_core.invoke', return_value={'pair': {'reasons': []}}) as invoke:
+            contract_pair_reasons({'pair': {'current': run, 'reference': run}})
+        request = json.dumps(invoke.call_args.args[0])
+        for private in ('private.example', 'private-payload-marker', 'private-device-marker'):
+            self.assertNotIn(private, request)
+
+    def test_matching_invalid_contract_numbers_do_not_become_eligible(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/contract_pairs.json').read_text())
+        pair = copy.deepcopy(fixture['pairs']['matching'])
+        for side in ('current', 'reference'):
+            pair[side]['measurement_contract']['warmup_seconds'] = float('nan')
+        reasons = contract_pair_reasons({'pair': pair})['pair']['reasons']
+        self.assertIn('Different or missing measurement contract warmup_seconds', reasons)
+
+    def test_strict_pair_prerequisites_use_shared_fixture(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/strict_pairs.json').read_text())
+        actual = strict_pair_prerequisites(fixture['pairs'])
+        for case_id, reasons in fixture['expected'].items():
+            self.assertEqual(actual[case_id]['reasons'], reasons)
+
+    def test_strict_pair_adapter_hashes_workload_definition(self):
+        side = {'run': {'scenario': 'sdk_light', 'workload_definition':
+                        {'schema_version': 1, 'secret_payload': 'private-definition-marker'}},
+                'summary': {'status': 'completed'}}
+        with patch('portable_report_core.invoke', return_value={'pair': {'reasons': []}}) as invoke:
+            strict_pair_prerequisites({'pair': {'kind': 'sdk_total', 'current': side, 'reference': side}})
+        self.assertNotIn('private-definition-marker', json.dumps(invoke.call_args.args[0]))
+
+    def test_pair_identity_uses_shared_fixture(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/pair_identity.json').read_text())
+        actual = pair_identity_reasons(fixture['pairs'])
+        for case_id, reasons in fixture['expected'].items():
+            self.assertEqual(actual[case_id]['reasons'], reasons)
+
+    def test_pair_identity_adapter_hashes_run_and_case_ids(self):
+        current = {'run': {'run_id': 'private-run-marker', 'baseline_run_id': 'private-base-marker',
+                           'baseline_case_id': 'private-case-marker', 'scenario': 'sdk_light',
+                           'platform': 'ios', 'cache_isolation': 'fresh_install'}}
+        reference = {'run': {'run_id': 'private-base-marker', 'matrix_case_id': 'private-case-marker',
+                             'scenario': 'baseline', 'platform': 'ios', 'cache_isolation': 'fresh_install'}}
+        with patch('portable_report_core.invoke', return_value={'pair': {'reasons': []}}) as invoke:
+            pair_identity_reasons({'pair': {'kind': 'sdk_total', 'current': current, 'reference': reference}})
+        request = json.dumps(invoke.call_args.args[0])
+        for private in ('private-run-marker', 'private-base-marker', 'private-case-marker'):
+            self.assertNotIn(private, request)
+
+    def test_pair_workload_uses_shared_fixture(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/pair_workload.json').read_text())
+        actual = pair_workload_reasons(fixture['pairs'])
+        for case_id, expected in fixture['expected'].items():
+            self.assertEqual(actual[case_id], expected)
+
+    def test_pair_workload_adapter_hides_http_identity_and_rejects_nonfinite(self):
+        pair = {'kind': 'sdk_total', 'current': {'run': {'config': {'rate_per_second': float('nan'),
+                'enable_rum': True}, 'http_workload_id': 'https://private.example/path',
+                'workload_definition': {'http_fixture_id': 'private-fixture-marker'}}},
+                'reference': {'run': {'config': {'rate_per_second': float('nan'),
+                'enable_rum': True}, 'http_workload_id': 'https://private.example/path'}}}
+        with patch('portable_report_core.invoke', wraps=__import__('portable_report_core').invoke) as invoke:
+            reasons = pair_workload_reasons({'pair': pair})['pair']
+        request = json.dumps(invoke.call_args.args[0])
+        for private in ('private.example', 'private-fixture-marker'):
+            self.assertNotIn(private, request)
+        self.assertIn('Different or missing workload rate_per_second', reasons['reasons'])
+        self.assertIn('Current workload fixture definition does not match its run identity',
+                      reasons['strict_reasons'])
+
+    def test_pair_context_uses_shared_fixture(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/pair_context.json').read_text())
+        actual = pair_context_reasons(fixture['pairs'])
+        for case_id, reasons in fixture['expected'].items():
+            self.assertEqual(actual[case_id]['reasons'], reasons)
+
+    def test_pair_context_adapter_hashes_private_detail_and_rejects_nonfinite(self):
+        side = {'run': {'platform': 'ios', 'native_platform': 'ios',
+                'device': {'serial': 'private-device-marker'},
+                'engine': {'fps': float('nan')},
+                'http_workload_id': 'https://private.example/path',
+                'environment': {'thermal_state': 0, 'low_power_mode': False}}}
+        with patch('portable_report_core.invoke', wraps=__import__('portable_report_core').invoke) as invoke:
+            reasons = pair_context_reasons({'pair': {'kind': 'sdk_total', 'current': side,
+                                                     'reference': side}})['pair']['reasons']
+        request = json.dumps(invoke.call_args.args[0])
+        for private in ('private-device-marker', 'private.example'):
+            self.assertNotIn(private, request)
+        self.assertIn('Different engine', reasons)
+
+    def test_replay_pair_uses_shared_fixture(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/replay_pair.json').read_text())
+        actual = replay_pair_reasons(fixture['pairs'])
+        for case_id, reasons in fixture['expected'].items():
+            self.assertEqual(actual[case_id]['reasons'], reasons)
+
+    def test_replay_adapter_hides_sdk_settings_and_rejects_nonfinite(self):
+        side = {'run': {'platform': 'cocos', 'scenario': 'sdk_light',
+                'requested_config': {'replay_enabled': True,
+                                     'sdk_config': {'endpoint': 'private-endpoint-marker'}},
+                'config': {'enable_session_replay': True},
+                'effective_config': {'sdk': {'rum': {'sampleRate': float('nan')},
+                                             'replay': {'captureFps': 1}}}}}
+        with patch('portable_report_core.invoke', wraps=__import__('portable_report_core').invoke) as invoke:
+            reasons = replay_pair_reasons({'pair': {'kind': 'replay_increment', 'current': side,
+                                                    'reference': side}})['pair']['reasons']
+        request = json.dumps(invoke.call_args.args[0])
+        self.assertNotIn('private-endpoint-marker', request)
+        self.assertIn('Applied SDK settings differ beyond Replay', reasons)
+
+
+if __name__ == '__main__':
+    unittest.main()

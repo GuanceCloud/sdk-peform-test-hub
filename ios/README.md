@@ -60,33 +60,34 @@ same run and is excluded from measured-phase performance statistics.
 `workload_status`, `upload_completion` and `upload_boundary.json` record these
 separate boundaries. Unknown pending/acknowledged event counts remain null.
 
-Performance cases now use **queue drain** as the completion boundary. After
+Performance cases observe **queue drain** as partial delivery evidence. After
 stopping producers and native Replay recording, the host waits up to 120 seconds
 for zero SDK database records, zero nonempty Replay segment/resource upload files,
 and zero observed SDK HTTP requests in flight, across three one-second polls.
 Empty database files/directories and Replay resource-ID metadata are not pending
 uploads. Queue inspection is pinned to SDK 1.6.8-alpha.5 internals and runs during
-the drain phase. Timeout or unavailable inspection retains storage and yields
-`upload_pending`; successful drain yields `queue_empty` and allows the next case.
-This is a test-continuation condition, not a certificate of server ingestion.
+the drain phase. Timeout or unavailable inspection retains storage. Even when
+queues appear empty, the pinned SDK does not acknowledge every round record, so
+the summary remains `upload_pending`, SDK storage is retained, and the next
+independent case is blocked. `queue_empty` is an observation, not a delivery
+completion condition.
 
 The host observes the SDK HTTP client for Log/RUM and Replay without changing SDK
 source. HTTP 400 status, endpoint path, time and response body are recorded in
 `sdk-upload-errors.jsonl`, displayed in HTML reports and counted in
 `upload_completion.http_400_count`. Configured credentials are redacted, and request
-headers, request bodies and URL query strings are not recorded. A 400 does not
-prevent continuation if the SDK discards that batch and its queues empty.
+headers, request bodies and URL query strings are not recorded. A 400 is loss
+evidence; an empty queue after a discard cannot authorize continuation.
 `upload-drain.jsonl` records the queue observations. Old `unverified` results are
 not retroactively treated as drained.
 
-**Full comparison** is now executed by the host matrix, because iOS cannot safely
-undo SDK hooks or restart its own process. The in-app button explains how to use
-the computer-side runner instead of starting the old shared-process sequence.
-Each repetition pairs baseline 20/s → SDK light and baseline 80/s → SDK medium;
-defaults produce 12 isolated cases and one combined report. Use
-`python3 ios/tools/run.py --target simulator --full-comparison` for the simulator or
-`ios/tools/run.py --target device --mode matrix` for a physical device. Duration, warmup,
-repetitions and cooldown come from the supplied profile.
+**Full comparison** is defined as a host matrix because iOS cannot safely undo
+SDK hooks or restart its own process. Each repetition pairs baseline 20/s → SDK
+light and baseline 80/s → SDK medium; the default plan contains 12 isolated cases.
+Execution is currently gated before device access because the pinned SDK cannot
+confirm complete delivery before storage is cleared for the next case. Use
+`--mode matrix --plan-only` to inspect the cases. The in-app button points to the
+host runner; it does not execute the old shared-process sequence.
 
 Previously exported `same_process_preserved` reports remain readable in History;
 they are exploratory and are not retroactively converted into isolated results.
@@ -129,7 +130,9 @@ Advanced settings retain JSON file import and full JSON editing. Import replaces
 the profile and refreshes the form while preserving private fields. Unexposed
 supported options survive normal form edits. Invalid values are rejected without
 silently restoring defaults; cancel discards the draft. Imports are limited to
-64 KiB. The JSON editor does not contain runtime credentials.
+64 KiB. Common whole-number fields require JSON integers, so `25.0` is rejected
+even when it has no fractional part. The JSON editor does not contain runtime
+credentials.
 
 **UI and network checks** selects UIKit/WKWebView, Log transport or RUM/Trace
 transport and applies its bundled compatible profile while retaining connection
@@ -137,7 +140,8 @@ values. A separate Start click begins the selected test. Return to performance
 testing through the same menu or by changing the workload selection. CLI
 `--config`, `--config-document`, `--scenario`, `--baseline-rate`, `--compatibility`,
 `--network-probe` and `--autostart` remain supported; CLI profiles take priority
-over the saved UI profile.
+over the saved UI profile. Direct `--baseline-rate` launches require a complete
+integer in 1–500; trailing characters are rejected before autostart.
 
 - [Native iOS configuration](configs/native-default.json): shared Android workload
   parameters plus explicit iOS SDK configuration.
@@ -287,13 +291,14 @@ results scroll independently, keeping the animated view visible for Replay
 capture throughout a run on the test screen. Its size and motion are the same
 with the SDK enabled or disabled.
 Stop waits for producers and records the workload as stopped; backgrounding also
-stops production. Queue drain allows the next isolated case; a drain timeout remains
-`upload_pending` and blocks another case.
+stops production. SDK runs remain `upload_pending` for delivery even after an
+observed queue drain; the next isolated case is blocked until a whole-round
+confirmation mechanism is implemented.
 No crash/ANR trigger exists.
 
 Use a controlled HTTP fixture server for measurements. The default example.com
 request is suitable for a functional check only and includes external network wait.
-The overall rate is shared among eight producer threads by default. HTTP runs
+The overall rate is shared among two producer threads by default. HTTP runs
 asynchronously, so a slow response does not block the producer's next Log/Action.
 Slow producer calls resume immediately, without an extra pacing interval or a
 catch-up burst. Admission is bounded to 256 in-flight samples on both platforms;
@@ -337,17 +342,12 @@ A built Release app is required; physical apps must be signed. Rebuild the app
 after this update so physical full comparisons publish their launch status.
 
 ```sh
-# One isolated comparison: four cases, four fresh processes, one repetition.
+# Plan an isolated comparison: four cases, four fresh processes, one repetition.
 python3 tools/perf/run.py --platform ios --framework native \
-  --target simulator --device booted --mode compare --repetitions 1
-python3 tools/perf/run.py --platform ios --framework native \
-  --target device --device '<coredevice-id>' \
-  --app '/path/to/signed/FTPerfTestApp.app' --mode compare --repetitions 1
+  --target simulator --device booted --mode matrix --suite core --plan-only --repetitions 1
 
-# The same fresh-install matrix is available on either target.
-python3 ios/tools/run.py --target simulator --mode matrix --suite core --repetitions 1
-python3 ios/tools/run.py --target device --device '<coredevice-id>' \
-  --app '/path/to/signed/FTPerfTestApp.app' --mode matrix --suite core --repetitions 1
+# The same matrix can be planned for a physical target without device access.
+python3 ios/tools/run.py --target device --mode matrix --suite core --plan-only --repetitions 1
 
 # Plan any suite without accessing a device.
 python3 ios/tools/run.py --target device --suite storage --repetitions 1 --plan-only
@@ -382,13 +382,16 @@ a one-second warmup must explicitly pass `--warmup-seconds 1`. Physical
 matrices retain their minimum 60-second measurement requirement. Functional modes
 still require their matching profiles and runtime collector configuration.
 
-Shared `compare` routes to the isolated `core` matrix on both targets. Each
-baseline and SDK case gets a fresh installation after the preceding SDK queues
-are safe to clear. `matrix` extends this workflow with additional suites.
-The 120-second upload drain is included in every case's collection budget.
+Shared `compare` and `matrix` retain their isolated case plans on both targets,
+but execution now rejects before device operations because the pinned SDK cannot
+confirm complete delivery for a sealed round. `--mode matrix --plan-only` remains
+available. A single run can collect partial evidence while retaining the SDK
+uploader and storage. The 120-second queue observation remains in its collection
+budget and does not authorize a subsequent round.
 Simulator results do not establish physical performance. Old same-process
 comparison artifacts remain exploratory and are not relabeled.
-Comparisons export a host matrix report beneath the matrix directory.
+Historical comparisons remain readable; new host matrix reports require a
+confirmed delivery barrier before unattended execution can resume.
 For physical recovery use `run.py --target device --resume <launch.json>` or
 `run.py --target device --mode matrix --resume <matrix.json>` workflow below. These operations read the original checkpoints;
 they do not resolve a new profile or relaunch an attempted case.
@@ -461,8 +464,9 @@ reports. Changed native files or symbolic links are rejected.
 
 ### Physical-device matrix scheduler
 
-`run.py --target device --mode matrix` executes the same core/modules/sampling/storage/privacy
-variants as the simulator scheduler. The default core plan has 12 launches:
+`run.py --target device --mode matrix --plan-only` prepares the same
+core/modules/sampling/storage/privacy variants as the simulator scheduler. The
+default core plan has 12 launches:
 three repetitions of baseline 20/s → SDK light 20/s and baseline 80/s → SDK
 medium 80/s. Each case gets its own fresh installation, with the existing history
 backup and active-run checks. Measurement duration must be at least 60 seconds.
@@ -473,11 +477,8 @@ Repetitions, warmup and cooldown come from the input profile.
 python3 ios/tools/run.py --target device --mode matrix --plan-only
 python3 ios/tools/run.py --target device --mode matrix --suite sampling --plan-only
 
-# Execute a new matrix; provide the runtime FT_PERF_* connection variables above.
-python3 ios/tools/run.py --target device --mode matrix --device '<coredevice-id>' \
-  --app '/path/to/signed/FTPerfTestApp.app' --suite core
-
-# Execute an existing unstarted plan, or continue after disconnection.
+# Recover evidence for an already attempted historical matrix without replacing
+# its case identity or clearing unconfirmed SDK storage.
 python3 ios/tools/run.py --target device --mode matrix --resume '<matrix-dir>/matrix.json' \
   --device '<coredevice-id>' --app '/path/to/signed/FTPerfTestApp.app'
 
@@ -487,8 +488,9 @@ python3 ios/tools/run.py --target device --mode matrix --resume '<matrix-dir>/ma
 ```
 
 The plan pins configuration hashes, case IDs, baseline case IDs and launch UUIDs.
-Execution binds the device and signed app content. Resume verifies collected raw
-hashes and native scenario/configuration/rate/baseline identity before advancing.
+Historical execution binds the device and signed app content. Resume verifies
+collected raw hashes and native scenario/configuration/rate/baseline identity;
+it blocks advancement when whole-round delivery is unconfirmed.
 Each SDK case records the actual preceding baseline run ID. Case checkpoints live
 at `attempts/<launch_id>/launch.json`; runtime credentials are never saved in the
 matrix or passed through command arguments. Keep the same controlled HTTP workload
@@ -696,24 +698,23 @@ without printing values. Use an explicit workload ID identifying the fixture's
 response size and behavior for paired comparisons; endpoint presence alone cannot
 establish equivalence. Do not put private values in shell history or checked-in JSON.
 
-The default CLI invocation runs **one** scenario. `--full-comparison` instead
-runs the isolated host matrix and exports its aggregate report:
+The default CLI invocation runs **one** scenario. `--full-comparison` still names
+the isolated host matrix, but execution is gated on whole-round delivery evidence.
+Plan a matrix without device operations:
 
 ```sh
-python3 ios/tools/run.py --target simulator --full-comparison
+python3 ios/tools/run.py --target simulator --mode matrix --suite core --plan-only
 ```
 
-It accepts the same `FT_PERF_*` environment variables. The simulator matrix scheduler applies
-`repetitions` and `cooldown_seconds`, uses fresh installations, and pairs each SDK
-case with a baseline at the same rate. It stops on the first failed run.
-After all cases complete, it writes `aggregate/matrix_summary.json` and
-`aggregate/matrix_report.html` beside the matrix manifest.
+Plans apply `repetitions` and `cooldown_seconds` and pair each SDK case with a
+baseline at the same rate. Historical completed matrices retain their aggregate
+reports; new execution waits for a confirmed upload barrier.
 Physical-device scheduling uses `run.py --target device --mode matrix`; cooldown alone does not
 prove thermal recovery.
 
 ```sh
 python3 ios/tools/run.py --target simulator --mode matrix --plan-only
-python3 ios/tools/run.py --target simulator --mode matrix --duration-seconds 3 --warmup-seconds 1 --repetitions 1 --cooldown 0
+python3 ios/tools/run.py --target simulator --mode matrix --plan-only --duration-seconds 3 --warmup-seconds 1 --repetitions 1 --cooldown 0
 python3 ios/tools/run.py --target simulator --mode matrix --suite modules --plan-only
 python3 ios/tools/run.py --target simulator --mode matrix --suite sampling --plan-only
 python3 ios/tools/run.py --target simulator --mode matrix --suite storage --plan-only
@@ -763,10 +764,36 @@ Byte-valued table cells and memory overview values retain the original byte
 amount and append a binary-unit reading, for example `1,048,576 bytes (1 MiB)`.
 The same formatting applies to absolute byte deltas and Replay byte limits;
 percentages and sample counts retain their own units. Raw JSON remains numeric.
-The Android and host-side iOS/Cocos renderers share `report.css`, which is also
-bundled into the iOS app. App Full comparison reports use the shared offline language controls,
-overview cards, chart styling and section order: Stress Evidence, Resource
-Evidence, Compatibility, Raw Tables and Raw JSON. They include throughput,
+The Android and host-side iOS/Cocos HTML renderers, iOS in-app comparison HTML,
+and iOS/Cocos Word report use the eight-section order in
+`tools/perf/report_assets/sections.json`. The App comparison report includes
+recorded environment and case fields, with N/A for missing older data. Its
+per-case execution, measurement, delivery and verdict fields use the same
+conservative `report_core.js` normalization as host reports. It remains
+exploratory and full cross-format parity is not yet established. Measured resource averages, peaks,
+sample counts and coverage, repeated-run medians and ranges, and eligible
+scalar-pair differences now come from the same `tools/perf/report_core.js`
+source that host reports execute through Node. The App bundles it and evaluates
+it offline with JavaScriptCore; a missing core marks those summary values
+unavailable. Its frame table now uses the same measured-window FPS, slow-frame
+ratio and merged nearest-rank P95/P99 frame intervals as host reports, with
+coverage, valid interval count and missing-data reason. Shared contract checks now list measurement, build, environment
+and workload mismatches for each linked App pair. Shared strict-pair checks also
+list incomplete execution, invalid or unverified measurement, unverified
+delivery and missing or different versioned workload definitions. Shared
+identity checks also expose a wrong baseline link, non-baseline reference or
+unverified fresh-install cache isolation. Shared workload checks expose
+parameter or sampling-interval mismatches, missing or uncontrolled HTTP fixture
+identity and incomplete runs. Shared context checks list a different OS, device,
+engine/build, HTTP workload or initial thermal/power state. Its same-process deltas remain
+exploratory; strict acceptance still requires independent isolation and verified
+delivery. The bundled Replay control rule is exercised by an offline fixture;
+the current App Full comparison does not create Replay increment pairs. The Android and host-side
+iOS/Cocos renderers read
+`tools/perf/report_assets/report.css`, which is also bundled into the iOS app.
+Their SVG chart and metric-card primitives live beside that asset. App Full
+comparison reports use the shared offline language controls,
+overview cards and chart styling. They include throughput,
 completion ratio, API latency, resource comparisons and measured trends.
 The three-scenario charts share `tools/perf/ios_report_charts.json`, including
 series, colors, units and explanatory notes. The app also retains detailed
@@ -822,8 +849,9 @@ separate. Disk tables show first/last measured observations, growth and minimum
 free space. Directory growth is not SDK cache size or total writes. Process
 traffic, test HTTP body bytes and SDK uploaded/accepted counts remain distinct;
 unavailable observations are N/A. Wide tables scroll inside their containers.
-`raw/report.html` remains the original App output; new App builds use the same
-sections and assets as the desktop report. Raw JSON is never translated.
+`raw/report.html` remains the original App output; new App builds use shared
+assets, while the native report structure remains a migration gap. Raw JSON is
+never translated.
 
 Default output:
 
@@ -946,6 +974,55 @@ does not establish SDK acknowledgement or production backend ingestion, so
 `accepted_count` stays unavailable. The app itself cannot observe this external
 receiver and continues to mark upload evidence unavailable until host import.
 
+### External mitmproxy traffic observation for real uploads
+
+`ios/tools/mitmproxy_capture.py` is a maintained mitmdump addon that forwards
+traffic to Guance Dataway while writing sanitized SDK HTTP observations. It
+records endpoint class, validated run ID, HTTP body byte counts, timestamps and
+response codes. Bodies, headers, full URLs and tokens are never saved. Use a new
+ignored output path under `perf-results/ios/` for each capture:
+
+```sh
+FT_PERF_MITM_HOST="<Dataway hostname>" \
+FT_PERF_MITM_OUTPUT="$PWD/perf-results/ios/<capture-id>/sdk-flows.jsonl" \
+  mitmdump --quiet --set "confdir=$PWD/.tmp/android-ios-unification/mitmproxy" \
+    --mode regular --listen-host 127.0.0.1 --listen-port 8080 \
+    -s ios/tools/mitmproxy_capture.py
+```
+
+Set the dedicated simulator's HTTP/HTTPS proxy to this listener. For a physical
+device, bind mitmdump to the test host's reachable interface and set that
+device's Wi-Fi proxy to the host. Verify the client actually routes one tagged
+SDK request through the proxy before interpreting an empty capture. Local
+capture mode may be used only after a routing check; it did not capture traffic
+in the local CLI smoke checks. HTTPS inspection needs the mitmproxy CA trusted
+on a dedicated test device or simulator; remove that test-only trust after
+validation. The ignored `confdir` holds the test CA private key; do not copy it
+into reports. Do not disable SDK certificate validation or save an unredacted
+flow dump. See mitmproxy's official [proxy modes](https://docs.mitmproxy.org/stable/concepts/modes/)
+and [certificate guidance](https://docs.mitmproxy.org/stable/concepts/certificates/).
+
+Set `FT_PERF_DATAWAY_URL`, `FT_PERF_CLIENT_TOKEN` and `FT_PERF_RUM_APP_ID` in
+the launch environment using the **iOS Sample** application's settings. Keep
+them out of profiles, command logs, run artifacts and Git. Launch one SDK
+scenario with `ios/tools/run.py`, keep the proxy capture active through the
+upload tail, then import its sanitized observations into the exported run:
+
+```sh
+python3 tools/perf/ios_mitmproxy_evidence.py \
+  --capture perf-results/ios/<capture-id>/sdk-flows.jsonl \
+  --run-dir perf-results/ios/<output>/<run-id>
+python3 tools/perf/generate_report.py perf-results/ios/<output>/<run-id>
+```
+
+The HTML report shows tagged HTTP body traffic separately from the local
+receiver's receipts. Untagged Replay and automatic records, mixed-run flows,
+and bypassed traffic remain unattributed. HTTP 2xx is a proxy-observed response,
+not backend ingestion or whole-round completion. Verify this run's tagged events
+in the **iOS Sample** RUM viewer. Keep SDK storage and the next-round gate while
+whole-round delivery remains unconfirmed. Simulator results establish upload
+routing, not physical-device performance acceptance.
+
 Implementation references: [Apple getifaddrs](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/getifaddrs.3.html),
 [Apple transaction byte counts](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics/countofresponsebodybytesreceived),
 and [pinned SDK database layout](https://github.com/GuanceCloud/datakit-ios/blob/1.6.8-alpha.5/Sources/Core/DataManager/Storage/FTTrackerEventDBTool.m).
@@ -962,7 +1039,8 @@ Word analysis uses the same raw-data calculations and supports English (default)
 or Chinese. Use a Python runtime with the optional host dependency in
 `tools/perf/requirements-word.txt` (python-docx 1.2.0); HTML/JSON commands do not
 require it. In Codex desktop, use the bundled workspace Python runtime. The Chinese
-style uses Heiti SC; the document renderer needs an available CJK font.
+style uses Arial Unicode MS where available; document renderers need a CJK-capable
+font. The six workload chart titles and notes use the shared translation catalog.
 
 ```sh
 python3 tools/perf/generate_word_report.py --matrix <matrix.json> \
@@ -977,7 +1055,11 @@ Keep it with the DOCX for reproducibility. Individual inputs need an existing
 `baseline_run_id` link (or a previous paired report link); the exporter does not
 guess pairs. It lists excluded runs and returns a nonzero exit code if none are
 valid. The document does not issue G1 acceptance or infer optimal settings.
-Android retains its original Word exporter and templates.
+Explicitly completed workloads can contribute exploratory statistics even while
+delivery is pending. Workload completion does not confirm upload; interrupted
+work and failed exports remain excluded. Android's direct Word command now uses
+the shared model for versioned runs and retains its historical templates through
+`--legacy-layout`.
 
 ## Verification
 
@@ -1032,6 +1114,13 @@ Native runs now record a measurement contract and build identity. Resource means
 use measured-phase duration weights; headline CPU uses all recorded cores. Stress
 output separates sample, SDK call-fragment and HTTP durations, with scope, count and
 quantile method. Legacy api_call fields retain their platform-specific meaning.
+The host reports and offline App now interpret those recorded duration fields
+through the same `report_core.js` source. A legacy value is mapped only when its
+source fields exist; explicit scoped fields are retained. Collector quantile
+algorithms remain recorded evidence rather than recomputed from summary values.
+The same shared core aggregates report-level execution, measurement, delivery
+and verdict from normalized cases. A stored `pass` or `fail` claim, or a threshold
+version alone, remains inconclusive until versioned threshold evaluation is implemented.
 Legacy or mismatched runs remain readable but cannot establish isolated SDK overhead.
 
 App comparison CPU uses active-core normalization; displayed timings use ms.

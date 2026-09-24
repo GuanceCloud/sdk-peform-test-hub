@@ -1,0 +1,41 @@
+{
+  "cases": {
+    "explicit_ios": {"platform": "ios", "row": {
+      "measurement_contract_version": 1,
+      "sample_duration_scope": "producer_iteration_including_http", "sample_duration_count": 20,
+      "sample_duration_p95_ns": 9000000, "sample_duration_p99_ns": 12000000,
+      "sample_duration_quantile_method": "nearest_rank",
+      "sdk_api_duration_scope": "adapter_call_groups_excluding_http_wait", "sdk_api_duration_count": 40,
+      "sdk_api_duration_p95_ns": 3000000, "sdk_api_duration_quantile_method": "nearest_rank",
+      "http_duration_scope": "request_execution_through_response_body", "http_duration_count": 20,
+      "http_duration_p95_ns": 6000000, "http_duration_quantile_method": "nearest_rank"
+    }},
+    "legacy_android": {"platform": "android", "row": {
+      "value": 5, "api_call_p95_ns": 2000000000, "api_call_p99_ns": 4000000000
+    }},
+    "legacy_ios": {"platform": "ios", "row": {
+      "api_call_count": 12, "api_call_p95_ns": 5000000, "api_call_p99_ns": 8000000
+    }},
+    "missing": {"platform": "ios", "row": {}},
+    "explicit_without_version": {"platform": "ios", "row": {
+      "sdk_api_duration_scope": "recorded_adapter_call_groups", "sdk_api_duration_p95_ns": 7000000,
+      "api_call_p95_ns": 9000000
+    }},
+    "invalid_legacy": {"platform": "android", "row": {
+      "api_call_p95_ns": true, "api_call_count": null
+    }}
+  },
+  "expected": {
+    "explicit_ios": {"sample_duration": {"p95_ns": 9000000, "p99_ns": 12000000, "scope": "producer_iteration_including_http", "count": 20},
+      "sdk_api_duration": {"p95_ns": 3000000, "scope": "adapter_call_groups_excluding_http_wait", "count": 40},
+      "http_duration": {"p95_ns": 6000000, "scope": "request_execution_through_response_body", "count": 20}},
+    "legacy_android": {"sample_duration": {"p95_ns": 2000000000, "p99_ns": 4000000000, "scope": "legacy_producer_iteration_including_http", "count": 5, "quantile_method": "nearest_rank"},
+      "sdk_api_duration": {"p95_ns": null}},
+    "legacy_ios": {"sdk_api_duration": {"p95_ns": 5000000, "p99_ns": 8000000, "scope": "legacy_adapter_groups_excluding_http_wait", "count": 12, "quantile_method": "unrecorded"},
+      "sample_duration": {"p95_ns": null}},
+    "missing": {"sample_duration": {"p95_ns": null, "scope": null, "availability_reason": "Not collected with an explicit scope"},
+      "sdk_api_duration": {"p95_ns": null, "scope": null}, "http_duration": {"p95_ns": null, "scope": null}},
+    "explicit_without_version": {"sdk_api_duration": {"p95_ns": 7000000, "scope": "recorded_adapter_call_groups"}},
+    "invalid_legacy": {"sample_duration": {"p95_ns": null, "scope": null}}
+  }
+}

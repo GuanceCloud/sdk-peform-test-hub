@@ -21,6 +21,18 @@ def arguments(extra):
 
 
 class RunnerParityTests(unittest.TestCase):
+    def test_sampling_boundary_percentages_become_fractional_intent_arguments(self):
+        for percent, fraction in ((0, '0.0'), (25, '0.25'), (100, '1.0')):
+            with self.subTest(percent=percent):
+                args = arguments(['--log-sample-rate', str(percent),
+                                  '--trace-sample-rate', str(percent)])
+                command = android_runner.intent_arguments(args, android_runner.profile_for(args),
+                                                          'identity', {})
+                for key in ('log_sampling_rate', 'trace_sampling_rate'):
+                    index = command.index(key)
+                    self.assertEqual(command[index - 1], '--ef')
+                    self.assertEqual(command[index + 1], fraction)
+
     def test_defaults_match_ios_workload_and_modules(self):
         android = android_runner.profile_for(arguments([]))
         ios = json.loads((ROOT / 'ios/configs/native-default.json').read_text())
@@ -46,14 +58,28 @@ class RunnerParityTests(unittest.TestCase):
         self.assertEqual(value('log_sampling_rate'), '0.25')
         self.assertEqual(value('trace_sampling_rate'), '0.5')
         self.assertEqual(value('client_token'), '')
+        self.assertEqual(value('http_workload_id'), '')
         self.assertEqual(value('allow_destructive'), 'false')
+        self.assertEqual(value('enable_sdk_debug_log'), 'false')
+        self.assertEqual(value('target_simulator'), 'true')
+        args.target = 'device'
+        physical = android_runner.intent_arguments(args, profile, 'identity', {})
+        self.assertEqual(physical[physical.index('target_simulator') + 1], 'false')
+
+    def test_android_controlled_http_fixture_identity_reaches_the_host(self):
+        args = arguments([])
+        profile = android_runner.profile_for(args)
+        environment = {'FT_PERF_HTTP_WORKLOAD_ID': 'fixture-v1:stable'}
+        android_runner.validate_connection(profile, environment)
+        command = android_runner.intent_arguments(args, profile, 'identity', environment)
+        self.assertEqual(command[command.index('http_workload_id') + 1], 'fixture-v1:stable')
 
     def test_ios_and_android_receive_identical_workload_overrides(self):
         sys.path.insert(0, str(ROOT / 'ios/tools'))
         spec = importlib.util.spec_from_file_location('ios_parity_adapter', ROOT / 'ios/tools/run.py')
         ios = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(ios)
-        options = ['--mode', 'compare', '--repetitions', '1', '--duration-seconds', '65',
+        options = ['--mode', 'matrix', '--suite', 'core', '--plan-only', '--repetitions', '1', '--duration-seconds', '65',
                    '--warmup-seconds', '2', '--cooldown-seconds', '0', '--light-rate', '30',
                    '--medium-rate', '100', '--threads', '4', '--log-sample-rate', '25', '--trace-sample-rate', '50']
         android = android_runner.profile_for(arguments(options))
@@ -73,7 +99,8 @@ class RunnerParityTests(unittest.TestCase):
             path = Path(temporary) / 'profile.json'
             path.write_text(json.dumps(profile))
             for extra in (['--profile', str(path)], ['--warmup-seconds', '61'],
-                          ['--mode', 'matrix'], ['--mode', 'network'], ['--fresh-install']):
+                          ['--mode', 'matrix'], ['--mode', 'network'], ['--mode', 'compare'],
+                          ['--fresh-install']):
                 with patch.object(android_runner, 'adb') as adb, patch('sys.stderr', new_callable=io.StringIO):
                     with self.assertRaises(SystemExit):
                         android_runner.main(['--target', 'simulator', '--device', 'emulator-5554', *extra])
@@ -100,19 +127,46 @@ class RunnerParityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             (directory / 'run.json').write_text(json.dumps({'run_id': 'fixture', 'platform': 'android', 'config': {}}))
-            (directory / 'summary.json').write_text(json.dumps({'status': 'completed'}))
+            (directory / 'summary.json').write_text(json.dumps({'status': 'completed', 'delivery_status': 'pending'}))
             (directory / 'stress.jsonl').write_text('\n'.join(json.dumps(row) for row in rows))
             with patch('sys.stdout', new_callable=io.StringIO):
-                self.assertEqual(report.main([str(directory)]), 0)
+                self.assertEqual(report.main([str(directory), '--legacy-layout']), 0)
             rendered = (directory / 'report.html').read_text()
+            self.assertIn('SDK delivery is unconfirmed', rendered)
             for row in rows:
                 self.assertIn(row['case_id'], rendered)
+
+    def test_android_report_labels_sdk_api_arguments_without_claiming_ingestion(self):
+        path = ROOT / 'android/ft-perf-test-app/tools/perf/generate_perf_report.py'
+        spec = importlib.util.spec_from_file_location('android_applied_report', path)
+        report = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(report)
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / 'run.json').write_text(json.dumps({'run_id': 'fixture', 'platform': 'android', 'config': {}}))
+            (directory / 'summary.json').write_text(json.dumps({'run_id': 'fixture', 'status': 'upload_pending',
+                                                                  'delivery_status': 'pending'}))
+            applied = {'schema_version': 1, 'run_id': 'fixture',
+                       'evidence_level': 'api_calls_returned_no_sdk_internal_readback',
+                       'FTSDKConfig': {'debug': False}, 'whole_round_delivery_confirmed': False}
+            (directory / 'sdk_applied_config.json').write_text(json.dumps(applied))
+            with patch('sys.stdout', new_callable=io.StringIO):
+                self.assertEqual(report.main([str(directory), '--legacy-layout']), 0)
+            rendered = (directory / 'report.html').read_text()
+            self.assertIn('SDK public API call evidence', rendered)
+            self.assertIn('api_calls_returned_no_sdk_internal_readback', rendered)
+            self.assertIn('backend ingestion are unverified', rendered)
+            applied['run_id'] = 'other'
+            (directory / 'sdk_applied_config.json').write_text(json.dumps(applied))
+            with patch('sys.stderr', new_callable=io.StringIO):
+                self.assertEqual(report.main([str(directory), '--legacy-layout']), 1)
 
     def test_connection_validation_matches_ios_requirements(self):
         profile = android_runner.profile_for(arguments([]))
         for environment in ({'FT_PERF_HTTP_URL': ''}, {'FT_PERF_DATAWAY_URL': 'https://collector.test'},
                             {'FT_PERF_RUM_APP_ID': ''}, {'FT_PERF_HTTP_URL': 'file:///tmp/data'},
-                            {'FT_PERF_DATAWAY_URL': 'https://one.test', 'FT_PERF_DATAKIT_URL': 'https://two.test'}):
+                            {'FT_PERF_DATAWAY_URL': 'https://one.test', 'FT_PERF_DATAKIT_URL': 'https://two.test'},
+                            {'FT_PERF_HTTP_WORKLOAD_ID': 'bad fixture/with spaces'}):
             with self.assertRaises(ValueError):
                 android_runner.validate_connection(profile, environment)
         android_runner.validate_connection(profile, {})
@@ -128,6 +182,18 @@ class RunnerParityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'report.html'):
                 report.build_placeholder_values(directory, 'en')
 
+    def test_word_template_rejects_pending_sdk_delivery(self):
+        path = ROOT / 'android/ft-perf-test-app/tools/perf/generate_perf_word_report.py'
+        spec = importlib.util.spec_from_file_location('android_word_pending', path)
+        report = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(report)
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / 'run.json').write_text('{"mode":"single"}')
+            (directory / 'summary.json').write_text('{"status":"completed","delivery_status":"pending"}')
+            with self.assertRaisesRegex(ValueError, 'cannot represent partial traffic'):
+                report.build_placeholder_values(directory, 'en')
+
     def test_android_launch_uses_stdin_and_pulls_exact_launch(self):
         with tempfile.TemporaryDirectory() as temporary:
             launch = '11111111-2222-3333-4444-555555555555'
@@ -136,13 +202,13 @@ class RunnerParityTests(unittest.TestCase):
                 if 'getprop' in command:
                     text = '1'
                 if 'input_text' in kwargs:
-                    self.assertIn('--es mode compare', kwargs['input_text'])
+                    self.assertIn('--es mode single', kwargs['input_text'])
                     self.assertIn(launch, kwargs['input_text'])
                     self.assertIn('secret value', kwargs['input_text'])
                     self.assertNotIn('secret value', str(command))
                 if 'cat' in command:
                     self.assertIn(launch, command[-1])
-                    text = json.dumps({'run_id': launch, 'status': 'completed'})
+                    text = json.dumps({'run_id': launch, 'status': 'completed', 'delivery_status': 'not_required'})
                 if 'pull' in command:
                     self.assertTrue(command[1].endswith('/' + launch))
                 return argparse.Namespace(returncode=0, stdout=text, stderr='')
@@ -151,10 +217,39 @@ class RunnerParityTests(unittest.TestCase):
                  patch.dict(android_runner.os.environ, {'FT_PERF_CLIENT_TOKEN': 'secret value'}, clear=True), \
                  patch('sys.stdout', new_callable=io.StringIO):
                 self.assertEqual(android_runner.main(['--target', 'simulator', '--device', 'selected',
-                    '--mode', 'compare', '--repetitions', '1', '--output', temporary]), 0)
+                    '--mode', 'single', '--scenario', 'sdk_light', '--output', temporary]), 0)
             manifest = (Path(temporary) / launch / 'launch.json').read_text()
             self.assertNotIn('secret value', manifest)
             self.assertEqual(json.loads(manifest)['status'], 'completed')
+            self.assertEqual(json.loads(manifest)['delivery_status'], 'not_required')
+            resolution = json.loads((Path(temporary) / launch / 'resolved-config.json').read_text())
+            self.assertNotIn('secret value', json.dumps(resolution))
+            self.assertEqual(resolution['resolved_config']['workload']['thread_count'], 2)
+            self.assertEqual(resolution['config_sources']['workload.repetitions'], 'shared_default')
+            self.assertIsNone(resolution['applied_config'])
+
+    def test_android_launch_reports_unconfirmed_delivery(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            launch = '11111111-2222-3333-4444-555555555555'
+            def reply(serial, *command, **kwargs):
+                response = ''
+                if 'getprop' in command:
+                    response = '1'
+                if 'cat' in command:
+                    response = json.dumps({'run_id': launch, 'status': 'upload_pending',
+                                           'workload_status': 'completed', 'delivery_status': 'pending'})
+                return argparse.Namespace(returncode=0, stdout=response, stderr='')
+            with patch.object(android_runner, 'adb', side_effect=reply), \
+                 patch.object(android_runner.uuid, 'uuid4', return_value=launch), \
+                 patch.object(android_runner.subprocess, 'run', return_value=argparse.Namespace(returncode=0)) as report, \
+                 patch('sys.stdout', new_callable=io.StringIO):
+                self.assertEqual(android_runner.main(['--target', 'simulator', '--device', 'selected',
+                    '--mode', 'single', '--scenario', 'sdk_light', '--output', temporary]), 1)
+                self.assertIn('tools/perf/generate_report.py', report.call_args.args[0][1])
+            manifest = json.loads((Path(temporary) / launch / 'launch.json').read_text())
+            self.assertEqual(manifest['status'], 'upload_pending')
+            self.assertEqual(manifest['workload_status'], 'completed')
+            self.assertEqual(manifest['delivery_status'], 'pending')
 
 
 if __name__ == '__main__':

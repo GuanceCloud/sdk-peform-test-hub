@@ -1,0 +1,64 @@
+{
+  "fixture_only": true,
+  "input": {
+    "profile": {
+      "schema_version": 1,
+      "profile_id": "synthetic-ios-tier-a",
+      "version": "fixture-v1",
+      "target": {"platform": "ios", "device_tier": "tier-a", "device_models": ["Fixture Phone"]},
+      "cases": {
+        "sdk_light": {
+          "delivery_policy": "confirmed",
+          "comparison_required": true,
+          "rules": [
+            {
+              "metric_id": "throughput_ratio",
+              "definition": {
+                "version": "1",
+                "unit": "ratio",
+                "scope": "measured_workload_completion",
+                "method": "median_of_independent_rounds"
+              },
+              "operator": "min",
+              "limit": 0.95,
+              "min_valid_count": 3,
+              "min_coverage_ms_per_run": 54000
+            }
+          ]
+        }
+      }
+    },
+    "target": {
+      "platform": "ios",
+      "device_tier": "tier-a",
+      "device_model": "Fixture Phone",
+      "target_kind": "physical",
+      "simulator": false,
+      "build_type": "release",
+      "synthetic": false,
+      "isolation": "fresh_process_clean_storage"
+    },
+    "cases": {
+      "sdk_light": {
+        "status": {"execution": "completed", "measurement": "valid", "delivery": "confirmed"},
+        "comparison_eligible": true,
+        "metrics": {
+          "throughput_ratio": {
+            "median": 0.97,
+            "min": 0.96,
+            "max": 0.98,
+            "count": 3,
+            "round_ids": ["fixture-round-a", "fixture-round-b", "fixture-round-c"],
+            "minimum_run_coverage_ms": 60000,
+            "definition": {
+              "version": "1",
+              "unit": "ratio",
+              "scope": "measured_workload_completion",
+              "method": "median_of_independent_rounds"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,123 @@
+"""Same-input model checks across single, grouped, Word and specialized reports."""
+import json
+import unittest
+
+from generate_ios_network_report import generate as generate_network
+from generate_matrix_report import summarize
+from generate_report import generate
+from generate_word_report import build_analysis
+from test_matrix_report import MatrixReportTests
+
+
+class ReportEntryParityTests(unittest.TestCase):
+    def setUp(self):
+        self.fixtures = MatrixReportTests()
+        self.fixtures.setUp()
+
+    def tearDown(self):
+        self.fixtures.tearDown()
+
+    def run_fixture(self, platform, name, *, pending=False, invalid=False, missing_cpu=False,
+                    baseline=None, cpu=10, compatibility_failed=False):
+        def configure(run):
+            run['platform'] = platform
+            run['native_platform'] = 'android' if platform == 'android' else 'ios'
+            run['evidence_kind'] = 'synthetic_report_fixture'
+            if platform == 'android':
+                run['config'].update(scenario='baseline', baseline_rate_per_second=20)
+
+        path = self.fixtures.run_fixture(name, cpu=cpu, baseline=baseline, changes=configure)
+        if platform == 'android' and baseline:
+            run = json.loads((path / 'run.json').read_text())
+            run['config'].update(scenario='sdk_light', light_rate_per_second=20)
+            (path / 'run.json').write_text(json.dumps(run))
+        if pending:
+            (path / 'summary.json').write_text(json.dumps({
+                'run_id': name, 'status': 'upload_pending',
+                'workload_status': 'completed', 'delivery_status': 'pending'}))
+        if invalid:
+            event = json.loads((path / 'stress.jsonl').read_text())
+            event['duration_ms'] = 500
+            (path / 'stress.jsonl').write_text(json.dumps(event) + '\n')
+        if missing_cpu:
+            sample = json.loads((path / 'resource_samples.jsonl').read_text())
+            sample.pop('cpu_process_pct_total')
+            (path / 'resource_samples.jsonl').write_text(json.dumps(sample) + '\n')
+        if compatibility_failed:
+            (path / 'compatibility.jsonl').write_text(json.dumps({
+                'run_id': name, 'case_id': 'fixture.probe', 'status': 'failed'}) + '\n')
+        return path
+
+    def test_status_and_metric_facts_agree_for_native_and_framework_runs(self):
+        for platform in ('android', 'ios', 'cocos'):
+            for variant in ('valid', 'pending', 'invalid', 'missing_cpu'):
+                with self.subTest(platform=platform, variant=variant):
+                    path = self.run_fixture(platform, f'{platform}-{variant}',
+                                            pending=variant == 'pending',
+                                            invalid=variant == 'invalid',
+                                            missing_cpu=variant == 'missing_cpu')
+                    single = generate(path)
+                    grouped = summarize([path], allowed_platforms=('android', 'ios', 'cocos'))
+                    word = build_analysis([path])
+                    row = (grouped['runs'] or grouped['excluded'])[0]
+                    self.assertEqual(single['status_dimensions'], row['status_dimensions'])
+                    self.assertEqual(grouped['report_status'], word['report_status'])
+                    if variant == 'invalid':
+                        self.assertEqual(single['status_dimensions']['measurement'], 'invalid')
+                        self.assertFalse(grouped['runs'])
+                    else:
+                        self.assertEqual(grouped['groups'][0]['valid_repetitions'], 1)
+                        expected = single['resource_statistics']['cpu_process_pct_total']['avg']
+                        self.assertEqual(row['metrics']['cpu_process_pct_total'], expected)
+                        self.assertEqual(word['groups'][0]['metrics']['cpu_process_pct_total']['median'], expected)
+                        self.assertEqual(row['metrics']['actual_rate_per_second'],
+                                         single['throughput_provenance'][0]['actual_rate_per_second'])
+                        if variant == 'missing_cpu':
+                            self.assertIsNone(expected)
+
+    def test_network_report_preserves_grouped_invalid_status(self):
+        path = self.run_fixture('ios', 'ios-network-invalid', invalid=True)
+        matrix = self.fixtures.root / 'network-matrix.json'
+        matrix.write_text(json.dumps({'cases': [{'run_dir': str(path)}]}))
+        output = self.fixtures.root / 'network-output'
+        generate_network(matrix, output, lang='en')
+        grouped = summarize([path])
+        network = json.loads((output / 'network_summary.json').read_text())
+        self.assertEqual(network['status_dimensions_by_run'][path.name],
+                         grouped['excluded'][0]['status_dimensions'])
+        self.assertEqual(network['report_status'], grouped['report_status'])
+        self.assertEqual(network['status_dimensions_by_run'][path.name]['measurement'], 'invalid')
+
+    def test_matched_pair_and_repetitions_use_the_same_raw_values(self):
+        baseline = self.run_fixture('ios', 'ios-off', cpu=10)
+        current = self.run_fixture('ios', 'ios-on', baseline='ios-off', cpu=14)
+        other = self.run_fixture('ios', 'ios-on-2', baseline='ios-off', cpu=18)
+        # The second SDK run shares a baseline, so the median is exploratory;
+        # it does not create a second independent baseline.
+        single = generate(current, baseline)
+        grouped = summarize([baseline, current, other])
+        word = build_analysis([baseline, current, other])
+        by_id = {row['run_id']: row for row in grouped['runs']}
+        self.assertEqual(single['comparison']['eligible'], by_id['ios-on']['pair']['eligible'])
+        self.assertEqual(single['comparison']['baseline_run_id'], by_id['ios-on']['pair']['baseline_run_id'])
+        self.assertEqual(single['comparison']['deltas']['cpu_process_pct_total']['absolute'],
+                         by_id['ios-on']['pair']['metrics']['cpu_process_pct_total_delta'])
+        sdk_group = next(group for group in grouped['groups'] if group['conditions']['scenario'] == 'sdk_light')
+        word_group = next(group for group in word['groups'] if group['conditions']['scenario'] == 'sdk_light')
+        self.assertEqual(sdk_group['metrics']['cpu_process_pct_total'],
+                         {'median': 16, 'min': 14, 'max': 18, 'count': 2})
+        self.assertEqual(word_group['metrics'], sdk_group['metrics'])
+        self.assertEqual(sdk_group['independent_baselines'], 1)
+
+    def test_compatibility_failure_invalidates_all_applicable_models(self):
+        path = self.run_fixture('cocos', 'cocos-compat-failed', compatibility_failed=True)
+        single = generate(path)
+        grouped = summarize([path])
+        word = build_analysis([path])
+        self.assertEqual(single['status_dimensions']['measurement'], 'invalid')
+        self.assertEqual(single['status_dimensions'], grouped['excluded'][0]['status_dimensions'])
+        self.assertEqual(single['status_dimensions'], word['excluded'][0]['status_dimensions'])
+
+
+if __name__ == '__main__':
+    unittest.main()

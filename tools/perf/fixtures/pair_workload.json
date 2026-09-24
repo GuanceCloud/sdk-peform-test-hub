@@ -1,0 +1,60 @@
+{
+  "pairs": {
+    "matching": {
+      "kind": "sdk_total",
+      "current": {
+        "run": {"config": {"rate_per_second": 20, "thread_count": 2, "enable_log": true, "enable_rum": false, "enable_trace": true, "duration_seconds": 60}, "requested_config": {"measurement": {"sample_interval_ms": 1000}}},
+        "summary": {"status": "completed"}
+      },
+      "reference": {
+        "run": {"config": {"rate_per_second": 20, "thread_count": 2, "enable_log": true, "enable_rum": false, "enable_trace": true, "duration_seconds": 60}, "requested_config": {"measurement": {"sample_interval_ms": 1000}}},
+        "summary": {"status": "completed"}
+      }
+    },
+    "completed_pending_upload": {
+      "kind": "sdk_total",
+      "current": {
+        "run": {"config": {"rate_per_second": 20, "thread_count": 2, "enable_log": true, "enable_rum": false, "enable_trace": true, "duration_seconds": 60}, "requested_config": {"measurement": {"sample_interval_ms": 1000}}},
+        "summary": {"status": "upload_pending", "workload_status": "completed", "delivery_status": "pending"}
+      },
+      "reference": {
+        "run": {"config": {"rate_per_second": 20, "thread_count": 2, "enable_log": true, "enable_rum": false, "enable_trace": true, "duration_seconds": 60}, "requested_config": {"measurement": {"sample_interval_ms": 1000}}},
+        "summary": {"status": "completed"}
+      }
+    },
+    "mismatched_parameters": {
+      "kind": "sdk_total",
+      "current": {
+        "run": {"config": {"rate_per_second": 80, "thread_count": 2, "enable_log": true, "enable_rum": false, "enable_trace": true, "duration_seconds": 60}, "requested_config": {"measurement": {"sample_interval_ms": 5000}}},
+        "summary": {"status": "completed"}
+      },
+      "reference": {
+        "run": {"config": {"rate_per_second": 20, "thread_count": 2, "enable_log": true, "enable_rum": false, "enable_trace": true, "duration_seconds": 60}, "requested_config": {"measurement": {"sample_interval_ms": 1000}}},
+        "summary": {"status": "completed"}
+      }
+    },
+    "uncontrolled_http": {
+      "kind": "sdk_total",
+      "current": {
+        "run": {"config": {"rate_per_second": 20, "thread_count": 2, "enable_log": true, "enable_rum": true, "enable_trace": true, "duration_seconds": 60}, "requested_config": {"measurement": {"sample_interval_ms": 1000}}, "http_workload_id": "uncontrolled_public_response", "workload_definition": {"schema_version": 1, "http_fixture_id": "controlled-512"}},
+        "summary": {"status": "completed"}
+      },
+      "reference": {
+        "run": {"config": {"rate_per_second": 20, "thread_count": 2, "enable_log": true, "enable_rum": true, "enable_trace": true, "duration_seconds": 60}, "requested_config": {"measurement": {"sample_interval_ms": 1000}}, "http_workload_id": "controlled-512", "workload_definition": {"schema_version": 1, "http_fixture_id": "controlled-512"}},
+        "summary": {"status": "completed"}
+      }
+    },
+    "missing_and_interrupted": {
+      "kind": "sdk_total",
+      "current": {"run": {"config": {"enable_rum": true}}, "summary": {"status": "interrupted"}},
+      "reference": {"run": {"config": {"enable_rum": true}}, "summary": {"status": "completed"}}
+    }
+  },
+  "expected": {
+    "matching": {"reasons": [], "strict_reasons": []},
+    "completed_pending_upload": {"reasons": [], "strict_reasons": []},
+    "mismatched_parameters": {"reasons": ["Different or missing workload rate_per_second", "Different or missing measurement sample interval"], "strict_reasons": []},
+    "uncontrolled_http": {"reasons": ["Public HTTP response is not a controlled workload fixture"], "strict_reasons": ["Current workload fixture definition does not match its run identity"]},
+    "missing_and_interrupted": {"reasons": ["Different or missing workload rate_per_second", "Different or missing workload thread_count", "Different or missing workload enable_log", "Different or missing workload enable_trace", "Different or missing workload duration_seconds", "Different or missing measurement sample interval", "HTTP workload identity not recorded", "Both runs must be completed"], "strict_reasons": []}
+  }
+}

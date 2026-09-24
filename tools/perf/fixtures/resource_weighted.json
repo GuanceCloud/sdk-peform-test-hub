@@ -1,0 +1,17 @@
+{
+  "rows": [
+    {"phase": "measured", "sample_interval_ms": 1000, "cpu": 10},
+    {"phase": "measured", "sample_interval_ms": 3000, "cpu": 0},
+    {"phase": "measured", "sample_interval_ms": 1000, "cpu": null,
+      "metric_availability": {"missing": {"reason": "collector unavailable"}}},
+    {"phase": "warmup", "sample_interval_ms": 9000, "cpu": 100},
+    {"phase": "measured", "sample_interval_ms": 1000, "cpu": -1},
+    {"phase": "measured", "sample_interval_ms": 1000, "cpu": true}
+  ],
+  "keys": ["cpu", "missing"],
+  "expected": {
+    "cpu": {"avg": 2.5, "max": 10, "coverage_ms": 4000, "sample_count": 2},
+    "missing": {"avg": null, "max": null, "coverage_ms": 0, "sample_count": 0,
+      "availability_reason": "collector unavailable"}
+  }
+}

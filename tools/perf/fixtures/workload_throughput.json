@@ -1,0 +1,21 @@
+{
+  "fixture_only": true,
+  "cases": {
+    "completed": {"target_rate_per_second": 20, "event": {"duration_ms": 4000, "sample_completed_count": 64, "value": 80, "completed_rate_per_second": 999}},
+    "zero_completed": {"target_rate_per_second": 20, "event": {"duration_ms": 4000, "sample_completed_count": 0, "value": 80}},
+    "legacy_value": {"target_rate_per_second": 20, "event": {"duration_ms": 4000, "value": 80}},
+    "legacy_sample_count": {"target_rate_per_second": 20, "event": {"duration_ms": 4000, "sample_count": 80}},
+    "missing_count": {"target_rate_per_second": 20, "event": {"duration_ms": 4000}},
+    "missing_duration": {"target_rate_per_second": 20, "event": {"sample_completed_count": 80}},
+    "missing_target": {"event": {"duration_ms": 4000, "sample_completed_count": 80}}
+  },
+  "expected": {
+    "completed": {"actual_rate_per_second": 16, "throughput_ratio": 0.8, "count_source": "sample_completed_count", "rate_availability_reason": null, "ratio_availability_reason": null},
+    "zero_completed": {"actual_rate_per_second": 0, "throughput_ratio": 0, "count_source": "sample_completed_count", "rate_availability_reason": null, "ratio_availability_reason": null},
+    "legacy_value": {"actual_rate_per_second": 20, "throughput_ratio": 1, "count_source": "legacy_attempted_value", "rate_availability_reason": null, "ratio_availability_reason": null},
+    "legacy_sample_count": {"actual_rate_per_second": 20, "throughput_ratio": 1, "count_source": "legacy_attempted_sample_count", "rate_availability_reason": null, "ratio_availability_reason": null},
+    "missing_count": {"actual_rate_per_second": null, "throughput_ratio": null, "count_source": null, "rate_availability_reason": "Completed or legacy attempted sample count unavailable", "ratio_availability_reason": "Actual workload rate unavailable"},
+    "missing_duration": {"actual_rate_per_second": null, "throughput_ratio": null, "count_source": "sample_completed_count", "rate_availability_reason": "Measured workload duration unavailable", "ratio_availability_reason": "Actual workload rate unavailable"},
+    "missing_target": {"actual_rate_per_second": 20, "throughput_ratio": null, "count_source": "sample_completed_count", "rate_availability_reason": null, "ratio_availability_reason": "Target workload rate unavailable"}
+  }
+}

@@ -128,16 +128,22 @@ def frame_specs(panel):
 
 def frame_rows(rows):
     """Derive chart values on copies; missing frame counts never imply zero jank."""
-    from generate_report import percentile
+    from portable_report_core import frame_timings
+    copied = [dict(source) for source in rows]
+    summaries = frame_timings({str(index): [row]
+                               for index, row in enumerate(copied)})
     result = []
-    for source in rows:
-        row = dict(source)
-        count, duration, slow = (row.get(k) for k in ('frame_count', 'foreground_duration_ms', 'slow_frame_count'))
+    for index, row in enumerate(copied):
+        count, duration = (row.get(k) for k in ('frame_count', 'foreground_duration_ms'))
         valid = finite(count) and count >= 0 and finite(duration) and duration > 0
-        row['render_fps'] = count*1000/duration if valid else None
-        row['slow_frame_ratio_pct'] = slow*100/count if valid and count > 0 and finite(slow) and 0 <= slow <= count else None
-        intervals = [v for v in row.get('frame_times_ms', []) if finite(v) and v > 0]
-        row['frame_time_p99_ms'] = percentile(intervals, .99)
+        summary = summaries[str(index)]
+        row['render_fps'] = summary['render_fps']
+        ratio = summary['slow_frame_ratio']
+        row['slow_frame_ratio_pct'] = ratio * 100 if ratio is not None else None
+        row['frame_time_p95_ms'] = summary['frame_time_p95_ms']
+        row['frame_time_p99_ms'] = summary['frame_time_p99_ms']
+        row['frame_interval_count'] = summary['frame_interval_count']
+        row['frame_time_quantile_method'] = summary['frame_time_quantile_method']
         # Historical Cocos samples did not record their wall-clock interval.
         # Use only the explicitly recorded foreground window as fallback.
         if 'sample_interval_ms' not in row:

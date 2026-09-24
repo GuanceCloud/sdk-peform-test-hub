@@ -1,0 +1,14 @@
+{
+  "series": {
+    "even": [3, 1, 4, 2],
+    "odd_with_zero": [5, 0, -2],
+    "missing": [null, true, false],
+    "paired_delta": [-4, 0, 2, null]
+  },
+  "expected": {
+    "even": {"median": 2.5, "min": 1, "max": 4, "count": 4},
+    "odd_with_zero": {"median": 0, "min": -2, "max": 5, "count": 3},
+    "missing": {"median": null, "min": null, "max": null, "count": 0},
+    "paired_delta": {"median": 0, "min": -4, "max": 2, "count": 3}
+  }
+}
