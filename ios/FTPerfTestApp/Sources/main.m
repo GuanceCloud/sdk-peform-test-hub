@@ -224,8 +224,8 @@
     for (NSURL *directory in RunStore.history) {
         NSData *data = [NSData dataWithContentsOfURL:[directory URLByAppendingPathComponent:@"summary.json"]];
         NSDictionary *summary = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-        if ([summary[@"status"] isEqual:@"upload_pending"] || [summary[@"upload_completion"][@"status"] isEqual:@"unverified"]) {
-            [self startError:@"A previous run is awaiting upload verification. Its SDK storage is retained; do not start another test or reinstall until delivery is resolved."]; return;
+        if ([summary[@"status"] isEqual:@"upload_pending"] || [summary[@"upload_completion"][@"status"] isEqual:@"unverified"] || [summary[@"upload_completion"][@"next_round_blocked"] boolValue]) {
+            [self startError:@"A previous run has unfinished or failed uploads. Its SDK storage is retained; inspect the upload boundary and error records before another test."]; return;
         }
     }
     NSError *error; if (![self.config validateConnection:&error]) { [self startError:error.localizedDescription]; return; }
@@ -317,10 +317,11 @@
         self.resultSummary.text = [self.resultSummary.text stringByAppendingFormat:@"\n%lu SDK HTTP 400 responses; response details are saved in the report.", (unsigned long)uploadErrors];
     }
     self.resultButton.hidden = NO;
-    if ([status isEqual:@"upload_pending"]) {
-        self.stateLabel.text = @"Upload drain timed out";
+    NSDictionary *uploadBoundary = summary[@"upload_completion"];
+    if ([status isEqual:@"upload_pending"] || [uploadBoundary[@"next_round_blocked"] boolValue]) {
+        self.stateLabel.text = [uploadBoundary[@"status"] isEqual:@"failed"] ? @"Upload failed" : @"Upload drain incomplete";
         self.stateLabel.textColor = UIColor.systemOrangeColor;
-        self.status.text = @"Workload ended, but SDK queues did not empty within the wait period. Storage is retained; inspect the upload drain and HTTP error records.";
+        self.status.text = uploadBoundary[@"reason"] ?: @"Workload ended, but SDK uploads did not settle. Storage is retained; inspect the upload drain and HTTP error records.";
         self.startButton.enabled = NO;
     }
     UIButtonConfiguration *configuration = self.startButton.configuration; configuration.title = @"Start another test"; self.startButton.configuration = configuration;

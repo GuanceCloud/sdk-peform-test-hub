@@ -56,6 +56,7 @@ class PerfTestRunner {
     enum Mode {
         ALL,
         COMPATIBILITY,
+        RECOVERY,
         COMPARE,
         SINGLE,
         STRESS
@@ -83,6 +84,11 @@ class PerfTestRunner {
     private SdkTrafficMonitor sdkTraffic;
     private boolean sdkDeliveryPending;
     private boolean priorDeliveryBlocked;
+    private boolean recovering;
+    private static final AtomicInteger PROCESS_RUNS = new AtomicInteger();
+    private final String processLaunchId = java.util.UUID.randomUUID().toString();
+    private JSONObject processBoundary;
+    private JSONObject uploadCompletion;
 
     PerfTestRunner(Context context, PerfConfig config, Listener listener) {
         this.appContext = context.getApplicationContext();
@@ -117,7 +123,9 @@ class PerfTestRunner {
         RunStore store = null;
         ResourceSampler resourceSampler = null;
         sdkDeliveryPending = false;
+        recovering = mode == Mode.RECOVERY;
         priorDeliveryBlocked = false;
+        uploadCompletion = null;
         long startMs = System.currentTimeMillis();
         int compatibilityTotal = 0;
         int compatibilityPassed = 0;
@@ -134,17 +142,19 @@ class PerfTestRunner {
             }
             store = new RunStore(appContext, runId);
             if (mode == Mode.ALL || mode == Mode.STRESS || mode == Mode.COMPARE) {
-                throw new IllegalStateException("Sequential Android rounds require whole-round SDK delivery confirmation; run one scenario at a time");
+                throw new IllegalStateException("Use the host --mode compare workflow for fresh-process paired rounds");
             }
             try {
-                RunStore.requireNoPendingSdkDelivery(appContext);
+                if (!recovering) RunStore.requireNoPendingSdkDelivery(appContext);
             } catch (IOException pending) {
                 priorDeliveryBlocked = true;
                 throw pending;
             }
-            if (FTSdk.get() != null) {
+            if (PROCESS_RUNS.incrementAndGet() != 1 || FTSdk.get() != null) {
                 throw new IllegalStateException("An SDK instance is still active; its previous-round delivery cannot be verified");
             }
+            processBoundary = recovering ? store.beginRecovery(appContext, config)
+                    : store.beginRound(appContext, processLaunchId);
             listener.onRunStarted(runId, store.getRunDir());
             writeRunStart(store, mode, startMs);
 
@@ -156,6 +166,8 @@ class PerfTestRunner {
             sdkTraffic.start(appContext);
             listener.onProgress(sdkTraffic.isActive() ? "SDK traffic diagnostics enabled (HTTP body bytes)"
                     : "SDK traffic diagnostics unavailable; see sdk_diagnostics.json");
+
+            if (recovering) installSdk(store);
 
             if (mode == Mode.ALL || mode == Mode.COMPATIBILITY) {
                 resourceSampler.setScenario("compatibility");
@@ -175,13 +187,21 @@ class PerfTestRunner {
                 stressGenerated = stress[1];
             }
 
+            resourceSampler.setPhase("drain");
+            listener.onProgress("Workload ended; observing SDK queues (up to 120 seconds)");
+            uploadCompletion = sdkDeliveryPending ? UploadDrain.drain(config, sdkTraffic, store)
+                    : new JSONObject().put("version", 3).put("run_id", store.getRunId())
+                        .put("policy", "preserved_storage_queue_drain_v1").put("status", "not_required")
+                        .put("sdk_storage_retained", true).put("safe_to_clear_sdk_storage", false)
+                        .put("next_round_blocked", false).put("reason", "SDK was not initialized for this baseline");
+            store.finishRound(appContext, sdkDeliveryPending, uploadCompletion);
             resourceSampler.setScenario("finishing");
             long endMs = System.currentTimeMillis();
             JSONObject resourceSummary = resourceSampler.stopAndBuildSummary();
             store.writeJson("resource_summary.json", resourceSummary);
             JSONObject summary = new JSONObject();
             summary.put("run_id", store.getRunId());
-            summary.put("status", stopRequested.get() ? "stopped" : sdkDeliveryPending ? "upload_pending" : "completed");
+            summary.put("status", stopRequested.get() ? "stopped" : uploadsSettled() ? "completed" : "failed");
             summary.put("workload_status", stopRequested.get() ? "stopped" : "completed");
             addDeliveryBoundary(summary);
             summary.put("start_time_ms", startMs);
@@ -222,20 +242,21 @@ class PerfTestRunner {
         }
     }
 
+    private boolean uploadsSettled() {
+        return uploadCompletion != null && ("queue_empty".equals(uploadCompletion.optString("status"))
+                || "not_required".equals(uploadCompletion.optString("status")));
+    }
+
     private void addDeliveryBoundary(JSONObject summary) throws JSONException {
         summary.put("measurement_status", "exploratory");
-        summary.put("delivery_status", sdkDeliveryPending ? "pending" : "not_required");
+        summary.put("delivery_status", sdkDeliveryPending ? (uploadsSettled() ? "unknown" : "pending") : "not_required");
         summary.put("verdict", sdkDeliveryPending ? "inconclusive" : "not_applicable");
-        summary.put("sdk_storage_retained", sdkDeliveryPending);
-        summary.put("upload_completion", new JSONObject()
-                .put("acknowledgement_level", sdkDeliveryPending ? "none" : "not_required")
-                .put("remaining_sdk_work", sdkDeliveryPending ? "unknown" : "not_required")
-                .put("sdk_transport_observation_complete", !sdkDeliveryPending)
-                .put("next_round_blocked", sdkDeliveryPending || priorDeliveryBlocked)
-                .put("reason", sdkDeliveryPending
-                        ? "Pinned SDK has no whole-round delivery acknowledgement; diagnostic capture ended with delivery unconfirmed"
-                        : priorDeliveryBlocked ? "Previous SDK round has unconfirmed delivery"
-                        : "SDK was not initialized for this run"));
+        summary.put("sdk_storage_retained", true);
+        summary.put("upload_settled", uploadsSettled());
+        summary.put("upload_completion", uploadCompletion != null ? uploadCompletion : new JSONObject()
+                .put("version", 3).put("run_id", summary.getString("run_id"))
+                .put("status", "unverified").put("next_round_blocked", true)
+                .put("reason", "Run failed before queue settlement; preserve uploader and storage"));
     }
 
     private Object buildIdentity() {
@@ -265,7 +286,7 @@ class PerfTestRunner {
                 .put("sample_unit", "producer_iteration_attempt")
                 .put("event_count_scope", "generated_calls_not_delivery")
                 .put("throughput_window", "measured_including_inflight_completion")
-                .put("warmup_seconds", config.warmupSeconds).put("drain_seconds", 0)
+                .put("warmup_seconds", config.warmupSeconds).put("drain_seconds", UploadDrain.TIMEOUT_SECONDS)
                 .put("workload_revision", "android-native-async-v2").put("max_inflight_samples", 256)
                 .put("http_fixture", config.httpWorkloadId));
         run.put("http_workload_id", config.httpWorkloadId);
@@ -284,10 +305,17 @@ class PerfTestRunner {
                 .put("resource_operation", "okhttp_auto_resource_when_sdk_on")
                 .put("error_operation", "manual_rum_error_after_http_completion_when_index_multiple_of_50")
                 .put("phase_policy", "separate_warmup_and_measured"));
-        run.put("cache_isolation", "same_process_preserved");
+        run.put("cache_isolation", "preserved");
+        run.put("purpose", recovering ? "storage_recovery" : "measurement");
+        run.put("matrix_case_id", config.matrixCaseId);
+        run.put("baseline_run_id", config.baselineRunId);
+        run.put("process_boundary", processBoundary);
+        run.put("isolation_evidence", new JSONObject().put("version", 1).put("launch_id", processLaunchId)
+                .put("sdk_initialized_before_run", false).put("performance_runs_in_process", PROCESS_RUNS.get()));
+        run.put("requested_config", new JSONObject().put("measurement", new JSONObject().put("sample_interval_ms", 1000)));
         run.put("comparison_eligibility", new JSONObject().put("eligible", false)
                 .put("reason", mode == Mode.SINGLE
-                        ? "Single scenario has no paired baseline; existing SDK storage and whole-round delivery are unverified"
+                        ? "Pairing requires a linked same-load baseline; preserved caches never establish strict overhead acceptance"
                         : "Functional or sequential scenarios do not establish an isolated SDK overhead comparison"));
         run.put("mode", mode.name().toLowerCase(Locale.US));
         run.put("package", appContext.getPackageName());
@@ -594,7 +622,7 @@ class PerfTestRunner {
         if (FTSdk.get() != null) {
             throw new IllegalStateException("An SDK instance is already active; refusing to mix round data");
         }
-        RunStore.markSdkDeliveryPending(appContext, store.getRunId());
+        if (!recovering) RunStore.markSdkDeliveryPending(appContext, store.getRunId());
         sdkDeliveryPending = true;
         sdkHttpClient = null;
         LogUtils.registerInnerLogCacheToFile(store.innerLogFile());

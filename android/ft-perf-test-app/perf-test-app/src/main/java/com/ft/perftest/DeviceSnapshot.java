@@ -35,7 +35,6 @@ class DeviceSnapshot {
         device.put("large_memory_class_mb", am != null ? am.getLargeMemoryClass() : 0);
         device.put("low_ram", am != null && am.isLowRamDevice());
         device.put("total_mem_mb", memoryInfo.totalMem / 1024 / 1024);
-        device.put("avail_mem_mb", memoryInfo.availMem / 1024 / 1024);
         device.put("cpu_core_count", Runtime.getRuntime().availableProcessors());
         device.put("webview_version", webViewVersion(context));
         return device;
@@ -45,6 +44,12 @@ class DeviceSnapshot {
         JSONObject env = new JSONObject();
         PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
         env.put("power_save_mode", Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && pm != null && pm.isPowerSaveMode());
+        env.put("low_power_mode", pm != null && pm.isPowerSaveMode());
+        env.put("thermal_state", Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pm != null
+                ? pm.getCurrentThermalStatus() : JSONObject.NULL);
+        ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        if (am != null) { am.getMemoryInfo(memory); env.put("avail_mem_mb", memory.availMem / 1024 / 1024); }
         env.put("locale", Locale.getDefault().toString());
         return env;
     }

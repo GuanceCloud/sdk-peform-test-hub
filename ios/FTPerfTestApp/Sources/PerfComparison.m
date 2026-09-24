@@ -224,7 +224,7 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback) {
         NSMutableDictionary *strictRun=[statusRun mutableCopy];
         for (NSString *key in @[@"run_id",@"baseline_run_id",@"baseline_case_id",@"matrix_case_id",
                                 @"platform",@"native_platform",@"device",@"engine",@"creator_version",
-                                @"scene_hash",@"build_type",@"cache_isolation",@"http_workload_id"])
+                                @"scene_hash",@"build_type",@"cache_isolation",@"http_workload_id",@"isolation_evidence",@"process_boundary"])
             if (metadata[key]) strictRun[key]=metadata[key];
         NSDictionary *environment=[metadata[@"environment"] isKindOfClass:NSDictionary.class] ? metadata[@"environment"] : @{};
         NSMutableDictionary *strictEnvironment=[NSMutableDictionary new];

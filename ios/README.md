@@ -44,14 +44,15 @@ direct result/export action. Completion means the run ended, not that G1 or
 backend ingestion passed.
 
 **Performance isolation:** launch performance cases from the computer-side runner.
-Every case requires a fresh installation and process, including each baseline and
-each repetition. Reinstallation is allowed only when the preceding installation
-has no unverified SDK delivery. A history/report backup is not a backup or an
-acknowledgement of pending SDK data. Native startup rejects reused processes, earlier SDK
-initialization, leftover SDK database files and Replay caches. `run.json` records
-`isolation_evidence`, including the launch ID and pre-initialization checks.
-The matrix refuses missing, dirty or mismatched isolation evidence; rebuild older
-app binaries before running it.
+Each single case starts a fresh process and preserves SDK storage by default.
+The launcher checks recorded upload settlement before replacing an existing
+process. Native startup rejects reused processes and earlier SDK initialization.
+`run.json` records the actual cache policy and pre-initialization database/cache
+observations. Preserved-cache runs are exploratory, not clean-install acceptance.
+Explicit `--fresh-install` still requires the stronger storage-disposal boundary;
+queue settlement alone never authorizes deleting SDK data. Physical comparison and strict
+matrix execution remain gated on whole-round delivery confirmation. Simulator
+`--mode compare` supports exploratory pairs with verified settled-process boundaries.
 
 **Upload boundary:** stopping the workload does not mean uploading has finished.
 The host stops generating work, pauses native Replay capture (keeping upload
@@ -66,14 +67,22 @@ for zero SDK database records, zero nonempty Replay segment/resource upload file
 and zero observed SDK HTTP requests in flight, across three one-second polls.
 Empty database files/directories and Replay resource-ID metadata are not pending
 uploads. Queue inspection is pinned to SDK 1.6.8-alpha.5 internals and runs during
-the drain phase. Timeout or unavailable inspection retains storage. Even when
-queues appear empty, the pinned SDK does not acknowledge every round record, so
-the summary remains `upload_pending`, SDK storage is retained, and the next
-independent case is blocked. `queue_empty` is an observation, not a delivery
-completion condition.
+the drain phase. The host synchronizes the RUM/logger producers and flushes the
+in-memory log batch before checking the database. Three readable empty samples
+with no discarded/rejected batches end the run as `completed`; the version 3
+upload boundary records `queue_empty` and `next_round_blocked=false`.
+`delivery_status=unknown` explicitly preserves the lack of server-ingestion
+confirmation. Storage is retained and the next exploratory single case may start
+in a fresh process. Discarded batches or a 120-second timeout end as `failed`, retain
+`workload_status` separately, preserve the uploader/storage and block continuation.
+Transient failures remain counted; successful retries may settle once their
+retained data drains. The boundary distinguishes `failed`, `timeout`, and
+unavailable (`unverified`) evidence. Historical pending records are not silently upgraded; inspect them
+separately before continuing on an existing installation.
 
 The host observes the SDK HTTP client for Log/RUM and Replay without changing SDK
-source. HTTP 400 status, endpoint path, time and response body are recorded in
+source. Optional filter/configuration fetches are excluded from upload counts;
+their failures do not indicate rejected workload data. HTTP 400 status, endpoint path, time and response body are recorded in
 `sdk-upload-errors.jsonl`, displayed in HTML reports and counted in
 `upload_completion.http_400_count`. Configured credentials are redacted, and request
 headers, request bodies and URL query strings are not recorded. A 400 is loss
@@ -84,9 +93,10 @@ not retroactively treated as drained.
 **Full comparison** is defined as a host matrix because iOS cannot safely undo
 SDK hooks or restart its own process. Each repetition pairs baseline 20/s → SDK
 light and baseline 80/s → SDK medium; the default plan contains 12 isolated cases.
-Execution is currently gated before device access because the pinned SDK cannot
-confirm complete delivery before storage is cleared for the next case. Use
-`--mode matrix --plan-only` to inspect the cases. The in-app button points to the
+Simulator `--mode compare` executes these cases without clearing storage, records
+fresh-process boundaries, and generates matched exploratory differences. Physical
+comparison and fresh-install matrix execution remain gated on complete delivery. Use
+`--mode matrix --plan-only` to inspect the strict case plan. The in-app button points to the
 host runner; it does not execute the old shared-process sequence.
 
 Previously exported `same_process_preserved` reports remain readable in History;
@@ -291,9 +301,9 @@ results scroll independently, keeping the animated view visible for Replay
 capture throughout a run on the test screen. Its size and motion are the same
 with the SDK enabled or disabled.
 Stop waits for producers and records the workload as stopped; backgrounding also
-stops production. SDK runs remain `upload_pending` for delivery even after an
-observed queue drain; the next isolated case is blocked until a whole-round
-confirmation mechanism is implemented.
+stops production. Successful queue drain ends upload waiting; the next single
+case uses a fresh process and retains the same SDK storage. Failed or timed-out
+uploads remain visible and block continuation.
 No crash/ANR trigger exists.
 
 Use a controlled HTTP fixture server for measurements. The default example.com
@@ -331,6 +341,42 @@ python3 ios/tools/run.py --target simulator --scenario baseline --baseline-rate 
 # Process interruption/recovery check:
 python3 ios/tools/run.py --target simulator --scenario sdk_light --duration-seconds 20 --warmup-seconds 1 --stop-after 4
 ```
+
+To run a paired comparison from the repository root, export the runtime SDK
+`FT_PERF_*` variables (or source a local env file with `set -a`) first:
+
+```sh
+python3 tools/perf/run.py --platform ios --framework native \
+  --target simulator --device '<simulator-UDID>' \
+  --mode compare --repetitions 1 \
+  --duration-seconds 60 --warmup-seconds 10 --cooldown-seconds 15
+```
+
+Rebuild the Release host first. One repetition automatically runs baseline at
+20/s, SDK light at 20/s, baseline at 80/s, and SDK medium at 80/s (or the supplied
+light/medium rates). The scheduler records explicit links to each adjacent
+same-load baseline, holds the device lock throughout the comparison, and starts
+a fresh app process for each case. It preserves SDK storage and requires the
+previous history to have settled. Do not add `--fresh-install`.
+
+Simulator comparison owns a temporary loopback HTTP fixture with a fixed 512-byte
+response. It replaces `FT_PERF_HTTP_URL` and `FT_PERF_HTTP_WORKLOAD_ID` only for
+these cases; the SDK Dataway/Datakit credentials and endpoint remain unchanged.
+`http-workload.jsonl` records fixture observations. The fixture stops when the
+comparison exits. For an external/custom HTTP workload, use single runs; those
+are not automatically associated merely by merging their directories.
+
+The output directory contains `matrix.json`, raw `runs/`, `matrix_summary.json`,
+and the combined Chinese `matrix_report.html`. CPU, memory and handle charts show
+light/medium differences against their own baselines. Historical runs without
+recorded process-boundary evidence remain ineligible; they are not relabeled.
+These preserved-storage differences are exploratory and never establish strict
+cache isolation, whole-round backend ingestion or physical-device acceptance.
+
+A failed case, drain timeout, rejected upload batch or invalid pairing stops the
+sequence and generates a partial report when evidence is available. Original
+storage and unfinished uploaders are retained. Inspect the manifest and drain
+artifacts before another attempt; there is no simulator comparison auto-resume.
 
 ### Unified simulator and physical-device entry point
 
@@ -382,16 +428,11 @@ a one-second warmup must explicitly pass `--warmup-seconds 1`. Physical
 matrices retain their minimum 60-second measurement requirement. Functional modes
 still require their matching profiles and runtime collector configuration.
 
-Shared `compare` and `matrix` retain their isolated case plans on both targets,
-but execution now rejects before device operations because the pinned SDK cannot
-confirm complete delivery for a sealed round. `--mode matrix --plan-only` remains
-available. A single run can collect partial evidence while retaining the SDK
-uploader and storage. The 120-second queue observation remains in its collection
-budget and does not authorize a subsequent round.
-Simulator results do not establish physical performance. Old same-process
-comparison artifacts remain exploratory and are not relabeled.
-Historical comparisons remain readable; new host matrix reports require a
-confirmed delivery barrier before unattended execution can resume.
+Simulator `compare` uses the preserved-storage exploratory workflow above.
+Physical `compare` and fresh-install `matrix` execution remain blocked until the
+SDK supplies a confirmed whole-round delivery barrier. `--mode matrix --plan-only`
+remains available on both targets. Old same-process comparison artifacts remain
+readable and are not upgraded to the new boundary policy.
 For physical recovery use `run.py --target device --resume <launch.json>` or
 `run.py --target device --mode matrix --resume <matrix.json>` workflow below. These operations read the original checkpoints;
 they do not resolve a new profile or relaunch an attempted case.
@@ -431,8 +472,9 @@ from a physical iPhone.
 run history, then reinstalls only when storage can be discarded. A failed backup,
 active/incomplete run or unverified SDK delivery prevents uninstall.
 If the app is installed but its history directory is not yet readable, launch it
-normally first. Performance runs always reinstall; functional probes preserve
-caches unless `--fresh-install` is supplied. Every launch starts a new process,
+normally first. Single performance runs and functional probes preserve caches
+unless `--fresh-install` is supplied. Existing performance history must have a
+settled upload boundary before the runner replaces its process. Every launch starts a new process,
 so a baseline does not inherit installed SDK hooks from the preceding process.
 `--compatibility` and `--network-probe` select the existing functional probes.
 
@@ -698,8 +740,8 @@ without printing values. Use an explicit workload ID identifying the fixture's
 response size and behavior for paired comparisons; endpoint presence alone cannot
 establish equivalence. Do not put private values in shell history or checked-in JSON.
 
-The default CLI invocation runs **one** scenario. `--full-comparison` still names
-the isolated host matrix, but execution is gated on whole-round delivery evidence.
+The default CLI invocation runs **one** scenario. `--full-comparison` is the
+legacy alias for `--mode compare`, including the simulator preserved-storage workflow.
 Plan a matrix without device operations:
 
 ```sh

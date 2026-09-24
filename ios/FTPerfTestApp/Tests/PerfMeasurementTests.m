@@ -233,6 +233,10 @@
 @interface PerfRunner (UploadBoundaryTests)
 - (void)finish:(NSString *)status;
 @end
+@interface SDKAdapter (UploadObserverTests)
++ (BOOL)observesUploadPath:(NSString *)path;
+- (void)observeUploadResponse:(NSHTTPURLResponse *)response data:(NSData *)data error:(NSError *)error;
+@end
 @interface PerfUploadFixtureAdapter : SDKAdapter
 @property BOOL shutDownCalled, flushed;
 @end
@@ -256,7 +260,7 @@
     [runner finish:@"completed"];
     NSDictionary *summary = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:[store.directory URLByAppendingPathComponent:@"summary.json"]] options:0 error:nil];
     XCTAssertEqualObjects(summary[@"workload_status"], @"completed");
-    XCTAssertEqualObjects(summary[@"status"], @"upload_pending");
+    XCTAssertEqualObjects(summary[@"status"], @"failed");
     XCTAssertEqualObjects(summary[@"upload_completion"][@"status"], @"unverified");
     XCTAssertEqualObjects(summary[@"upload_completion"][@"pending_event_count"], NSNull.null);
     XCTAssertEqualObjects(summary[@"upload_completion"][@"safe_to_clear_sdk_storage"], @NO);
@@ -274,19 +278,70 @@
     [runner setValue:@YES forKey:@"hasStartedSDK"];
     [runner setValue:@YES forKey:@"queueDrained"];
     [runner setValue:@{@"readable":@YES, @"empty":@YES, @"database_record_count":@0,
-                       @"replay_pending_file_count":@0, @"inflight_request_count":@0} forKey:@"drainSnapshot"];
+                       @"replay_pending_file_count":@0, @"inflight_request_count":@0, @"upload_failure_count":@3, @"upload_rejected_count":@0, @"http_400_count":@0} forKey:@"drainSnapshot"];
+    [runner setValue:@3 forKey:@"emptySamples"];
     [runner setValue:[@{@"start_time_ms":@1, @"performance_eligible":@NO} mutableCopy] forKey:@"metadata"];
     [runner finish:@"completed"];
     NSDictionary *summary = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:[store.directory URLByAppendingPathComponent:@"summary.json"]] options:0 error:nil];
     XCTAssertEqualObjects(summary[@"workload_status"], @"completed");
-    XCTAssertEqualObjects(summary[@"status"], @"upload_pending");
-    XCTAssertEqualObjects(summary[@"delivery_status"], @"pending");
+    XCTAssertEqualObjects(summary[@"status"], @"completed");
+    XCTAssertEqualObjects(summary[@"delivery_status"], @"unknown");
+    XCTAssertEqualObjects(summary[@"upload_completion"][@"next_round_blocked"], @NO);
     XCTAssertEqualObjects(summary[@"upload_completion"][@"status"], @"queue_empty");
     XCTAssertEqualObjects(summary[@"upload_completion"][@"safe_to_clear_sdk_storage"], @NO);
     XCTAssertEqualObjects(summary[@"upload_completion"][@"sdk_storage_retained"], @YES);
     XCTAssertFalse(adapter.shutDownCalled);
     [NSFileManager.defaultManager removeItemAtURL:parent error:nil];
 }
+- (void)testUploadObserverExcludesConfigurationFetches {
+    XCTAssertFalse([SDKAdapter observesUploadPath:@"/v1/datakit/pull"]);
+    XCTAssertFalse([SDKAdapter observesUploadPath:@"/v1/env_variable"]);
+    for (NSString *path in @[@"/v1/write/logging", @"/v1/write/rum", @"/v1/write/rum/replay", @"/v1/write/rum/replay_assets", @"/v1/check/rum/replay_assets"])
+        XCTAssertTrue([SDKAdapter observesUploadPath:path]);
+    XCTAssertTrue([SDKAdapter observesUploadPath:nil]);
+}
+- (void)testUploadObserverSeparatesRecoveredRetriesFromDiscardedResponses {
+    SDKAdapter *adapter = [SDKAdapter new];
+    NSURL *url = [NSURL URLWithString:@"http://localhost/v1/write/logging"];
+    [adapter observeUploadResponse:nil data:nil error:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:nil]];
+    for (NSNumber *code in @[@403, @429, @503, @200]) {
+        NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:code.integerValue HTTPVersion:@"HTTP/1.1" headerFields:nil];
+        [adapter observeUploadResponse:response data:nil error:nil];
+    }
+    XCTAssertEqualObjects([adapter valueForKey:@"uploadFailureCount"], @4);
+    XCTAssertEqualObjects([adapter valueForKey:@"uploadRejectedCount"], @0);
+    XCTAssertEqualObjects([adapter valueForKey:@"uploadSuccessCount"], @1);
+    for (NSNumber *code in @[@400, @404]) {
+        NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:code.integerValue HTTPVersion:@"HTTP/1.1" headerFields:nil];
+        [adapter observeUploadResponse:response data:nil error:nil];
+    }
+    XCTAssertEqualObjects([adapter valueForKey:@"uploadRejectedCount"], @2);
+    XCTAssertEqualObjects([adapter valueForKey:@"http400Count"], @1);
+}
+- (void)testTimeoutAndDiscardedBatchesNeverBecomeSuccessfulDrain {
+    for (NSString *state in @[@"timeout", @"failed"]) {
+        NSURL *parent = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+        RunStore *store = [[RunStore alloc] initWithRunID:@"fixture-error" parentDirectory:parent];
+        PerfRunner *runner = [PerfRunner new];
+        [runner setValue:store forKey:@"store"];
+        [runner setValue:@YES forKey:@"hasStartedSDK"];
+        BOOL failed = [state isEqual:@"failed"];
+        [runner setValue:@(failed) forKey:@"queueDrained"];
+        [runner setValue:@(!failed) forKey:@"drainTimedOut"];
+        [runner setValue:@{@"empty":@(failed), @"database_record_count":failed ? @0 : @5,
+            @"http_400_count":failed ? @1 : @0, @"upload_failure_count":failed ? @1 : @0} forKey:@"drainSnapshot"];
+        [runner setValue:[@{@"start_time_ms":@1, @"performance_eligible":@NO} mutableCopy] forKey:@"metadata"];
+        [runner finish:@"completed"];
+        NSDictionary *summary = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:[store.directory URLByAppendingPathComponent:@"summary.json"]] options:0 error:nil];
+        XCTAssertEqualObjects(summary[@"status"], @"failed");
+        XCTAssertEqualObjects(summary[@"workload_status"], @"completed");
+        XCTAssertEqualObjects(summary[@"upload_completion"][@"status"], state);
+        XCTAssertEqualObjects(summary[@"upload_completion"][@"next_round_blocked"], @YES);
+        XCTAssertEqualObjects(summary[@"upload_completion"][@"safe_to_clear_sdk_storage"], @NO);
+        [NSFileManager.defaultManager removeItemAtURL:parent error:nil];
+    }
+}
+
 @end
 
 @interface PerfMeasurementTests : XCTestCase

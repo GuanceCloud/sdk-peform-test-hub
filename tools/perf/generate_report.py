@@ -152,6 +152,20 @@ def load_run(path):
         raise ValueError('summary.json must contain an object')
     if summary.get('run_id', run['run_id']) != run['run_id']:
         raise ValueError('summary.json: artifact belongs to another run')
+    # Native Android v3 reports a failed drain as an overall failure even when
+    # measurement completed. Adapt only this documented boundary, in memory;
+    # preserve the workflow failure and leave raw artifacts and scheduling gates
+    # unchanged. Workload validation still checks the exported samples below.
+    boundary = summary.get('upload_completion') or {}
+    if (run.get('platform') == 'android' and run.get('schema_version') == 3
+            and summary.get('status') == 'failed'
+            and summary.get('workload_status') == 'completed'
+            and isinstance(boundary, dict) and boundary.get('version') == 3
+            and boundary.get('run_id') == run['run_id']
+            and boundary.get('policy') == 'preserved_storage_queue_drain_v1'
+            and boundary.get('next_round_blocked') is True
+            and boundary.get('status') in ('timeout', 'unverified', 'failed')):
+        summary = {**summary, 'workflow_status': 'failed', 'status': 'upload_pending'}
     if run.get('platform') == 'cocos' and run.get('native_platform') == 'android':
         from cocos_report_presentation import uid_rates
         artifact_rows['resource_samples'] = uid_rates(artifact_rows['resource_samples'])

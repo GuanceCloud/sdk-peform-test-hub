@@ -70,6 +70,27 @@ class DeviceRunnerTests(unittest.TestCase):
             directory=Path(temporary)/RUN;directory.mkdir();(directory/'summary.json').write_text('{"status":"running"}')
             with self.assertRaises(runner.DeviceError):runner.verify_history_backup(Path(temporary))
 
+    def test_preserved_install_never_replaces_process_with_unsettled_uploads(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(runner, 'check_app'):
+            path = Path(temporary) / 'launch.json'
+            manifest = self.manifest()
+            core = FakeDevice()
+            original = core.transfer
+            def transfer(direction, device, source, destination):
+                if source == 'Library/Application Support/ft-perf':
+                    directory = Path(destination) / RUN
+                    directory.mkdir(parents=True)
+                    (directory / 'run.json').write_text(json.dumps({'run_id': RUN, 'scenario': 'sdk_light'}))
+                    (directory / 'summary.json').write_text(json.dumps({'run_id': RUN, 'status': 'upload_pending'}))
+                    return {}
+                return original(direction, device, source, destination)
+            core.transfer = transfer
+            args = argparse.Namespace(device=DEVICE, app=Path('/test.app'), fresh_install=False,
+                compatibility=False, network_probe=False, scenario='sdk_medium', baseline_rate=20)
+            with self.assertRaises(runner.DeviceError):
+                runner.start(core, args, manifest, path, {})
+            self.assertFalse(any('install' in c[0] or 'launch' in c[0] or 'uninstall' in c[0] for c in core.calls))
+
     def test_launch_is_checkpointed_before_uncertain_response(self):
         with tempfile.TemporaryDirectory() as temporary,patch.object(runner,'check_app'):
             path=Path(temporary)/'launch.json';manifest=self.manifest();core=FakeDevice()

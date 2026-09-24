@@ -178,24 +178,60 @@ different UI workload.
 For reproducible cross-platform runs, prefer the [shared entry point](../tools/perf/README.md).
 It supports `--platform android --framework native` with the same single workload,
 duration, warmup, rates, thread count and sampling percentage arguments as iOS.
-Automated compare rejects before device access: the pinned SDK cannot confirm
-complete delivery between independent rounds. The native UI and intent reject
-the legacy multi-scenario `all`, `stress`, and `compare` paths for the same reason.
-Matrix/network modes and
-history-backed fresh-install are also unsupported by this adapter.
+Host `--mode compare` runs on one explicitly selected existing device. Each
+repetition executes baseline at light load, SDK light, baseline at medium load,
+and SDK medium, with a new App process for each case and the same installation
+and SDK storage. The shared scheduler links each SDK case to its same-load
+baseline and writes one `matrix_report.html`. It does not create virtual devices.
+The in-app/intent multi-scenario `all`, `stress`, and `compare` paths remain blocked;
+the host orchestrates separate `single` launches. Matrix/network and fresh-install
+remain unsupported. Android end-to-end validation is still pending; compilation
+and synthetic scheduler/report tests do not establish device acceptance.
 
-Rebuild/install the current APK before using host launch IDs. Historical native
-`mode=compare` runs contain four cases per repetition: light and medium SDK-off
-baselines first, followed by matching SDK-on loads. Defaults match iOS: 60-second
-measurements, 10-second warmup, 15-second cooldown, three repetitions, 20/80 samples
-per second and two producer threads. Existing saved Android UI settings are retained;
-the shared launcher explicitly supplies profile settings, and automated native
-launches start from defaults rather than inheriting saved UI settings.
-Historical comparison events include `case_id`, `repetition` and `baseline_case_id`; the report
-keeps different baseline loads and repetitions separate. These same-process results
-remain exploratory, and their SDK overhead is not marked as isolated evidence.
-The historical format remains readable; new multi-scenario launches are blocked
-until whole-round delivery confirmation and isolation are implemented.
+Defaults are 60 seconds measured, 10 seconds warmup, 15 seconds cooldown, three
+repetitions, 20/80 samples per second and two producer threads. Use
+`--repetitions 1` for the first complete workflow check. Workload HTTP uses a
+fixed localhost response exposed to the selected device through a temporary ADB
+reverse mapping. SDK endpoints continue to come from the supplied environment.
+
+The pinned SDK queue adapter observes persistent records, Replay files, producer
+queues, in-flight uploads and diagnostic loss signals. Three consecutive empty
+observations allow the next process. Drain is bounded at 120 seconds; timeout,
+missing observations or discarded data stop scheduling and retain storage.
+The pinned adapter resets the exhausted SDK retry budget at most once every
+15 seconds during drain only, preserving failure counters and the 120-second
+deadline. This diagnostic tail policy is recorded separately from measured work.
+Queue settlement is not backend ingestion confirmation. Reports label retained
+storage comparisons exploratory and keep measured metrics separate from drain.
+
+If the previous App process has exited with pending storage, the experimental
+`--recover-uploads` operation reopens storage on the **same selected device**,
+initializes the SDK without a measured workload and records separate recovery
+artifacts. It requires a compatible SDK build, all storage-producing features,
+and the intended SDK connection environment. It never clears the queue or edits
+historical results to claim delivery. An active process remains protected;
+attaching recovery to an existing uploader is not implemented. Comparison
+checkpoint resume is also not implemented; after verified recovery, start a new
+comparison output directory and rerun complete pairs.
+
+From the repository root, with the matching local environment already loaded:
+
+```sh
+# Set DEVICE_SERIAL to the existing device shown by adb devices.
+python3 tools/perf/run.py --platform android --framework native \
+  --target simulator --device "$DEVICE_SERIAL" --recover-uploads \
+  --output perf-results/android/recovery-session
+
+python3 tools/perf/run.py --platform android --framework native \
+  --target simulator --device "$DEVICE_SERIAL" --mode compare --repetitions 1 \
+  --duration-seconds 60 --warmup-seconds 10 \
+  --output perf-results/android/compare-session
+```
+
+Use `--target device` for physical devices. Supply the rebuilt APK through `--app`
+when updating an idle installation. A running App is never replaced automatically.
+Choose a new output directory for each comparison. Historical same-process
+comparison results remain readable and retain their isolation limitations.
 
 Legacy `scenario=all` means compatibility plus the original three stress
 scenarios, and `scenario=stress` means those three scenarios in historical runs;
@@ -579,3 +615,17 @@ resource behavior to a requested load. This revision changes scheduling and
 workload semantics and must not be formally paired with historical synchronous
 runs. Production counts remain bounded when a device or endpoint cannot sustain
 the requested load; a configured target alone does not establish delivered load.
+
+### Pinned SDK compressed-upload limitation
+
+The current `ft-sdk 1.7.6-alpha07` diagnostic network interceptor flushes a sink
+that the compressed request body has already closed. Live inspection observed
+`IllegalStateException` in `okio.RealBufferedSink.flush` and SDK response code
+11000 instead of a transport response. Repeated flushes cannot repair that request.
+
+`android/configs/native-uncompressed.json` explicitly disables intake compression
+for diagnostic comparison runs; all other defaults match `native-default.json`.
+Pass it with `--profile` for both recovery and comparison when using this pinned
+combination. Reports retain the requested/applied setting and display a visible
+uncompressed-configuration limitation. This is a workaround, not a fix to the SDK
+or evidence that its default compressed configuration passes.

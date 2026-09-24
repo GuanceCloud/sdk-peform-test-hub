@@ -37,6 +37,8 @@ class PerfConfig {
     int baselineRatePerSecond = -1;
     String mode = "";
     String launchId = "";
+    String matrixCaseId;
+    String baselineRunId;
     Boolean targetSimulator = null;
     int lightRatePerSecond = 20;
     int mediumRatePerSecond = 80;
@@ -136,6 +138,8 @@ class PerfConfig {
         rumAppId = intent.getStringExtra("rum_app_id") != null ? intent.getStringExtra("rum_app_id") : rumAppId;
         scenario = intent.getStringExtra("scenario") != null ? intent.getStringExtra("scenario") : scenario;
         mode = intent.getStringExtra("mode") != null ? intent.getStringExtra("mode") : mode;
+        matrixCaseId = intent.getStringExtra("matrix_case_id");
+        baselineRunId = intent.getStringExtra("baseline_run_id");
         launchId = intent.getStringExtra("launch_id") != null ? intent.getStringExtra("launch_id") : launchId;
         if (intent.hasExtra("target_simulator")) {
             targetSimulator = intent.getBooleanExtra("target_simulator", false);

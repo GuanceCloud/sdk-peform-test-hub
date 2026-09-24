@@ -120,6 +120,15 @@ def build_cases(profile, repetitions, suite='core'):
     return cases
 
 
+def execute_compare(args, profile):
+    from simulator_runner import resolve_device, device_lock, run_case, validate_app
+    from preserved_compare import execute_compare as execute_shared
+    validate_app(args.app)
+    args.device = resolve_device(args.device)
+    with device_lock(args.device):
+        return execute_shared(args, profile, run_case)
+
+
 def execute(args, profile):
     """Run isolated cases using the shared parameter contract."""
     repetitions = profile['workload']['repetitions']

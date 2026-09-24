@@ -5,6 +5,7 @@ The collector records counts/byte sizes and trace-header presence, never payload
 tokens, URLs with query strings, or backend ingestion claims.
 """
 import argparse
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -58,6 +59,28 @@ class Fixture(BaseHTTPRequestHandler):
                      'content_encoding': self.headers.get('Content-Encoding', 'identity'),
                      'http_status': 200, 'scope': 'local test collector receipt; backend ingestion unverified'})
         self.reply(200, b'{"code":200}')
+
+
+@contextmanager
+def workload_fixture(output):
+    """Serve fixed workload bytes only; never replace the user's SDK endpoint."""
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    class WorkloadFixture(Fixture):
+        def do_POST(self):
+            self.close_connection = True
+            self.reply(405, b'workload only')
+    WorkloadFixture.output = output
+    server = ThreadingHTTPServer(('127.0.0.1', 0), WorkloadFixture)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield {'FT_PERF_HTTP_URL': f'http://127.0.0.1:{server.server_port}/workload',
+               'FT_PERF_HTTP_WORKLOAD_ID': 'local-fixed-512-v1'}
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
 
 
 def main():

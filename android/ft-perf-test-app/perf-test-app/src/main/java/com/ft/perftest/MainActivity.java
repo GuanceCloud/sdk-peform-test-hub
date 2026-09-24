@@ -101,6 +101,10 @@ public class MainActivity extends Activity {
 
     private void runFromIntentScenario() {
         String scenario = config.scenario == null ? "all" : config.scenario.toLowerCase(Locale.US);
+        if ("recovery".equals(config.mode)) {
+            startRun(PerfTestRunner.Mode.RECOVERY);
+            return;
+        }
         if ("compare".equals(config.mode)) {
             startRun(PerfTestRunner.Mode.COMPARE);
             return;
@@ -155,7 +159,7 @@ public class MainActivity extends Activity {
         root.addView(button("Run SDK Light", v -> startSingleRun("sdk_light")));
         root.addView(button("Run SDK Medium", v -> startSingleRun("sdk_medium")));
         root.addView(button("Run Compatibility", v -> startRun(PerfTestRunner.Mode.COMPATIBILITY)));
-        root.addView(text("SDK delivery cannot yet be confirmed. After an SDK run, export its results; another round remains blocked."));
+        root.addView(text("Use the host compare command for paired tests. Each round waits for SDK queues to settle and starts a new process; backend ingestion remains unverified."));
         root.addView(button("Configuration", v -> showConfig()));
         root.addView(button("History", v -> showHistory()));
         root.addView(button("Export Latest Zip", v -> exportLatest()));
@@ -365,7 +369,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (mode == PerfTestRunner.Mode.ALL || mode == PerfTestRunner.Mode.STRESS || mode == PerfTestRunner.Mode.COMPARE) {
-            Toast.makeText(this, "Sequential rounds require confirmed SDK delivery; select one scenario", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Use host --mode compare for paired rounds; select one scenario here", Toast.LENGTH_LONG).show();
             return;
         }
         showRunning("Running " + mode.name().toLowerCase(Locale.US));

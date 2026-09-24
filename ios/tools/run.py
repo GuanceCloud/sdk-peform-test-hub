@@ -27,6 +27,9 @@ def parser():
 def executor(args):
     """Select internal implementation; no second parser or profile conversion."""
     if args.mode in ('compare', 'matrix'):
+        if args.target == 'simulator' and args.mode == 'compare':
+            from simulator_matrix import execute_compare
+            return execute_compare
         if args.target == 'device':
             from device_matrix import execute_request
             return execute_request

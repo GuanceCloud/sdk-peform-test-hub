@@ -17,6 +17,11 @@ def add_ios_arguments(parser):
     parser.add_argument('--stop-after', type=float, help='Simulator single/compatibility/network interruption check after this many seconds')
 
 
+def add_android_arguments(parser):
+    parser.add_argument('--recover-uploads', action='store_true',
+                        help='Drain retained SDK storage on the selected device without generating measured workload')
+
+
 def add_cocos_arguments(parser):
     parser.add_argument('--ios-gate', type=Path, help='Verified iOS acceptance evidence for either Cocos native target')
     parser.add_argument('--replay', choices=('on', 'off'), help='Replay switch for a single Cocos run')

@@ -154,8 +154,25 @@ Required checks:
 - Verify both native adapters separately on their original existing devices,
   one active device at a time. Export evidence before reporting runtime success.
 
-Current gap: the in-progress four-case runner and Android drain adapter do not yet
-constitute validated same-device recovery. Android validation was interrupted
-during the SDK-light case. The temporary validation devices were removed at the
-user's request; their exported evidence remains under perf-results. This design
-does not claim those unfinished operations passed.
+Current implementation status: the shared scheduler records one resolved device
+and one build identity, writes atomic checkpoints, validates measured cases and
+generates a platform-specific combined report. Synthetic Android tests establish
+two eligible CPU/PSS pairs. The Android host now exposes `--recover-uploads` for
+an exited uploader on the same installation; its native adapter generates no
+measured workload and retains recovery-source records and SDK storage. Compilation
+and unit tests pass. On 2026-09-25, recovery completed on the original Android
+emulator with intake compression disabled. The subsequent four-case session
+recorded all four measured workloads on that same device and build, producing
+two CPU/PSS exploratory pairs. The medium workload completed, but its upload
+drain failed while waiting for a busy SDK producer queue; retained data and the
+uploader remain available. The report preserves that workflow failure and
+unverified upload status alongside the completed measurements. This is not
+successful whole-session delivery or performance acceptance.
+
+Attaching recovery to an active uploader, automatic comparison checkpoint resume,
+and equivalent iOS storage recovery remain implementation gaps. Default compressed
+Android intake encountered an SDK interceptor exception when flushing a closed
+sink. The successful recovery and four measurements apply only to the explicit
+uncompressed profile. Temporary validation devices were removed at the user's request;
+future validation must use the original device. No incomplete operation is
+reported as runtime acceptance.

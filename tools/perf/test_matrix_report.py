@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from generate_matrix_report import ios_network_comparison, ios_scenario_charts, ios_scenario_panels, render, replay_statistics, summarize
+from generate_matrix_report import ios_network_comparison, ios_network_observations, ios_overhead_charts, ios_resource_observations, ios_scenario_charts, ios_scenario_panels, render, replay_statistics, summarize
 from ios_report_presentation import scenario_rows
 from test_measurement_contract import CONTRACT
 
@@ -241,6 +241,78 @@ class MatrixReportTests(unittest.TestCase):
         for _, selected in panels:
             self.assertTrue(all(row.get('cpu_total_pct_peak') is None for row in scenario_rows(selected)))
 
+    def test_unpaired_network_observations_preserve_all_three_scenarios(self):
+        paths = []
+        for scenario, rate, tx in [('baseline', 20, 512), ('sdk_light', 20, 1024), ('sdk_medium', 80, 4096)]:
+            def edit(run):
+                run.update(platform='ios', scenario=scenario)
+                run['config']['rate_per_second'] = rate
+            path = self.run_fixture(scenario, changes=edit)
+            sample_path = path / 'resource_samples.jsonl'
+            sample = json.loads(sample_path.read_text())
+            sample.update(network_workload_tx_bytes_per_sec=tx,
+                          network_workload_rx_bytes_per_sec=2048,
+                          network_total_tx_bytes_per_sec=999999999)
+            sample_path.write_text(json.dumps(sample) + '\n')
+            paths.append(path)
+        summary = summarize(paths)
+        self.assertTrue(all(not row['pair']['eligible'] for row in summary['runs']))
+        observed = ios_network_observations(summary['groups'])
+        for scenario, rate, tx in [('baseline', 20, 512), ('sdk_light', 20, 1024), ('sdk_medium', 80, 4096)]:
+            self.assertIn(f'{scenario} · {rate}/s: {tx:.2f} B/s', observed)
+        self.assertNotIn('999999999', observed)
+        comparison = ios_network_comparison(summary, {})
+        self.assertNotIn('vs matched baseline', comparison)
+        self.assertIn('no eligible baseline pairs', comparison)
+        self.assertIn('Linked valid baseline not supplied', comparison)
+        rendered = render(summary, paths, lang='zh')
+        self.assertIn('sdk_medium · 80/s: 4096.00 B/s', rendered)
+        self.assertIn('业务 HTTP 网络观测值', rendered)
+        self.assertIn('未提供关联的有效基线', rendered)
+        # A link alone must not bypass cache-isolation/fixture prerequisites.
+        for row in summary['runs']:
+            row['pair']['reasons'] = ['SDK cache isolation is unverified; use fresh installations for paired runs']
+        rejected = ios_network_comparison(summary, {})
+        self.assertIn('SDK cache isolation is unverified', rejected)
+        self.assertNotIn('vs matched baseline', rejected)
+
+    def test_network_observations_distinguish_missing_from_zero(self):
+        group = {'conditions': {'platform': 'ios', 'scenario': 'baseline', 'config': {'rate_per_second': 20}},
+                 'metrics': {'network_workload_tx_bytes_per_sec': {'median': 0},
+                             'network_total_rx_bytes_per_sec': {'median': 999999999}}}
+        text = ios_network_observations([group])
+        self.assertEqual(text.count('<title>'), 1)
+        self.assertIn('baseline · 20/s: 0.00 B/s', text)
+        self.assertIn('N/A', text)
+        self.assertNotIn('999999999', text)
+
+    def test_unavailable_overhead_explains_missing_pairs_and_keeps_observations(self):
+        paths = []
+        for scenario, cpu in [('baseline', 1), ('sdk_light', 3), ('sdk_medium', 6)]:
+            paths.append(self.run_fixture(scenario, cpu=cpu, changes=lambda r: r.update(platform='ios', scenario=scenario)))
+        summary = summarize(paths)
+        for _, selected in ios_scenario_panels(summary['groups']):
+            text = ios_overhead_charts(selected)
+            self.assertNotIn('<svg', text)
+            self.assertIn('no eligible paired measurements', text)
+        observations = ios_resource_observations(summary['groups'])
+        self.assertIn('not baseline deltas', observations)
+        for scenario in ('baseline', 'sdk_light', 'sdk_medium'):
+            self.assertIn(scenario, observations)
+        rendered = render(summary, paths, lang='zh')
+        self.assertIn('资源指标实测值（非基线差值）', rendered)
+        self.assertNotIn('aria-label="Estimated Overhead vs Baseline"', rendered)
+
+    def test_overhead_keeps_eligible_zero_and_negative_deltas(self):
+        baseline = {'conditions': {'config': {'rate_per_second': 20}}, 'metrics': {}, 'paired_deltas': {}}
+        sdk = {**baseline, 'paired_deltas': {'cpu_process_pct_total_delta': {'median': 0},
+                                          'memory_phys_footprint_bytes_delta': {'median': -1048576}}}
+        text = ios_overhead_charts([baseline, sdk, None])
+        self.assertEqual(text.count('<svg'), 1)
+        self.assertIn('sdk_light: 0.00', text)
+        self.assertIn('sdk_light: -1.00', text)
+        self.assertIn('no eligible paired measurements', text)  # Handle deltas remain unavailable.
+
     def test_network_pairs_use_medium_baseline_and_exclude_device_counters(self):
         rows, groups = [], []
         for scenario, rate, baseline_tx, sdk_tx in [('sdk_light', 20, 1024, 2048), ('sdk_medium', 80, 4096, 8192)]:
@@ -296,8 +368,8 @@ class MatrixReportTests(unittest.TestCase):
         event = json.loads((path / 'stress.jsonl').read_text())
         event['sample_count'] = event.pop('value')
         (path / 'stress.jsonl').write_text(json.dumps(event) + '\n')
-        self.assertEqual(len(summarize([path])['excluded']), 1)
-        result = summarize([path], allowed_platforms=('android', 'ios', 'cocos'))
+        self.assertEqual(len(summarize([path], allowed_platforms=('ios', 'cocos'))['excluded']), 1)
+        result = summarize([path])
         self.assertEqual(len(result['groups']), 1)
         self.assertEqual(result['excluded'], [])
         group = result['groups'][0]

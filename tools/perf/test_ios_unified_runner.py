@@ -66,12 +66,23 @@ class UnifiedRunnerTests(unittest.TestCase):
     def test_unverified_delivery_blocks_new_repeated_execution_before_device_access(self):
         for target in ('device', 'simulator'):
             for mode in ('compare', 'matrix'):
+                if target == 'simulator' and mode == 'compare':
+                    continue
                 with self.subTest(target=target, mode=mode), patch.object(unified, 'executor') as execute, \
                         patch('sys.stderr', new_callable=io.StringIO) as errors, self.assertRaises(SystemExit):
                     unified.main(['--target', target, '--device', DEVICE, '--app', '/test.app',
                                   '--mode', mode])
                 execute.assert_not_called()
                 self.assertIn('whole-round SDK delivery confirmation', errors.getvalue())
+
+    def test_simulator_preserved_compare_is_enabled_but_fresh_install_stays_blocked(self):
+        with tempfile.TemporaryDirectory() as temporary, patch('simulator_matrix.execute_compare', return_value=0) as execute:
+            self.assertEqual(unified.main(['--target', 'simulator', '--mode', 'compare',
+                                          '--repetitions', '1', '--output', temporary]), 0)
+            self.assertFalse(execute.call_args.args[0].fresh_install)
+        with patch('simulator_matrix.execute_compare') as execute, patch('sys.stderr', new_callable=io.StringIO), self.assertRaises(SystemExit):
+            unified.main(['--target', 'simulator', '--mode', 'compare', '--fresh-install'])
+        execute.assert_not_called()
 
     def test_invalid_modes_fail_before_device_access(self):
         for arguments in (['--suite', 'core', '--full-comparison'], ['--plan-only'],

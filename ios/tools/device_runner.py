@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 import uuid
-from upload_boundary import require_disposable_storage, collection_budget
+from upload_boundary import require_disposable_storage, require_settled_history, collection_budget
 
 ROOT=Path(__file__).resolve().parents[2]
 BUNDLE='com.ft.perftest.ios'
@@ -202,6 +202,16 @@ def collect(core,manifest,path,wait_seconds,poll_seconds=3):
 def start(core,args,manifest,path,profile,runtime_environment=None):
     device=args.device
     select_device(core.call('list','devices'),device);check_app(args.app)
+    if not args.fresh_install and not (args.compatibility or args.network_probe):
+        result=core.call('device','info','apps','--device',device,'--bundle-id',BUNDLE)
+        apps=result.get('apps')
+        if not isinstance(apps,list) or any(a.get('bundleIdentifier')!=BUNDLE for a in apps):
+            raise DeviceError('Unsupported filtered app inventory; refusing to replace process')
+        if apps:
+            history=path.parent/'history-before-launch'
+            core.transfer('from',device,'Library/Application Support/ft-perf',history)
+            try:require_settled_history(history)
+            except RuntimeError as error:raise DeviceError(str(error)) from error
     if args.fresh_install:
         result=core.call('device','info','apps','--device',device,'--bundle-id',BUNDLE)
         apps=result.get('apps')
@@ -240,7 +250,6 @@ def execute(args, profile=None):
                 select_device(core.call('list','devices'),args.device)
                 if args.app:check_app(args.app.resolve())
                 print(json.dumps({'status':'ready','device_id':args.device,'app_checked':args.app is not None,'acceptance_status':'pending'}));return 0
-            args.fresh_install = args.fresh_install or not (args.compatibility or args.network_probe)
             args.app=args.app.resolve()
             identifier=str(uuid.uuid4());directory=args.output.resolve()/identifier;directory.mkdir(parents=True,exist_ok=False);path=directory/'launch.json'
             manifest={'schema_version':1,'launch_id':identifier,'device_id':args.device,'bundle_id':BUNDLE,'phase':'prepared',

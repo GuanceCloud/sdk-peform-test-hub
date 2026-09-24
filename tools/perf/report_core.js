@@ -699,6 +699,11 @@ var FTPerfReportCore = (function () {
             reasons.push(label + ' delivery is not verified as ' + requiredDelivery);
           }
         });
+      [current, reference].forEach(function (side) {
+        if (side.run && side.run.cache_isolation === 'preserved') {
+          reasons.push('Preserved SDK storage permits exploratory differences only; strict cache isolation is unverified');
+        }
+      });
       var a = current.workload_definition || (current.run && current.run.workload_definition);
       var b = reference.workload_definition || (reference.run && reference.run.workload_definition);
       if (!a || !b || typeof a !== 'object' || typeof b !== 'object' ||
@@ -744,7 +749,19 @@ var FTPerfReportCore = (function () {
                  a.baseline_case_id !== b.baseline_case_id) {
         reasons.push('Replay control belongs to another baseline case or repetition');
       }
-      if (a.cache_isolation !== 'fresh_install' || b.cache_isolation !== 'fresh_install') {
+      function settledProcess(run) {
+        var boundary = run.process_boundary || {}, isolation = run.isolation_evidence || {};
+        return (run.platform === 'ios' || run.platform === 'android') && run.cache_isolation === 'preserved' &&
+          boundary.version === 1 && boundary.policy === 'settled_preserved_process_v1' &&
+          boundary.history_settled === true && boundary.sdk_storage_retained === true &&
+          isolation.version === 1 && isolation.sdk_initialized_before_run === false &&
+          isolation.performance_runs_in_process === 1 && !!isolation.launch_id &&
+          boundary.launch_id === isolation.launch_id;
+      }
+      var settledPair = pair.kind === 'sdk_total' && settledProcess(a) && settledProcess(b) &&
+        !!b.run_id && a.process_boundary.previous_run_id === b.run_id &&
+        a.isolation_evidence.launch_id !== b.isolation_evidence.launch_id;
+      if (!settledPair && (a.cache_isolation !== 'fresh_install' || b.cache_isolation !== 'fresh_install')) {
         reasons.push('SDK cache isolation is unverified; use fresh installations for paired runs');
       }
       result[caseID] = {reasons: reasons};

@@ -46,6 +46,9 @@ static id PerfBuildIdentity(void) {
 @property NSNumber *workloadEnded;
 @property NSDictionary *drainSnapshot;
 @property BOOL queueDrained;
+@property BOOL drainTimedOut;
+@property double drainStarted;
+@property NSUInteger emptySamples;
 @end
 @implementation PerfRunner
 - (void)notify:(NSString *)message { dispatch_async(dispatch_get_main_queue(), ^{ if (self.progress) self.progress(message); }); }
@@ -65,16 +68,18 @@ static id PerfBuildIdentity(void) {
     NSError *connectionError;
     if (![config validateConnection:&connectionError]) { [self notify:connectionError.localizedDescription]; return; }
     // A shutdown cannot undo SDK hooks or prove all asynchronous work ended.
-    // Only the host can supply a new process and a freshly installed container.
+    // The host verifies the previous upload boundary before replacing a process.
+    // Preserved storage supports exploratory runs, never clean-cache claims.
+    NSString *isolation = NSProcessInfo.processInfo.environment[@"FT_PERF_CACHE_ISOLATION"];
     if (PerfPerformanceRunStarted || SDKAdapter.hasInitializedInProcess ||
-        ![NSProcessInfo.processInfo.environment[@"FT_PERF_CACHE_ISOLATION"] isEqual:@"fresh_install"]) {
-        [self notify:@"Each performance case requires a fresh installation and process. Start an isolated run with the computer-side iOS runner."]; return;
+        ![@[@"fresh_install", @"preserved"] containsObject:isolation ?: @""]) {
+        [self notify:@"Each performance case requires a fresh process. Start the next case with the computer-side iOS runner."]; return;
     }
     NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
     id databaseBytes = [PerfSystemMetrics databaseBytesAtURL:[documents URLByAppendingPathComponent:@"ZYFMDB.sqlite"]];
     NSURL *cache = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject;
-    if (![databaseBytes isKindOfClass:NSNumber.class] || [databaseBytes unsignedLongLongValue] != 0 ||
-        [NSFileManager.defaultManager fileExistsAtPath:[cache URLByAppendingPathComponent:@"com.ft"].path]) {
+    BOOL replayCachePresent = [NSFileManager.defaultManager fileExistsAtPath:[cache URLByAppendingPathComponent:@"com.ft"].path];
+    if ([isolation isEqual:@"fresh_install"] && (![databaseBytes isKindOfClass:NSNumber.class] || [databaseBytes unsignedLongLongValue] != 0 || replayCachePresent)) {
         [self notify:@"SDK storage remains from an earlier run. Reinstall through the computer-side iOS runner before measuring."]; return;
     }
     PerfPerformanceRunStarted = YES;
@@ -141,7 +146,12 @@ static id PerfBuildIdentity(void) {
     self.metadata[@"isolation_evidence"] = @{@"version":@1, @"process_id":@(NSProcessInfo.processInfo.processIdentifier),
         @"launch_id":NSProcessInfo.processInfo.environment[@"FT_PERF_LAUNCH_ID"] ?: NSNull.null,
         @"sdk_initialized_before_run":@NO, @"sdk_database_bytes_before_init":databaseBytes,
-        @"replay_cache_present_before_init":@NO, @"performance_runs_in_process":@1};
+        @"replay_cache_present_before_init":@(replayCachePresent), @"performance_runs_in_process":@1};
+    NSString *boundaryJSON = NSProcessInfo.processInfo.environment[@"FT_PERF_PROCESS_BOUNDARY"];
+    if (boundaryJSON.length) {
+        id boundary = [NSJSONSerialization JSONObjectWithData:[boundaryJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+        if ([boundary isKindOfClass:NSDictionary.class]) self.metadata[@"process_boundary"] = boundary;
+    }
     if (self.comparisonID) {
         self.metadata[@"comparison_id"] = self.comparisonID;
         self.metadata[@"matrix_case_id"] = self.comparisonCaseID;
@@ -201,18 +211,19 @@ static id PerfBuildIdentity(void) {
             if (self.adapter.started && [self.config.modules[@"rum"] boolValue]) [self.adapter stopView];
             [self.store write:@"upload_boundary.json" object:[self uploadBoundary]];
         });
-        [self notify:@"Workload ended · observing SDK queues; delivery remains unconfirmed"];
-        double deadline = PerfNow() + 120;
-        NSUInteger emptySamples = 0;
+        [self notify:@"Workload ended · waiting for SDK uploads"];
+        self.drainStarted = PerfNow();
+        double deadline = self.drainStarted + 120;
         if (self.hasStartedSDK) {
             do {
                 [self.adapter flush];
                 self.drainSnapshot = [self.adapter uploadQueueSnapshot];
                 [self.store append:@"upload-drain.jsonl" object:@{@"time_ms":PerfWallTime(), @"queues":self.drainSnapshot}];
-                emptySamples = [self.drainSnapshot[@"empty"] boolValue] ? emptySamples + 1 : 0;
-                if (emptySamples >= 3) { self.queueDrained = YES; break; }
+                self.emptySamples = [self.drainSnapshot[@"empty"] boolValue] ? self.emptySamples + 1 : 0;
+                if (self.emptySamples >= 3) { self.queueDrained = YES; break; }
                 [NSThread sleepForTimeInterval:1];
             } while (PerfNow() < deadline);
+            self.drainTimedOut = !self.queueDrained;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             [self finish:self.stopRequested ? @"stopped" : @"completed"];
@@ -319,20 +330,29 @@ static id PerfBuildIdentity(void) {
 
 - (void)stop { if (self.running) { self.stopRequested = YES; [self.session invalidateAndCancel]; [self notify:@"Stopping; waiting for producers to finish…"]; } }
 - (NSDictionary *)uploadBoundary {
-    // An empty local queue is an observation, not a whole-round receipt. The
-    // pinned SDK has no acknowledgement for the sealed Log/RUM/Replay set.
-    BOOL disposable = !self.hasStartedSDK;
-    return @{@"version":@2, @"run_id":self.store.runID,
+    // Settlement permits a preserved-storage exploratory next round. It does
+    // not grant permission to delete SDK data or claim server-side ingestion.
+    NSDictionary *isolation = self.metadata[@"isolation_evidence"];
+    BOOL disposable = !self.hasStartedSDK && [isolation[@"sdk_database_bytes_before_init"] isEqual:@0] && [isolation[@"replay_cache_present_before_init"] isEqual:@NO];
+    BOOL uploadFailed = [self.drainSnapshot[@"upload_rejected_count"] unsignedIntegerValue] > 0 || [self.drainSnapshot[@"http_400_count"] unsignedIntegerValue] > 0;
+    BOOL settled = self.queueDrained && !uploadFailed;
+    NSString *state = !self.hasStartedSDK ? @"not_required" : uploadFailed ? @"failed" : settled ? @"queue_empty" : self.drainTimedOut ? @"timeout" : @"unverified";
+    return @{@"version":@3, @"run_id":self.store.runID,
         @"workload_end_time_ms":self.workloadEnded ?: NSNull.null,
-        @"status":self.hasStartedSDK ? (self.queueDrained ? @"queue_empty" : @"unverified") : @"not_required",
+        @"status":state, @"policy":@"preserved_storage_queue_drain_v1",
+        @"next_round_blocked":@(self.hasStartedSDK && !settled),
+        @"consecutive_empty_samples":@(self.emptySamples), @"required_empty_samples":@3,
+        @"timeout_seconds":@120, @"drain_duration_ms":self.drainStarted > 0 ? @((PerfNow()-self.drainStarted)*1000) : @0,
         @"queue_snapshot":self.drainSnapshot ?: @{},
         @"http_400_count":self.drainSnapshot[@"http_400_count"] ?: @0,
+        @"upload_failure_count":self.drainSnapshot[@"upload_failure_count"] ?: @0,
+        @"upload_rejected_count":self.drainSnapshot[@"upload_rejected_count"] ?: @0,
         @"error_details_file":@"sdk-upload-errors.jsonl",
         @"scope":@"All data from this run, including warmup, measured work, Replay and final RUM view updates",
         @"pending_event_count":self.drainSnapshot[@"database_record_count"] ?: NSNull.null, @"acknowledged_event_count":NSNull.null,
         @"safe_to_clear_sdk_storage":disposable ? @YES : @NO,
         @"sdk_storage_retained":disposable ? @NO : @YES,
-        @"reason":self.hasStartedSDK ? (self.queueDrained ? @"SDK queues were observed empty, but whole-round delivery is unconfirmed; storage retained and next round blocked." : @"SDK queues did not drain within 120 seconds or could not be inspected; storage retained and next round blocked.") : @"SDK was not initialized for this baseline"};
+        @"reason":!self.hasStartedSDK ? @"SDK was not initialized for this baseline" : uploadFailed ? @"SDK requests were rejected and discarded; inspect upload errors. Storage and uploader retained." : settled ? @"SDK queues and in-flight requests drained. Next exploratory case may use a fresh process with preserved storage; server ingestion remains unverified." : @"SDK queues did not drain within 120 seconds or could not be inspected. Storage and uploader retained; next round blocked."};
 }
 - (void)finish:(NSString *)status {
     NSDictionary *resources = self.metrics ? [self.metrics stop] : @{};
@@ -341,9 +361,11 @@ static id PerfBuildIdentity(void) {
     // whole-round acknowledgement mechanism is available.
     NSDictionary *boundary = [self uploadBoundary];
     [self.store write:@"upload_boundary.json" object:boundary];
-    NSMutableDictionary *summary = [@{@"run_id":self.store.runID, @"status":self.store.writeError ? @"failed" : self.hasStartedSDK ? @"upload_pending" : status,
+    BOOL settled = !self.hasStartedSDK || ![boundary[@"next_round_blocked"] boolValue];
+    NSMutableDictionary *summary = [@{@"run_id":self.store.runID, @"status":self.store.writeError || !settled ? @"failed" : status,
         @"workload_status":status, @"upload_completion":boundary,
-        @"delivery_status":self.hasStartedSDK ? @"pending" : @"not_required",
+        @"delivery_status":self.hasStartedSDK ? (settled ? @"unknown" : @"pending") : @"not_required",
+        @"measurement_status":@"exploratory", @"verdict":@"inconclusive",
         @"start_time_ms":self.metadata[@"start_time_ms"], @"end_time_ms":PerfWallTime(), @"duration_ms":@((PerfNow()-self.runStarted)*1000),
         @"stress_generated_count":@(self.generated), @"resource_summary":resources,
         @"performance_eligible":self.metadata[@"performance_eligible"], @"write_error":self.store.writeError ?: NSNull.null,

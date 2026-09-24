@@ -3,14 +3,24 @@
   "framework": "native",
   "adapters": {
     "android": {
-      "targets": ["device", "simulator"],
-      "execution_modes": ["single", "compare", "compatibility"],
+      "targets": [
+        "device",
+        "simulator"
+      ],
+      "execution_modes": [
+        "single",
+        "compare",
+        "compatibility"
+      ],
       "plan_modes": [],
       "suites": [],
       "fresh_install": false,
       "performance_acceptance": "pending",
-      "thread_count": {"min": 1, "max": 8},
-      "comparison_isolation": "same_process_exploratory"
+      "thread_count": {
+        "min": 1,
+        "max": 8
+      },
+      "comparison_isolation": "settled_preserved_process_v1"
     }
   },
   "sdk": {
@@ -24,12 +34,14 @@
   },
   "collection": {
     "cpu": "single_core_and_all_active_cores",
-    "memory": ["pss_kb"],
+    "memory": [
+      "pss_kb"
+    ],
     "sdk_transport": "HTTP_body_bytes_at_request_completion",
     "missing_metric_policy": "null_with_reason"
   },
   "limitations": [
-    "Comparison cases share a process and SDK storage; strict independent round isolation is unavailable.",
+    "Host compare uses one device and fresh processes with retained SDK storage; queue settlement permits exploratory continuation, not strict cache isolation. Android runtime validation is pending.",
     "SDK HTTP body diagnostics do not confirm whole-run ingestion or include every transport byte."
   ]
 }

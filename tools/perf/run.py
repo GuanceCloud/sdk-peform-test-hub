@@ -19,6 +19,9 @@ def main(argv=None):
     if selected.framework == 'cocos':
         from runner_cli import add_cocos_arguments
         add_cocos_arguments(parser)
+    elif selected.framework == 'native' and selected.platform == 'android':
+        from runner_cli import add_android_arguments
+        add_android_arguments(parser)
     elif selected.framework == 'native' and selected.platform == 'ios':
         from runner_cli import add_ios_arguments
         add_ios_arguments(parser)

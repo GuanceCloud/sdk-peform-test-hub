@@ -2,35 +2,366 @@
   "pairs": {
     "matching": {
       "kind": "sdk_total",
-      "current": {"run": {"run_id": "sdk-1", "baseline_run_id": "base-1", "scenario": "sdk_light", "platform": "ios", "cache_isolation": "fresh_install"}},
-      "reference": {"run": {"run_id": "base-1", "scenario": "baseline", "platform": "ios", "cache_isolation": "fresh_install"}}
+      "current": {
+        "run": {
+          "run_id": "sdk-1",
+          "baseline_run_id": "base-1",
+          "scenario": "sdk_light",
+          "platform": "ios",
+          "cache_isolation": "fresh_install"
+        }
+      },
+      "reference": {
+        "run": {
+          "run_id": "base-1",
+          "scenario": "baseline",
+          "platform": "ios",
+          "cache_isolation": "fresh_install"
+        }
+      }
     },
     "wrong_link": {
       "kind": "sdk_total",
-      "current": {"run": {"baseline_run_id": "another-base", "scenario": "sdk_light", "platform": "ios", "cache_isolation": "fresh_install"}},
-      "reference": {"run": {"run_id": "base-1", "scenario": "baseline", "platform": "ios", "cache_isolation": "fresh_install"}}
+      "current": {
+        "run": {
+          "baseline_run_id": "another-base",
+          "scenario": "sdk_light",
+          "platform": "ios",
+          "cache_isolation": "fresh_install"
+        }
+      },
+      "reference": {
+        "run": {
+          "run_id": "base-1",
+          "scenario": "baseline",
+          "platform": "ios",
+          "cache_isolation": "fresh_install"
+        }
+      }
     },
     "wrong_scenario_and_cache": {
       "kind": "sdk_total",
-      "current": {"run": {"scenario": "sdk_light", "platform": "ios", "cache_isolation": "same_process"}},
-      "reference": {"run": {"scenario": "sdk_light", "platform": "ios", "cache_isolation": "fresh_install"}}
+      "current": {
+        "run": {
+          "scenario": "sdk_light",
+          "platform": "ios",
+          "cache_isolation": "same_process"
+        }
+      },
+      "reference": {
+        "run": {
+          "scenario": "sdk_light",
+          "platform": "ios",
+          "cache_isolation": "fresh_install"
+        }
+      }
     },
     "wrong_cocos_case": {
       "kind": "sdk_total",
-      "current": {"run": {"scenario": "sdk_light", "platform": "cocos", "baseline_case_id": "light-base-r1", "cache_isolation": "fresh_install"}},
-      "reference": {"run": {"scenario": "baseline", "platform": "cocos", "matrix_case_id": "light-base-r2", "cache_isolation": "fresh_install"}}
+      "current": {
+        "run": {
+          "scenario": "sdk_light",
+          "platform": "cocos",
+          "baseline_case_id": "light-base-r1",
+          "cache_isolation": "fresh_install"
+        }
+      },
+      "reference": {
+        "run": {
+          "scenario": "baseline",
+          "platform": "cocos",
+          "matrix_case_id": "light-base-r2",
+          "cache_isolation": "fresh_install"
+        }
+      }
     },
     "wrong_replay_control": {
       "kind": "replay_increment",
-      "current": {"run": {"scenario": "sdk_light", "platform": "cocos", "baseline_case_id": "light-base-r1", "cache_isolation": "fresh_install"}},
-      "reference": {"run": {"scenario": "sdk_light", "platform": "cocos", "baseline_case_id": "light-base-r2", "cache_isolation": "fresh_install"}}
+      "current": {
+        "run": {
+          "scenario": "sdk_light",
+          "platform": "cocos",
+          "baseline_case_id": "light-base-r1",
+          "cache_isolation": "fresh_install"
+        }
+      },
+      "reference": {
+        "run": {
+          "scenario": "sdk_light",
+          "platform": "cocos",
+          "baseline_case_id": "light-base-r2",
+          "cache_isolation": "fresh_install"
+        }
+      }
+    },
+    "settled_preserved": {
+      "kind": "sdk_total",
+      "current": {
+        "run": {
+          "run_id": "settled-sdk",
+          "scenario": "sdk_light",
+          "platform": "ios",
+          "cache_isolation": "preserved",
+          "isolation_evidence": {
+            "version": 1,
+            "launch_id": "launch-settled-sdk",
+            "sdk_initialized_before_run": false,
+            "performance_runs_in_process": 1
+          },
+          "process_boundary": {
+            "version": 1,
+            "policy": "settled_preserved_process_v1",
+            "launch_id": "launch-settled-sdk",
+            "history_settled": true,
+            "sdk_storage_retained": true,
+            "previous_run_id": "settled-base"
+          },
+          "baseline_run_id": "settled-base"
+        }
+      },
+      "reference": {
+        "run": {
+          "run_id": "settled-base",
+          "scenario": "baseline",
+          "platform": "ios",
+          "cache_isolation": "preserved",
+          "isolation_evidence": {
+            "version": 1,
+            "launch_id": "launch-settled-base",
+            "sdk_initialized_before_run": false,
+            "performance_runs_in_process": 1
+          },
+          "process_boundary": {
+            "version": 1,
+            "policy": "settled_preserved_process_v1",
+            "launch_id": "launch-settled-base",
+            "history_settled": true,
+            "sdk_storage_retained": true,
+            "previous_run_id": null
+          }
+        }
+      }
+    },
+    "preserved_unsettled_history": {
+      "kind": "sdk_total",
+      "current": {
+        "run": {
+          "run_id": "settled-sdk",
+          "scenario": "sdk_light",
+          "platform": "ios",
+          "cache_isolation": "preserved",
+          "isolation_evidence": {
+            "version": 1,
+            "launch_id": "launch-settled-sdk",
+            "sdk_initialized_before_run": false,
+            "performance_runs_in_process": 1
+          },
+          "process_boundary": {
+            "version": 1,
+            "policy": "settled_preserved_process_v1",
+            "launch_id": "launch-settled-sdk",
+            "history_settled": false,
+            "sdk_storage_retained": true,
+            "previous_run_id": "settled-base"
+          },
+          "baseline_run_id": "settled-base"
+        }
+      },
+      "reference": {
+        "run": {
+          "run_id": "settled-base",
+          "scenario": "baseline",
+          "platform": "ios",
+          "cache_isolation": "preserved",
+          "isolation_evidence": {
+            "version": 1,
+            "launch_id": "launch-settled-base",
+            "sdk_initialized_before_run": false,
+            "performance_runs_in_process": 1
+          },
+          "process_boundary": {
+            "version": 1,
+            "policy": "settled_preserved_process_v1",
+            "launch_id": "launch-settled-base",
+            "history_settled": true,
+            "sdk_storage_retained": true,
+            "previous_run_id": null
+          }
+        }
+      }
+    },
+    "preserved_wrong_previous": {
+      "kind": "sdk_total",
+      "current": {
+        "run": {
+          "run_id": "settled-sdk",
+          "scenario": "sdk_light",
+          "platform": "ios",
+          "cache_isolation": "preserved",
+          "isolation_evidence": {
+            "version": 1,
+            "launch_id": "launch-settled-sdk",
+            "sdk_initialized_before_run": false,
+            "performance_runs_in_process": 1
+          },
+          "process_boundary": {
+            "version": 1,
+            "policy": "settled_preserved_process_v1",
+            "launch_id": "launch-settled-sdk",
+            "history_settled": true,
+            "sdk_storage_retained": true,
+            "previous_run_id": "other"
+          },
+          "baseline_run_id": "settled-base"
+        }
+      },
+      "reference": {
+        "run": {
+          "run_id": "settled-base",
+          "scenario": "baseline",
+          "platform": "ios",
+          "cache_isolation": "preserved",
+          "isolation_evidence": {
+            "version": 1,
+            "launch_id": "launch-settled-base",
+            "sdk_initialized_before_run": false,
+            "performance_runs_in_process": 1
+          },
+          "process_boundary": {
+            "version": 1,
+            "policy": "settled_preserved_process_v1",
+            "launch_id": "launch-settled-base",
+            "history_settled": true,
+            "sdk_storage_retained": true,
+            "previous_run_id": null
+          }
+        }
+      }
+    },
+    "preserved_missing_launch_proof": {
+      "kind": "sdk_total",
+      "current": {
+        "run": {
+          "run_id": "settled-sdk",
+          "scenario": "sdk_light",
+          "platform": "ios",
+          "cache_isolation": "preserved",
+          "isolation_evidence": {
+            "version": 1,
+            "launch_id": "launch-settled-sdk",
+            "sdk_initialized_before_run": false,
+            "performance_runs_in_process": 1
+          },
+          "process_boundary": {
+            "version": 1,
+            "policy": "settled_preserved_process_v1",
+            "launch_id": null,
+            "history_settled": true,
+            "sdk_storage_retained": true,
+            "previous_run_id": "settled-base"
+          },
+          "baseline_run_id": "settled-base"
+        }
+      },
+      "reference": {
+        "run": {
+          "run_id": "settled-base",
+          "scenario": "baseline",
+          "platform": "ios",
+          "cache_isolation": "preserved",
+          "isolation_evidence": {
+            "version": 1,
+            "launch_id": "launch-settled-base",
+            "sdk_initialized_before_run": false,
+            "performance_runs_in_process": 1
+          },
+          "process_boundary": {
+            "version": 1,
+            "policy": "settled_preserved_process_v1",
+            "launch_id": "launch-settled-base",
+            "history_settled": true,
+            "sdk_storage_retained": true,
+            "previous_run_id": null
+          }
+        }
+      }
+    },
+    "preserved_same_process": {
+      "kind": "sdk_total",
+      "current": {
+        "run": {
+          "run_id": "settled-sdk",
+          "scenario": "sdk_light",
+          "platform": "ios",
+          "cache_isolation": "preserved",
+          "isolation_evidence": {
+            "version": 1,
+            "launch_id": "launch-settled-sdk",
+            "sdk_initialized_before_run": false,
+            "performance_runs_in_process": 2
+          },
+          "process_boundary": {
+            "version": 1,
+            "policy": "settled_preserved_process_v1",
+            "launch_id": "launch-settled-sdk",
+            "history_settled": true,
+            "sdk_storage_retained": true,
+            "previous_run_id": "settled-base"
+          },
+          "baseline_run_id": "settled-base"
+        }
+      },
+      "reference": {
+        "run": {
+          "run_id": "settled-base",
+          "scenario": "baseline",
+          "platform": "ios",
+          "cache_isolation": "preserved",
+          "isolation_evidence": {
+            "version": 1,
+            "launch_id": "launch-settled-base",
+            "sdk_initialized_before_run": false,
+            "performance_runs_in_process": 1
+          },
+          "process_boundary": {
+            "version": 1,
+            "policy": "settled_preserved_process_v1",
+            "launch_id": "launch-settled-base",
+            "history_settled": true,
+            "sdk_storage_retained": true,
+            "previous_run_id": null
+          }
+        }
+      }
     }
   },
   "expected": {
     "matching": [],
-    "wrong_link": ["Reference differs from recorded baseline run identity"],
-    "wrong_scenario_and_cache": ["Reference is not an SDK-off baseline", "SDK cache isolation is unverified; use fresh installations for paired runs"],
-    "wrong_cocos_case": ["Reference differs from the recorded baseline case identity"],
-    "wrong_replay_control": ["Replay control belongs to another baseline case or repetition"]
+    "wrong_link": [
+      "Reference differs from recorded baseline run identity"
+    ],
+    "wrong_scenario_and_cache": [
+      "Reference is not an SDK-off baseline",
+      "SDK cache isolation is unverified; use fresh installations for paired runs"
+    ],
+    "wrong_cocos_case": [
+      "Reference differs from the recorded baseline case identity"
+    ],
+    "wrong_replay_control": [
+      "Replay control belongs to another baseline case or repetition"
+    ],
+    "settled_preserved": [],
+    "preserved_unsettled_history": [
+      "SDK cache isolation is unverified; use fresh installations for paired runs"
+    ],
+    "preserved_wrong_previous": [
+      "SDK cache isolation is unverified; use fresh installations for paired runs"
+    ],
+    "preserved_missing_launch_proof": [
+      "SDK cache isolation is unverified; use fresh installations for paired runs"
+    ],
+    "preserved_same_process": [
+      "SDK cache isolation is unverified; use fresh installations for paired runs"
+    ]
   }
 }

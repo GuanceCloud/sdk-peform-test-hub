@@ -1,0 +1,136 @@
+"""Shared four-case exploratory comparison with explicit same-load links."""
+import copy
+from contextlib import redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+import http_fixture
+from upload_settlement import require_settled_upload
+
+
+def paired_cases(work):
+    return [{'matrix_case_id': f'{tier}-{scenario}-r{repeat}', 'scenario': scenario,
+             'profile': 'profiles/core.json', 'rate': work[tier + '_rate_per_second'],
+             'repetition': repeat, 'status': 'pending'}
+            for repeat in range(1, work['repetitions'] + 1)
+            for tier in ('light', 'medium') for scenario in ('baseline', 'sdk_' + tier)]
+
+
+def execute_compare(args, profile, run_case, fixture_context=None):
+    """Matched exploratory cases: fresh processes, settled queues, retained storage."""
+    from generate_report import load_run, comparison
+    from generate_matrix_report import summarize, render, run_statistics
+    if args.fresh_install:
+        raise RuntimeError('Preserved comparison cannot delete SDK storage')
+    if not args.device or args.device == 'booted':
+        raise RuntimeError('Comparison requires one resolved device identifier')
+    selected_device = args.device
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    manifest = output / 'matrix.json'
+    if manifest.exists():
+        raise RuntimeError('Comparison output already contains a matrix; choose a new --output')
+    cases = paired_cases(profile['workload'])
+    (output / 'profiles').mkdir(exist_ok=True)
+    (output / 'profiles/core.json').write_text(json.dumps(profile, indent=2) + '\n')
+    matrix = {'schema_version': 1, 'platform': args.platform, 'suite': 'core', 'simulator': args.target == 'simulator',
+              'device_id': selected_device, 'target': args.target,
+              'performance_eligible': False, 'isolation': 'settled_preserved_process_v1',
+              'status': 'running', 'cases': cases}
+    def save():
+        temporary = manifest.with_suffix('.json.tmp')
+        temporary.write_text(json.dumps(matrix, indent=2) + '\n')
+        temporary.replace(manifest)
+    def report():
+        paths = [Path(c['run_dir']) for c in cases if c.get('run_dir')]
+        if not paths:
+            return
+        links = {c['run_id']: c['baseline_run_id'] for c in cases if c.get('baseline_run_id') and c.get('run_id')}
+        missing = [{'path': c['matrix_case_id'], 'reason': c.get('reason', 'Case not collected')}
+                   for c in cases if not c.get('run_dir')]
+        summary = summarize(paths, links, allowed_platforms=(args.platform,), planned_excluded=missing)
+        (output / 'matrix_summary.json').write_text(json.dumps(summary, indent=2) + '\n')
+        (output / 'matrix_report.html').write_text(render(summary, paths, lang='zh'))
+    save()
+    baseline = None
+    seen = set()
+    build_identity = None
+    with (fixture_context or http_fixture.workload_fixture)(output / 'http-workload.jsonl') as fixture:
+        for index, case in enumerate(cases):
+            child = copy.copy(args)
+            child.device = selected_device
+            child.mode = 'single'
+            child.scenario = case['scenario']
+            child.baseline_rate = case['rate']
+            child.output = output / 'runs'
+            environment = {**os.environ, **fixture, 'FT_PERF_MATRIX_CASE_ID': case['matrix_case_id']}
+            environment.pop('FT_PERF_BASELINE_RUN_ID', None)
+            if case['scenario'] != 'baseline':
+                case['baseline_run_id'] = baseline['run']['run_id']
+                environment['FT_PERF_BASELINE_RUN_ID'] = case['baseline_run_id']
+            case['status'] = 'running'
+            case['device_id'] = selected_device
+            save()
+            print(f'{index + 1}/{len(cases)} running: {case["matrix_case_id"]}', flush=True)
+            try:
+                captured = io.StringIO()
+                with redirect_stdout(captured):
+                    code = run_case(child, profile, source_environment=environment)
+                result = json.loads(captured.getvalue())
+                case.update(result)
+                directory = Path(result['run_dir']).resolve()
+                if not directory.is_relative_to((output / 'runs').resolve()):
+                    raise RuntimeError('Collected case is outside this comparison')
+                data = load_run(directory)
+                statistics = run_statistics(data)
+                if not statistics['valid']:
+                    raise RuntimeError('Invalid measured case: ' + '; '.join(statistics['reasons']))
+                run = data['run']
+                case['run_id'] = run['run_id']
+                if not run.get('build_identity'):
+                    raise RuntimeError('Case has no recorded build identity')
+                if build_identity is None:
+                    build_identity = run['build_identity']
+                    matrix['build_identity'] = build_identity
+                if run['build_identity'] != build_identity or child.device != selected_device:
+                    raise RuntimeError('Device or app build changed during this comparison')
+                if (code or run['run_id'] in seen or run.get('matrix_case_id') != case['matrix_case_id']
+                        or run.get('scenario') != case['scenario']
+                        or run.get('config', {}).get('rate_per_second') != case['rate']
+                        or run.get('baseline_run_id') != case.get('baseline_run_id')):
+                    raise RuntimeError('Case failed or collected evidence differs from the planned case')
+                require_settled_upload(run, data['summary'])
+                seen.add(run['run_id'])
+                if case['scenario'] == 'baseline':
+                    baseline = data
+                else:
+                    pairing = comparison(data, baseline)
+                    if not pairing['eligible']:
+                        raise RuntimeError('Baseline pairing rejected: ' + '; '.join(pairing['reasons']))
+                case['status'] = 'completed'
+                save()
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
+                case.update(status='failed', reason=str(error))
+                matrix['status'] = 'failed'
+                save()
+                report()
+                print(f'Comparison stopped: {error}. Storage retained; see {manifest}', file=sys.stderr)
+                return 1
+            except (KeyboardInterrupt, SystemExit):
+                case.update(status='interrupted', reason='Host interrupted; collect/recover this device before retrying')
+                matrix['status'] = 'interrupted'
+                save()
+                report()
+                raise
+            if index + 1 < len(cases):
+                time.sleep(profile['workload']['cooldown_seconds'])
+    matrix['status'] = 'completed'
+    save()
+    report()
+    print(json.dumps({'matrix': str(manifest), 'report': str(output / 'matrix_report.html'),
+                      'status': 'completed', 'scope': 'exploratory matched workload differences'}, indent=2))
+    return 0

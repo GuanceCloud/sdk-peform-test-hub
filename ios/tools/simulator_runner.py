@@ -5,7 +5,7 @@ Requires a booted simulator and a built Release .app. Results never satisfy the
 physical-device performance gate. Profiles and private credentials are not copied
 to exported run artifacts.
 """
-from contextlib import closing
+from contextlib import closing, contextmanager
 import fcntl
 import hashlib
 import json
@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 import uuid
-from upload_boundary import require_disposable_storage
+from upload_boundary import require_disposable_storage, require_settled_upload, require_settled_history
 
 ROOT = Path(__file__).resolve().parents[2]
 BUNDLE = 'com.ft.perftest.ios'
@@ -107,24 +107,52 @@ def command(*args, env=None):
 
 def execute(args, profile):
     """Execute a normalized single case; the shared entry owns all CLI semantics."""
-    # Performance runs must never inherit the preceding case's SDK storage.
-    args.fresh_install = args.fresh_install or not (args.compatibility or args.network_probe)
-    info = plistlib.loads((args.app / 'Info.plist').read_bytes())
+    # Single exploratory cases retain caches; explicit fresh-install remains
+    # subject to the stronger storage-disposal boundary.
+    validate_app(args.app)
+    args.device = resolve_device(args.device)
+    with device_lock(args.device):
+        return run_case(args, profile)
+
+
+def validate_app(app):
+    info = plistlib.loads((app / 'Info.plist').read_bytes())
     if info.get('CFBundleIdentifier') != BUNDLE or info.get('DTPlatformName') != 'iphonesimulator':
         raise RuntimeError('Expected the built iOS simulator performance app')
-    args.device = resolve_device(args.device)
+
+
+@contextmanager
+def device_lock(device):
     lock_root = ROOT / 'perf-results/ios-simulator-locks'
     lock_root.mkdir(parents=True, exist_ok=True)
-    with (lock_root / (hashlib.sha256(args.device.encode()).hexdigest() + '.lock')).open('a') as lock:
+    with (lock_root / (hashlib.sha256(device.encode()).hexdigest() + '.lock')).open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise RuntimeError('Another test is using this simulator; refusing to replace its app') from error
-        return run_case(args, profile)
+        yield
 
 
-def run_case(args, profile):
+def run_case(args, profile, source_environment=None):
     launch_id = str(uuid.uuid4())
+    previous_run_id = None
+    history_settled = False
+    if not args.fresh_install and not (args.compatibility or args.network_probe):
+        apps = installed_apps(args.device)
+        if BUNDLE in apps:
+            container = Path(command('xcrun', 'simctl', 'get_app_container', args.device, BUNDLE, 'data'))
+            history = container / 'Library/Application Support/ft-perf'
+            # A newly installed host may not have a history directory yet.
+            if history.exists():
+                require_settled_history(history)
+                summaries = list(history.glob('*/summary.json'))
+                if summaries:
+                    previous_run_id = json.loads(max(summaries, key=lambda p: p.stat().st_mtime).read_text())['run_id']
+                else:
+                    require_empty_sdk_storage(container)
+            else:
+                require_empty_sdk_storage(container)
+        history_settled = True
     if args.fresh_install:
         apps = installed_apps(args.device)
         if BUNDLE in apps:
@@ -139,7 +167,12 @@ def run_case(args, profile):
     profile_path.parent.mkdir(parents=True, exist_ok=True)
     profile_path.write_text(json.dumps(profile))
     run_root = container / 'Library/Application Support/ft-perf'
-    environment = launch_environment(os.environ, launch_id, args.fresh_install)
+    environment = launch_environment(os.environ if source_environment is None else source_environment, launch_id, args.fresh_install)
+    if history_settled:
+        environment['SIMCTL_CHILD_FT_PERF_PROCESS_BOUNDARY'] = json.dumps({
+            'version': 1, 'policy': 'settled_preserved_process_v1',
+            'history_settled': True, 'previous_run_id': previous_run_id,
+            'launch_id': launch_id, 'sdk_storage_retained': True})
     status_path = container / 'Documents' / ('ft-perf-launch-' + launch_id + '.json')
     mode_args = ['--network-probe'] if args.network_probe else ['--compatibility'] if args.compatibility else []
     command('xcrun', 'simctl', 'launch', '--terminate-running-process', args.device, BUNDLE,
@@ -171,11 +204,11 @@ def run_case(args, profile):
     # run evidence; never treat its successful copy as permission to uninstall.
     run = json.loads((directory / 'run.json').read_text())
     try:
-        require_disposable_storage(run, summary)
-        disposable = summary['status'] != 'upload_pending'
+        require_settled_upload(run, summary)
+        settled = True
     except RuntimeError:
-        disposable = False
-    if disposable:
+        settled = False
+    if settled:
         command('xcrun', 'simctl', 'terminate', args.device, BUNDLE)
     args.output.mkdir(parents=True, exist_ok=True)
     destination = args.output / directory.name
@@ -184,5 +217,5 @@ def run_case(args, profile):
     print(json.dumps({'run_dir': str(destination), 'status': summary['status'], 'report': report,
                       'workload_status': summary.get('workload_status', summary['status']),
                       'upload_completion': summary.get('upload_completion'),
-                      'sdk_storage_retained': not disposable}, indent=2))
-    return 0 if disposable and summary['status'] in ('completed', 'interrupted') else 1
+                      'sdk_storage_retained': True, 'upload_settled': settled}, indent=2))
+    return 0 if settled and summary['status'] == 'completed' else 1

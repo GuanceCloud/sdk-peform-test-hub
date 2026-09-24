@@ -33,13 +33,18 @@ python3 tools/perf/run.py --platform ios --framework native \
 | `--output` | Output location; the adapter prints actual result paths |
 
 `single` executes one workload. `compare` describes SDK-off/on workloads at light and
-medium rates. Native iOS plans four isolated cases per repetition on either target;
-historical native Android compare results contain four cases in one process; new
-Android multi-case execution is blocked pending upload confirmation. Cocos uses six cases in one process
+medium rates. Native iOS uses four cases per repetition, with a separate baseline at each rate;
+native Android now uses the same one-device, four-process scheduler (runtime
+validation pending). Historical Android comparisons used one process. Cocos uses six cases in one process
 (two baselines and SDK light/medium with Replay off/on), which remains exploratory.
-Native iOS `matrix` plans named suites with fresh installations per case. Execution
-currently rejects before device operations because whole-round SDK delivery cannot
-be confirmed with the pinned SDK; single runs retain partial evidence and storage.
+Native iOS simulator `compare` automatically executes four fresh-process cases
+with preserved storage and a fixed loopback HTTP fixture, links matching baselines,
+and writes a combined report. These are exploratory differences; preserved caches
+do not establish strict isolation. Physical `compare` and native iOS `matrix`
+execution remain gated on whole-round SDK delivery. Matrix planning still describes
+fresh installations per case. iOS single runs retain storage and finish after
+observed queue settlement. Subsequent iOS single runs use fresh processes with
+preserved caches; discarded batches or drain timeouts block continuation. Queue settlement does not authorize fresh-install deletion.
 Cocos currently supports matrix planning only. `compatibility` and `network` select functional checks, requiring the
 appropriate profile and runtime endpoints. Neither compare nor core means all
 functional checks or all suites.
@@ -59,8 +64,8 @@ Use canonical `--mode` and unit-bearing arguments in new documentation/scripts.
 
 | Platform/framework | Shared entry point |
 | --- | --- |
-| iOS/native | Single/compatibility/network on physical devices and simulators; compare/matrix planning and recovery only until delivery confirmation exists |
-| Android/native | Single and compatibility on physical devices and emulators; compare gated on whole-round delivery confirmation; matrix/network/fresh-install pending |
+| iOS/native | Single/compatibility/network on both targets; simulator compare with retained storage; physical compare and matrix execution gated on delivery confirmation |
+| Android/native | Single/compatibility; one-device compare and exited-process upload recovery implemented with runtime validation pending; matrix/network/fresh-install pending |
 | iOS/Cocos | Single/compare on physical devices; matrix planning; iOS gate required to execute |
 | Android/Cocos | Single/compare on physical devices and emulators; matrix planning; iOS gate required to execute |
 | iOS or Android/Unity, Flutter | Reserved framework names; adapters pending |
@@ -81,7 +86,7 @@ transports are internal modules. See `ios/README.md` for recovery constraints.
 | Behavior | Shared entry point contract | Native/platform distinction |
 | --- | --- | --- |
 | No mode provided | `single`, `sdk_light` | Legacy Android ADB `all` is now blocked |
-| Compare | Rate-matched 20/s and 80/s baselines; 4 native cases per repeat | Native iOS and Android execution are gated on whole-round delivery evidence |
+| Compare | Rate-matched 20/s and 80/s baselines; 4 native cases per repeat | iOS simulator and Android use settled queues and retained storage; iOS physical execution remains gated |
 | Default duration | 60 seconds per case | Excludes warmup, cooldown and finalization |
 | Warmup | 10 seconds per case; range 0–60 | Existing Android UI preferences remain in effect only for UI/legacy ADB |
 | Repetitions / cooldown | 3 / 15 seconds | Only accepted in compare/matrix modes |
@@ -95,14 +100,14 @@ transports are internal modules. See `ios/README.md` for recovery constraints.
 | Invalid input | Reject before device operations | Legacy Android ADB still normalizes numeric inputs; unified commands and Android settings form validate their exposed fields |
 | Compatibility | Run platform-specific functional checks | Android dependency/API probes differ from iOS UIKit/WKWebView navigation |
 | Memory / network | Preserve source and units | Android PSS/UID traffic are not iOS footprint/device or workload traffic |
-| Report | Preserve every case ID and repetition, never merge light/medium baselines | Android emits one flat run; iOS emits a parent comparison with nested runs |
-| Finalization | Not counted as measured duration | iOS retains SDK storage without whole-round confirmation; Android records delivery pending, retains its uploader/storage, and blocks another round |
+| Report | Preserve every case ID and repetition, never merge light/medium baselines | Native host compare emits one parent report with linked per-process runs |
+| Finalization | Not counted as measured duration | iOS completes after observed queue settlement, retains SDK storage and records delivery unknown; Android uses the same queue-settlement policy, with runtime validation pending |
 
 SDK switch details remain in platform profiles: FileDataStore is Android-specific;
 Replay privacy and iOS cache controls must not be silently reinterpreted on Android.
 The CLI's same sampling percentage does not imply the same SDK sampling unit or
-identical event counts. Android/Cocos `compare` remains exploratory because it
-reuses the process. iOS isolation alone is not device acceptance or proof of
+identical event counts. Cocos `compare` remains exploratory because it reuses the process. Native
+Android compare retains storage across fresh processes and is also exploratory. iOS isolation alone is not device acceptance or proof of
 server ingestion.
 
 ## Versioned Android/iOS/Cocos profiles
@@ -195,6 +200,28 @@ arguments. These arguments confirm which initialization calls returned; they
 do not read SDK internal state or confirm upload. Explicitly completed pending
 workloads can enter exploratory groups; strict delivery eligibility remains separate.
 
+Merge independently collected iOS scenarios without rerunning them:
+
+```sh
+python3 tools/perf/generate_matrix_report.py \
+  <baseline_run_dir> <sdk_light_run_dir> <sdk_medium_run_dir> \
+  --output perf-results/ios/<topic> --lang zh
+```
+
+The iOS matrix HTML displays observed workload HTTP RX/TX for every exact
+configuration, using the normalized per-run duration-weighted rates and repeated-run
+medians. These observations remain visible when baseline comparisons are unavailable.
+Positional directories do not establish baseline links. Use recorded links or a
+`--matrix` manifest with `baseline_run_id` to request pairing; shared eligibility
+checks still apply. Light and medium require controls at their respective workload
+rates. Unavailable comparisons show their reasons instead of empty matched-pair
+charts. Workload HTTP traffic excludes SDK uploads; missing SDK transport byte
+measurements cannot be recovered by merging reports or substituting device traffic.
+Likewise, iOS CPU/memory and runtime-handle delta panels show an explicit
+unavailability message when all paired metrics are missing. The comparison section
+retains a separate table of observed resource values; it does not relabel those
+values as SDK overhead or bypass baseline eligibility.
+
 The current Android and iOS/Cocos single-run HTML, iOS/Cocos matrix HTML, and
 iOS App comparison HTML and native `PerfReport` preview renderer use the eight-section order in
 `report_assets/sections.json` (`report_sections.py` loads the same catalog).
@@ -235,7 +262,10 @@ delivery and matching versioned workload definitions also use this core. The
 host passes only selected status evidence and a workload-definition hash to
 Node; the App evaluates its recorded definitions offline. Shared pair identity
 checks cover recorded baseline run/case links, SDK-off baseline scenario and
-fresh-install cache isolation. The host hashes run/case IDs before invoking
+fresh-install cache isolation, or the explicitly recorded iOS settled-process
+boundary for exploratory pairs. Preserved pairs require distinct launch IDs,
+SDK-uninitialized process evidence, settled history and an immediately preceding
+linked baseline. Strict eligibility still rejects preserved storage. The host hashes run/case IDs before invoking
 Node. Workload-pair checks compare common workload fields, measurement sampling
 interval, controlled HTTP identity, run completion and HTTP fixture definitions;
 the host hashes HTTP identities before invoking Node. Pair context checks compare
@@ -351,3 +381,12 @@ keeping the whole-round SDK upload total unavailable until completion and full
 transport coverage can be verified. Pass `--lang en` or `--lang zh` when
 generating this specialized report; the numeric JSON is language independent.
 See the [iOS external capture instructions](../../ios/README.md#external-mitmproxy-traffic-observation-for-real-uploads).
+
+### Native Android retained-upload recovery
+
+`--recover-uploads` uses the selected existing Android device and starts no
+measured workload. Use it only with the intended connection environment and a
+compatible build after the prior App process has exited. It exports separate
+recovery evidence and retains SDK storage. Active-uploader attachment and automatic
+comparison checkpoint resume are not implemented. See [Android automation](../../android/README.md#adb-automation)
+for commands and current validation limitations.

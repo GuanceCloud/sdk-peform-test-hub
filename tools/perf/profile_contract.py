@@ -98,7 +98,8 @@ def validate_capability(args):
         raise ValueError('Unsupported suite; choose ' + ', '.join(capability['suites']))
     if args.fresh_install and not capability['fresh_install']:
         raise ValueError('Fresh installation is unavailable: SDK upload preservation is unverified')
-    if (project in ('ios', 'android') and args.mode in ('compare', 'matrix') and not args.plan_only
+    preserved_compare = (project == 'android' or project == 'ios' and args.target == 'simulator') and args.mode == 'compare' and not args.fresh_install
+    if (project in ('ios', 'android') and args.mode in ('compare', 'matrix') and not args.plan_only and not preserved_compare
             and not getattr(args, 'resume', None)
             and registry['sdk']['whole_run_delivery_confirmation'] is not True):
         raise ValueError(f'{project} independent repetitions require whole-round SDK delivery confirmation; '

@@ -30,7 +30,8 @@
         "min": 1,
         "max": 8
       },
-      "comparison_isolation": "fresh_install_per_case"
+      "comparison_isolation": "fresh_install_per_case",
+      "simulator_comparison_isolation": "settled_preserved_process_v1"
     }
   },
   "sdk": {

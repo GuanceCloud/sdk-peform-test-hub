@@ -281,6 +281,7 @@ def strict_pair_prerequisites(pairs):
         data = data if isinstance(data, dict) else {}
         selected = selected_status_evidence(data.get('run'), data.get('summary'))
         run = data.get('run') if isinstance(data.get('run'), dict) else {}
+        selected['run']['cache_isolation'] = run.get('cache_isolation')
         definition = run.get('workload_definition')
         selected['workload_definition'] = ({'schema_version': definition.get('schema_version')}
                                            if isinstance(definition, dict) else {})
@@ -300,8 +301,16 @@ def pair_identity_reasons(pairs):
         data = data if isinstance(data, dict) else {}
         run = data.get('run') if isinstance(data.get('run'), dict) else {}
         selected = {'scenario': 'baseline' if run.get('scenario') == 'baseline' else None,
-                    'platform': 'cocos' if run.get('platform') == 'cocos' else None,
-                    'cache_isolation': 'fresh_install' if run.get('cache_isolation') == 'fresh_install' else None}
+                    'platform': run.get('platform') if run.get('platform') in ('ios', 'android', 'cocos') else None,
+                    'cache_isolation': run.get('cache_isolation') if run.get('cache_isolation') in ('fresh_install', 'preserved') else None}
+        for field, keys in (
+                ('isolation_evidence', ('version', 'sdk_initialized_before_run', 'performance_runs_in_process')),
+                ('process_boundary', ('version', 'policy', 'history_settled', 'sdk_storage_retained'))):
+            value = run.get(field) if isinstance(run.get(field), dict) else {}
+            selected[field] = {key: value.get(key) for key in keys}
+            for key in ('launch_id', 'previous_run_id'):
+                if value.get(key):
+                    selected[field][key] = fingerprint(value[key])
         for key in ('run_id', 'baseline_run_id', 'baseline_case_id', 'matrix_case_id'):
             if run.get(key):
                 selected[key] = fingerprint(run[key])

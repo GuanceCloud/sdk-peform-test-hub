@@ -21,6 +21,19 @@ def arguments(extra):
 
 
 class RunnerParityTests(unittest.TestCase):
+    def test_recovery_launch_has_no_performance_mode_and_keeps_device(self):
+        args = arguments([])
+        args.recover_uploads = True
+        command = android_runner.intent_arguments(args, android_runner.profile_for(args), 'identity', {})
+        self.assertEqual(command[command.index('mode') + 1], 'recovery')
+        self.assertEqual(args.device, 'emulator-5554')
+
+    def test_recovery_without_endpoint_fails_before_touching_device(self):
+        with patch.dict(android_runner.os.environ, {}, clear=True), patch.object(android_runner, 'adb') as adb, \
+                patch('sys.stderr', new_callable=io.StringIO), self.assertRaises(SystemExit):
+            android_runner.main(['--target', 'simulator', '--device', 'selected', '--recover-uploads'])
+        adb.assert_not_called()
+
     def test_sampling_boundary_percentages_become_fractional_intent_arguments(self):
         for percent, fraction in ((0, '0.0'), (25, '0.25'), (100, '1.0')):
             with self.subTest(percent=percent):
@@ -99,7 +112,7 @@ class RunnerParityTests(unittest.TestCase):
             path = Path(temporary) / 'profile.json'
             path.write_text(json.dumps(profile))
             for extra in (['--profile', str(path)], ['--warmup-seconds', '61'],
-                          ['--mode', 'matrix'], ['--mode', 'network'], ['--mode', 'compare'],
+                          ['--mode', 'matrix'], ['--mode', 'network'],
                           ['--fresh-install']):
                 with patch.object(android_runner, 'adb') as adb, patch('sys.stderr', new_callable=io.StringIO):
                     with self.assertRaises(SystemExit):
@@ -208,9 +221,12 @@ class RunnerParityTests(unittest.TestCase):
                     self.assertNotIn('secret value', str(command))
                 if 'cat' in command:
                     self.assertIn(launch, command[-1])
-                    text = json.dumps({'run_id': launch, 'status': 'completed', 'delivery_status': 'not_required'})
+                    text = json.dumps({'run_id': launch, 'status': 'completed', 'delivery_status': 'not_required',
+                                      'upload_completion': {'run_id': launch, 'status': 'not_required'}})
                 if 'pull' in command:
                     self.assertTrue(command[1].endswith('/' + launch))
+                    directory = Path(command[2]); directory.mkdir()
+                    (directory / 'run.json').write_text(json.dumps({'run_id': launch, 'platform': 'android', 'scenario': 'baseline'}))
                 return argparse.Namespace(returncode=0, stdout=text, stderr='')
             with patch.object(android_runner, 'adb', side_effect=reply), patch.object(android_runner.uuid, 'uuid4', return_value=launch), \
                  patch.object(android_runner.subprocess, 'run', return_value=argparse.Namespace(returncode=0)), \
@@ -238,6 +254,10 @@ class RunnerParityTests(unittest.TestCase):
                 if 'cat' in command:
                     response = json.dumps({'run_id': launch, 'status': 'upload_pending',
                                            'workload_status': 'completed', 'delivery_status': 'pending'})
+                if 'pull' in command:
+                    directory = Path(command[2]); directory.mkdir()
+                    (directory / 'run.json').write_text(json.dumps({'run_id': launch, 'platform': 'android', 'scenario': 'sdk_light'}))
+                self.assertNotIn('force-stop', command)
                 return argparse.Namespace(returncode=0, stdout=response, stderr='')
             with patch.object(android_runner, 'adb', side_effect=reply), \
                  patch.object(android_runner.uuid, 'uuid4', return_value=launch), \

@@ -1,4 +1,7 @@
 {
+  "Measured workloads completed, but upload settlement failed for some runs. Measurements are retained as exploratory evidence; upload completion remains unverified.": "测量负载已完成，但部分运行的上传排空检查失败。测量数据保留用于探索性比较；上传完成情况仍未确认。",
+  "Workflow status": "流程状态",
+  "Upload settlement": "上传排空状态",
   "SDK Performance Report": "SDK 性能报告",
   "Completed workloads with pending delivery contribute to exploratory statistics. Delivery remains pending; these observations do not establish complete upload or strict isolation.": "负载已完成但上传待确认的运行可参与探索性统计。上传状态保持待确认；这些观测不证明整轮上传完成或严格隔离。",
   "SDK Compatibility Evidence": "SDK 兼容性证据",
@@ -59,6 +62,15 @@
   "CPU Usage": "CPU 使用率",
   "Memory": "内存",
   "Workload HTTP Network": "业务 HTTP 网络",
+  "Observed Workload HTTP Network": "业务 HTTP 网络观测值",
+  "Preserved-storage pairs show exploratory differences after queue settlement and fresh-process launch. SDK caches remain on disk; these differences do not establish strict isolated overhead or confirmed backend delivery.": "这些配对展示队列排空、新进程启动后的探索性差值。SDK 缓存仍保留在磁盘上；结果不代表严格隔离的 SDK 开销，也不代表后端已确认完整入库。",
+  "Preserved SDK storage permits exploratory differences only; strict cache isolation is unverified": "保留 SDK 存储的配对仅支持探索性差值；严格缓存隔离未经验证",
+  "Comparison unavailable: no eligible paired measurements for this chart. This is not zero overhead or missing raw observations. See the baseline comparison reasons below.": "对比不可用：没有通过配对校验且指标完整的数据，无法计算本图的差值。这不代表开销为零，也不代表原始指标没有采到。具体原因见下方基线对比说明。",
+  "Observed resource values (not baseline deltas)": "资源指标实测值（非基线差值）",
+  "CPU and footprint are medians of per-run duration-weighted means. Thread and FD peaks are maxima across runs. Different workloads and unverified isolation prevent attributing these differences to the SDK alone.": "CPU 和内存为各轮时长加权均值的中位数；线程和文件描述符为各轮峰值的最大值。负载不同或隔离条件未经验证时，不能将这些差异全部归因于 SDK。",
+  "Per-configuration medians of measured-phase duration-weighted rates. Includes workload HTTP headers and encoded bodies; excludes SDK uploads and socket/TLS overhead.": "各配置采集期时长加权速率的轮次中位数。包含业务 HTTP 请求/响应头和编码正文；不含 SDK 上传及 socket/TLS 开销。",
+  "Observations remain visible without eligible baseline pairs. Different rates or configurations are not isolated SDK overhead; missing measurements remain N/A. Configuration IDs refer to the exact groups above.": "未建立有效基线配对时仍显示实际观测值。不同负载或配置之间的差异不能视为 SDK 独立开销；缺失指标仍为 N/A。配置编号对应上方各组的实际配置。",
+  "Matched network comparison unavailable: no eligible baseline pairs. See Observed Workload HTTP Network for collected values; this does not mean zero traffic.": "同负载网络对比不可用：没有通过校验的基线配对。已采集的数值见“业务 HTTP 网络观测值”，不代表流量为零。",
   "Device Network": "设备网络",
   "Run Output Size": "运行输出大小",
   "Environment and Versions": "环境与版本",
@@ -437,5 +449,6 @@
   "Drain image bytes": "结束尾段图片字节数",
   "Drain segment bytes": "结束尾段分段字节数",
   "Replay upload bytes": "Replay 实际上传字节数",
-  "Image and encoded segment bytes describe generated payload before transport, not upload traffic. Observed MiB/min uses the measured observation window, not recording duration. Drain payload is separate; upload bytes remain N/A without a transport collector.": "图片和编码分段字节描述传输前生成的数据量，不等于上传流量。观察速率按测量阶段的观察窗口计算，不使用录制时长；结束尾段单独统计。没有传输采集器时，实际上传字节保持 N/A。"
+  "Image and encoded segment bytes describe generated payload before transport, not upload traffic. Observed MiB/min uses the measured observation window, not recording duration. Drain payload is separate; upload bytes remain N/A without a transport collector.": "图片和编码分段字节描述传输前生成的数据量，不等于上传流量。观察速率按测量阶段的观察窗口计算，不使用录制时长；结束尾段单独统计。没有传输采集器时，实际上传字节保持 N/A。",
+  "Android SDK intake compression is disabled in these runs. Results apply to this configuration.": "本次 Android SDK 测试关闭了上传压缩，结果仅适用于此配置。"
 }

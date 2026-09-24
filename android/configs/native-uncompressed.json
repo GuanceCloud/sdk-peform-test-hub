@@ -1,0 +1,28 @@
+{
+  "platform": "android",
+  "workload": {
+    "duration_seconds": 60,
+    "warmup_seconds": 10,
+    "cooldown_seconds": 15,
+    "repetitions": 3,
+    "light_rate_per_second": 20,
+    "medium_rate_per_second": 80,
+    "thread_count": 2
+  },
+  "modules": {
+    "log": true,
+    "rum": true,
+    "trace": true,
+    "replay": true
+  },
+  "sdk_config": {
+    "log_sample_rate": 100,
+    "trace_sample_rate": 100,
+    "auto_sync": true,
+    "enable_sdk_debug_log": false,
+    "compress": false,
+    "enable_file_datastore": true,
+    "page_size": 10,
+    "sync_sleep_time_ms": 0
+  }
+}

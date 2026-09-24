@@ -1,4 +1,22 @@
-"""Protect SDK storage until whole-round delivery can be confirmed."""
+"""Separate upload settlement from permission to discard SDK storage."""
+import json
+
+
+from upload_settlement import require_settled_upload
+
+
+def require_settled_history(root):
+    """Check every recorded run before a launcher replaces the current process."""
+    if not root.is_dir():
+        raise RuntimeError('Run history is unavailable; refusing to replace the app process')
+    for path in [root, *root.rglob('*')]:
+        if path.is_symlink():
+            raise RuntimeError('Run history contains a symbolic link')
+        if path.is_dir() and (path / 'run.json').exists():
+            summary = path / 'summary.json'
+            if not summary.is_file():
+                raise RuntimeError('Previous run is active or incomplete')
+            require_settled_upload(json.loads((path / 'run.json').read_text()), json.loads(summary.read_text()))
 
 
 def collection_budget(workload, cases=1):
