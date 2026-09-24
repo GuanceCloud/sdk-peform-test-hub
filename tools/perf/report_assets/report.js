@@ -2,6 +2,12 @@
   "use strict";
   const dictionary = JSON.parse(document.getElementById("report-translations").textContent);
   const originals = new WeakMap();
+  const localizedContent = document.getElementById("report-content");
+  const originalContent = document.getElementById("report-original-content");
+  const serverLocalized = localizedContent && originalContent
+    ? JSON.parse(originalContent.textContent) : null;
+  const initialLocalizedContent = serverLocalized ? localizedContent.innerHTML : null;
+  const initialLocalizedTitle = serverLocalized ? document.title : null;
   const eligible = "h1,h2,h3,h4,p,div,strong,summary,th,td,span,small,a,button,text,figcaption,title";
   function translate(value, lang) {
     if (lang === "en") return value;
@@ -42,17 +48,22 @@
   function setLanguage(lang) {
     document.documentElement.lang = lang;
     document.querySelectorAll("[data-lang]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.lang === lang)));
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    const nodes = [];
-    while (walker.nextNode()) nodes.push(walker.currentNode);
-    for (const node of nodes) {
-      const parent = node.parentElement;
-      if (!parent || parent.closest("pre,code,script,style,.language-switch,[data-no-i18n]") || !parent.matches(eligible)) continue;
-      if (!originals.has(node)) originals.set(node, node.nodeValue);
-      node.nodeValue = translate(originals.get(node), lang);
+    if (serverLocalized) {
+      localizedContent.innerHTML = lang === "zh" ? initialLocalizedContent : serverLocalized.content;
+      document.title = lang === "zh" ? initialLocalizedTitle : serverLocalized.title;
+    } else {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      while (walker.nextNode()) nodes.push(walker.currentNode);
+      for (const node of nodes) {
+        const parent = node.parentElement;
+        if (!parent || parent.closest("pre,code,script,style,.language-switch,[data-no-i18n]") || !parent.matches(eligible)) continue;
+        if (!originals.has(node)) originals.set(node, node.nodeValue);
+        node.nodeValue = translate(originals.get(node), lang);
+      }
+      if (!originals.has(document.querySelector("title"))) originals.set(document.querySelector("title"), document.title);
+      document.title = translate(originals.get(document.querySelector("title")), lang);
     }
-    if (!originals.has(document.querySelector("title"))) originals.set(document.querySelector("title"), document.title);
-    document.title = translate(originals.get(document.querySelector("title")), lang);
     document.querySelectorAll(".scroll").forEach(el => {
       el.setAttribute("tabindex", "0"); el.setAttribute("role", "region");
       el.setAttribute("aria-label", lang === "zh" ? "可横向滚动的数据表" : "Scrollable data table");

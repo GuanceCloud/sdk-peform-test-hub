@@ -282,6 +282,14 @@ Run `python3 -m unittest test_report_entry_parity` from `tools/perf` for
 same-input model checks. It uses temporary sanitized runs and does not touch
 device state or retained raw exports.
 
+Shared host HTML generated with `--lang zh` contains translated report text at
+generation time, including section and chart headings, so its initial Chinese
+view is readable without JavaScript. The offline language switch uses an
+embedded copy of the English presentation; it does not recalculate metrics or
+change the companion JSON. Technical metric IDs, units and raw evidence remain
+in their recorded form. Native iOS App report markup has its own presentation
+path and is not changed by this host HTML localization behavior.
+
 The portable core has an explicit versioned acceptance evaluator. A rule names
 an exact platform/device tier and recorded device model, case, metric definition
 (version, unit, scope and method), bound, minimum valid repetitions and minimum

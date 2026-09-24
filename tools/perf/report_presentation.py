@@ -1,12 +1,127 @@
 """Shared offline presentation for Android, iOS, and Cocos reports."""
 import html
+from html.parser import HTMLParser
 import json
 import math
 from pathlib import Path
+import re
 from report_assets.svg_charts import build_grouped_bar_chart, build_time_series_chart, metric_card
 
 ASSETS = Path(__file__).parent / 'report_assets'
 STYLE = (ASSETS / 'report.css').read_text(encoding='utf-8')
+
+_TRANSLATABLE_TAGS = frozenset(('h1', 'h2', 'h3', 'h4', 'p', 'div', 'strong', 'summary',
+                                'th', 'td', 'span', 'small', 'a', 'button', 'text',
+                                'figcaption', 'title'))
+_VOID_TAGS = frozenset(('area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+                        'link', 'meta', 'param', 'source', 'track', 'wbr'))
+
+
+def _translate_report_text(value, dictionary):
+    trimmed = value.strip()
+    if not trimmed:
+        return value
+    translated = dictionary.get(trimmed)
+    if translated is None and ' | ' in trimmed:
+        parts = []
+        prefixes = (('Different or missing measurement contract ', '测量契约字段不同或缺失：'),
+                    ('Different Cocos measurement contract ', 'Cocos 测量契约字段不同：'),
+                    ('Different or missing ', '字段不同或缺失：'),
+                    ('Missing initial environment ', '初始环境字段缺失：'),
+                    ('Excluded or unreadable runs: ', '排除或无法读取的运行：'),
+                    ('Planned cases without evidence: ', '缺少证据的计划用例：'))
+        for part in trimmed.split(' | '):
+            replacement = dictionary.get(part)
+            if replacement is None:
+                replacement = next((zh + part[len(en):] for en, zh in prefixes
+                                    if part.startswith(en)), part)
+            parts.append(replacement)
+        if parts != trimmed.split(' | '):
+            translated = ' ｜ '.join(parts)
+    if translated is None and re.fullmatch(r'\d+ excluded / unavailable', trimmed):
+        translated = trimmed.replace('excluded / unavailable', '次排除 / 不可用')
+    if translated is None:
+        for suffix in (' delta vs baseline', ' (bytes)', ' (%)', ' (count)', ' (MiB)'):
+            if trimmed.endswith(suffix) and trimmed[:-len(suffix)] in dictionary:
+                translated = dictionary[trimmed[:-len(suffix)]] + (
+                    ' 相对基线差值' if suffix == ' delta vs baseline' else suffix)
+                break
+    if translated is None and re.fullmatch(
+            r'(ANDROID|IOS|COCOS)( / (ANDROID|IOS|COCOS))* SDK Performance Report', trimmed):
+        translated = trimmed.replace('SDK Performance Report', dictionary['SDK Performance Report'])
+    if translated is None:
+        return value
+    leading = len(value) - len(value.lstrip())
+    trailing = len(value) - len(value.rstrip())
+    return value[:leading] + translated + (value[len(value) - trailing:] if trailing else '')
+
+
+class _LocalizedFragment(HTMLParser):
+    """Translate visible text while preserving report markup and raw evidence."""
+
+    def __init__(self, dictionary):
+        super().__init__(convert_charrefs=False)
+        self.dictionary = dictionary
+        self.output = []
+        self.stack = []
+        self.pending = []
+
+    def _flush(self):
+        if not self.pending:
+            return
+        raw = ''.join(self.pending)
+        self.pending.clear()
+        protected = any(tag in ('pre', 'code', 'script', 'style') or
+                        'language-switch' in (attrs.get('class') or '').split() or
+                        'data-no-i18n' in attrs for tag, attrs in self.stack)
+        if self.stack and self.stack[-1][0] in _TRANSLATABLE_TAGS and not protected:
+            original = html.unescape(raw)
+            translated = _translate_report_text(original, self.dictionary)
+            if translated != original:
+                raw = html.escape(translated, quote=False)
+        self.output.append(raw)
+
+    def handle_starttag(self, tag, attrs):
+        self._flush()
+        self.output.append(self.get_starttag_text())
+        if tag not in _VOID_TAGS:
+            self.stack.append((tag, dict(attrs)))
+
+    def handle_startendtag(self, tag, attrs):
+        self._flush()
+        self.output.append(self.get_starttag_text())
+
+    def handle_endtag(self, tag):
+        self._flush()
+        self.output.append(f'</{tag}>')
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] == tag:
+                del self.stack[index:]
+                break
+
+    def handle_data(self, data):
+        self.pending.append(data)
+
+    def handle_entityref(self, name):
+        self.pending.append(f'&{name};')
+
+    def handle_charref(self, name):
+        self.pending.append(f'&#{name};')
+
+    def handle_comment(self, data):
+        self._flush()
+        self.output.append(f'<!--{data}-->')
+
+    def close(self):
+        super().close()
+        self._flush()
+
+
+def _localized_html(fragment, dictionary):
+    parser = _LocalizedFragment(dictionary)
+    parser.feed(fragment)
+    parser.close()
+    return ''.join(parser.output)
 
 
 def finite(value):
@@ -36,16 +151,29 @@ def byte_field(name):
 def document(title, sections, lang='en', language_switch=True):
     if lang not in ('en', 'zh'):
         raise ValueError('Language must be en or zh')
-    translations = (ASSETS / 'translations.json').read_text().replace('<', '\\u003c')
+    translations_source = (ASSETS / 'translations.json').read_text()
+    translations = translations_source.replace('<', '\\u003c')
     script = (ASSETS / 'report.js').read_text()
+    original_content = '\n'.join(sections)
+    if lang == 'zh':
+        dictionary = json.loads(translations_source)
+        visible_title = _translate_report_text(title, dictionary)
+        visible_content = '<div id="report-content">' + _localized_html(original_content, dictionary) + '</div>'
+        original = json.dumps({'title': title, 'content': original_content}, ensure_ascii=False).replace('<', '\\u003c')
+        original_script = '<script type="application/json" id="report-original-content">' + original + '</script>'
+    else:
+        visible_title = title
+        visible_content = original_content
+        original_script = ''
     return (f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f'<title>{html.escape(title)}</title><style>{STYLE}</style></head>'
+            f'<title>{html.escape(visible_title)}</title><style>{STYLE}</style></head>'
             '<body><main>'
             + ('<div class="language-switch" aria-label="Report language">'
                '<button type="button" data-lang="en">English</button>'
                '<button type="button" data-lang="zh">中文</button></div>' if language_switch else '')
-            + '\n'.join(sections) + '</main>'
+            + visible_content + '</main>'
+            + original_script
             + '<script type="application/json" id="report-translations">' + translations + '</script>'
             + '<script type="text/javascript">' + script + '</script></body></html>')
 

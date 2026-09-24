@@ -116,6 +116,25 @@ class ReportTests(unittest.TestCase):
             self.assertIn('Queue emptiness and a quiet proxy do not prove server ingestion', text)
             self.assertFalse(json.loads((root / 'report_summary.json').read_text())['external_proxy_traffic']['whole_round_delivery_confirmed'])
 
+    def test_chinese_ios_html_renders_static_headings_without_javascript(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'run.json').write_text(json.dumps({
+                'run_id': 'zh-heading-fixture', 'platform': 'ios', 'scenario': 'sdk_light'}))
+            (root / 'summary.json').write_text(json.dumps({
+                'run_id': 'zh-heading-fixture', 'status': 'upload_pending',
+                'workload_status': 'completed', 'delivery_status': 'pending',
+                'upload_completion': {'status': 'pending'}}))
+            (root / 'sdk_proxy_traffic.json').write_text(json.dumps({
+                'run_id': 'zh-heading-fixture', 'schema_version': 1,
+                'status': 'observed_partial', 'by_channel': {}}))
+            generate(root, lang='zh')
+            visible = (root / 'report.html').read_text().split('<script', 1)[0]
+            for title in ('上传边界', 'SDK 传输回执', '外部 SDK 代理流量'):
+                self.assertIn(f'<h3>{title}</h3>', visible)
+            self.assertIn('<h2>汇总</h2>', visible)
+            self.assertNotIn('<h3>Upload boundary</h3>', visible)
+
     def test_android_shared_report_uses_the_existing_sdk_traffic_model(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

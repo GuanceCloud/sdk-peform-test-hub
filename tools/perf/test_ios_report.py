@@ -18,6 +18,46 @@ SPEC = ROOT / 'tools/perf/ios_report_charts.json'
 
 
 class SharedReportStyleTests(unittest.TestCase):
+    def test_chinese_host_html_is_localized_before_scripts_run(self):
+        report = document('SDK Performance Report', [
+            '<section class="report-section" id="section-summary"><h2>Summary</h2>'
+            '<h3>Upload boundary</h3><h4>SDK SQLite + sidecars</h4>'
+            '<pre>Summary</pre><span data-no-i18n>Summary</span></section>'
+        ], lang='zh')
+        visible = report.split('<script', 1)[0]
+        self.assertIn('<title>SDK 性能报告</title>', visible)
+        self.assertIn('<h2>汇总</h2>', visible)
+        self.assertIn('<h3>上传边界</h3>', visible)
+        self.assertIn('<h4>SDK SQLite 及附属文件</h4>', visible)
+        self.assertNotIn('<h3>Upload boundary</h3>', visible)
+        self.assertIn('<pre>Summary</pre><span data-no-i18n>Summary</span>', visible)
+        self.assertIn('id="report-original-content"', report)
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js is required for the language-switch check')
+    def test_server_localized_report_switches_between_chinese_and_english(self):
+        script = '''
+const fs = require('fs');
+const vm = require('vm');
+const content = {innerHTML: '<h2>汇总</h2>'};
+const source = {textContent: JSON.stringify({title: 'SDK Performance Report', content: '<h2>Summary</h2>'})};
+const dictionary = {textContent: '{}'};
+const buttons = ['en', 'zh'].map(lang => ({dataset: {lang}, setAttribute() {}, addEventListener(_, fn) {this.click = fn;}}));
+const document = {
+  title: 'SDK 性能报告', documentElement: {lang: 'zh'},
+  getElementById(id) {return {'report-content': content, 'report-original-content': source, 'report-translations': dictionary}[id];},
+  querySelectorAll(selector) {return selector === '[data-lang]' ? buttons : [];}
+};
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {document});
+if (content.innerHTML !== '<h2>汇总</h2>') throw Error('initial Chinese content changed');
+buttons[0].click();
+if (content.innerHTML !== '<h2>Summary</h2>' || document.title !== 'SDK Performance Report') throw Error('English switch failed');
+buttons[1].click();
+if (content.innerHTML !== '<h2>汇总</h2>' || document.title !== 'SDK 性能报告') throw Error('Chinese switch failed');
+'''
+        result = subprocess.run(['node', '-e', script, str(ROOT / 'tools/perf/report_assets/report.js')],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_shared_charts_keep_nonfinite_and_boolean_values_unavailable(self):
         rows = [{'elapsed_ms': 1000, 'cpu': 10},
                 {'elapsed_ms': 2000, 'cpu': float('inf')},

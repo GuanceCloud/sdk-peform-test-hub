@@ -77,6 +77,15 @@ class MatrixReportTests(unittest.TestCase):
         self.assertEqual(planned['report_status']['excluded_count'], 1)
         self.assertEqual(planned['report_status']['measurement'], 'invalid')
 
+    def test_chinese_matrix_headings_are_present_without_javascript(self):
+        path = self.run_fixture('zh-matrix')
+        visible = render(summarize([path]), lang='zh').split('<script', 1)[0]
+        self.assertIn('<h2>汇总</h2>', visible)
+        self.assertIn('<h3>各运行状态维度</h3>', visible)
+        self.assertIn('<h3>SDK 传输回执</h3>', visible)
+        self.assertIn('<h4>CPU 使用率</h4>', visible)
+        self.assertNotIn('<h3>SDK Transport Receipts</h3>', visible)
+
     def test_completed_throughput_recomputes_raw_count_and_records_source(self):
         path = self.run_fixture('throughput')
         event = json.loads((path / 'stress.jsonl').read_text())
