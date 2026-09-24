@@ -247,12 +247,13 @@ def chart_unit(unit, values):
     known = [abs(value) for value in values if finite(value)]
     if unit == ' MiB' and known and max(known) < 1:
         return (' KiB', 1024) if max(known) >= 1 / 1024 else (' B', 1048576)
-    if unit == ' B/s' and known and max(known) >= 1024:
-        return (' MiB/s', 1/1048576) if max(known) >= 1048576 else (' KiB/s', 1/1024)
+    if unit in (' B', ' B/s') and known and max(known) >= 1024:
+        suffix = '/s' if unit.endswith('/s') else ''
+        return (' MiB' + suffix, 1/1048576) if max(known) >= 1048576 else (' KiB' + suffix, 1/1024)
     return unit, 1
 
 
-def bars(title, labels, series, unit, note=''):
+def bars(title, labels, series, unit, note='', show_missing=False):
     # Do not let unavailable, boolean or nonfinite values become zero bars.
     cleaned = [{**item, 'values': [value if finite(value) else None for value in item['values']]}
                for item in series]
@@ -260,7 +261,18 @@ def bars(title, labels, series, unit, note=''):
     cleaned = [{**item, 'values': [value * factor if value is not None else None for value in item['values']]}
                for item in cleaned]
     return build_grouped_bar_chart(title, labels, cleaned,
-                                   lambda value: chart_number(value, unit), note)
+                                   lambda value: chart_number(value, unit), note, show_missing=show_missing)
+
+
+def sdk_traffic_charts(model, lang, include_uid=True):
+    """Keep the default and historical HTML entry points on one chart projection."""
+    from sdk_traffic import traffic_totals_chart, comparison_charts, uid_network_chart
+    specs = [traffic_totals_chart(model, lang), *comparison_charts(model, lang)[1:]]
+    if include_uid:
+        specs.append(uid_network_chart(model, lang))
+    return '<div class="chart-grid sdk-traffic-charts">' + ''.join(
+        bars(**{**spec, 'unit': ' B/s' if spec['unit'] == 'B/s' else ' B'}, show_missing=True)
+        for spec in specs) + '</div>'
 
 
 # Deliberately separate memory definitions and CPU denominators.

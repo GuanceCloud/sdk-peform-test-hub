@@ -13,9 +13,9 @@ from datetime import datetime
 REPORT_STYLE = (pathlib.Path(__file__).resolve().parents[4] / "tools/perf/report_assets/report.css").read_text(encoding="utf-8")
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / "tools" / "perf"))
-from sdk_traffic import (load_sdk_traffic, comparison_charts as sdk_traffic_comparison_charts,
-                         render_html as sdk_traffic_html, render_overview as sdk_traffic_overview,
-                         traffic_totals_chart)
+from sdk_traffic import (load_sdk_traffic, render_html as sdk_traffic_html,
+                         render_overview as sdk_traffic_overview)
+from report_presentation import sdk_traffic_charts
 from measurement_contract import android_resource_summary, contract, duration_statistics, status_dimensions, GENERATOR_VERSION
 from report_assets.svg_charts import build_grouped_bar_chart, build_time_series_chart, metric_card
 from report_presentation import status_cards
@@ -688,13 +688,8 @@ def sorted_completed_items(completed):
 
 
 def build_sdk_traffic_charts(model, lang):
-    charts = []
-    for chart in [traffic_totals_chart(model, lang), *sdk_traffic_comparison_charts(model, lang)[1:]]:
-        formatter = fmt_bytes_per_sec if chart['unit'] == 'B/s' else fmt_bytes
-        charts.append(build_grouped_bar_chart(chart['title'], chart['labels'], chart['series'],
-                                              formatter, chart['note'], show_missing=True))
     return ('<section class="sdk-traffic-report">' + sdk_traffic_overview(model, lang)
-            + '<div class="chart-grid sdk-traffic-charts">' + '\n'.join(charts) + '</div>'
+            + sdk_traffic_charts(model, lang, include_uid=False)
             + sdk_traffic_html(model, lang) + '</section>')
 
 

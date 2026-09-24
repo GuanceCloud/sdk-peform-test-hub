@@ -374,7 +374,11 @@ order: UID, RUM, Log, Replay. Each bar combines TX and RX. UID uses measured raw
 byte deltas, with a phase/coverage-verified summary fallback for older exports;
 SDK channels reuse the normalized diagnostic windows. Join by exact case identity,
 preserve repetitions and differently loaded baselines, and mark absent scenarios
-N/A. The existing scenario UID average/peak network chart remains available.
+N/A. The default shared HTML and `--legacy-layout` both include these charts;
+switching to the historical layout is not required. The existing scenario UID
+average/peak network chart remains available. Shared UID means are weighted by
+valid measured sampling duration; peaks are sampling-interval peaks, not
+instantaneous bandwidth. Raw RX and TX rates are combined only when both exist.
 UID includes application-wide traffic, while SDK channels count HTTP bodies;
 they do not form an accounting equality. A matching comparison table is included
 in Word, using the same normalized data. The SDK average-rate chart continues to

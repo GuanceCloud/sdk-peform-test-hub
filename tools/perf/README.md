@@ -330,7 +330,14 @@ written to `report_summary.json`; the historical renderer writes
 `report_measurement.json`. Both HTML paths and the shared/legacy Word paths preserve the traffic model's
 scope notes and availability rules. This counts
 completed SDK HTTP body observations, separately from UID/device/workload bytes;
-window averages are not bandwidth peaks. See [Android traffic coverage](../../android/README.md#sdk-transport-traffic)
+window averages are not bandwidth peaks. The default HTML includes the same
+baseline/light/medium total-traffic chart as the historical layout: four adjacent
+UID, RUM, Log and Replay bars per case, with TX + RX totals, N/A gaps and partial
+subtotal markers. It also retains the SDK average-rate and scenario UID
+average/peak charts. Both HTML entry points reuse the shared chart projection;
+`--legacy-layout` is not required to display traffic charts. UID rates use
+measured samples and the shared duration-weighted statistics, preserving case
+identity and repetitions. See [Android traffic coverage](../../android/README.md#sdk-transport-traffic)
 for versions, raw exports and current report limitations.
 
 For iOS real uploads, `ios/tools/mitmproxy_capture.py` records sanitized external

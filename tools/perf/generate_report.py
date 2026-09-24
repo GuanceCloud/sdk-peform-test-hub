@@ -9,7 +9,7 @@ import statistics
 import subprocess
 import sys
 
-from report_presentation import bars, byte_field, cards, chart_grid, document, format_bytes, status_cards, stress_charts, timelines
+from report_presentation import bars, byte_field, cards, chart_grid, document, format_bytes, status_cards, stress_charts, timelines, sdk_traffic_charts
 from report_sections import SECTIONS, assemble_sections
 from ios_perf_transport import summarize as summarize_transport
 from replay_evidence import replay_statistics, replay_table
@@ -395,6 +395,7 @@ def generate(path, baseline_path=None, lang="en"):
                         for row in traffic_comparison['rows']]
         groups['performance' if not compatibility_only else 'correctness'] += [
             sdk_traffic_overview(traffic, lang),
+            sdk_traffic_charts(traffic, lang),
             '<h3>' + html.escape(traffic_comparison['title']) + '</h3>',
             '<p class="data-note">' + html.escape(traffic_comparison['note']) + '</p>',
             table(traffic_rows, [('scenario', traffic_comparison['headers'][0]),

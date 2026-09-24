@@ -7,6 +7,7 @@ import json
 import math
 from collections import Counter
 from html import escape
+from portable_report_core import weighted_metrics
 
 CHANNELS = ('log', 'rum', 'replay', 'other')
 
@@ -112,7 +113,7 @@ def load_sdk_traffic(run_dir, stress):
                           repetition=event.get('repetition'))
         windows.append(normalized)
     model = {'schema_version': 1, 'collector_version': envelope.get('collector_version'), 'windows': windows,
-             'synthetic': run.get('synthetic') is True}
+             'synthetic': run.get('synthetic') is True or run.get('evidence_kind') == 'synthetic_report_fixture'}
     sample_path = run_dir / 'resource_samples.jsonl'
     samples = [json.loads(line) for line in sample_path.read_text().splitlines() if line.strip()] if sample_path.exists() else []
     summary_path = run_dir / 'resource_summary.json'
@@ -131,10 +132,14 @@ def scenario_totals(model, stress, samples, resources, run_id):
     result = []
     def unavailable(reason):
         return {'value': None, 'status': 'unavailable', 'reason': reason}
+    def unavailable_rate():
+        return {'avg': None, 'max': None, 'sample_count': 0, 'coverage_ms': 0,
+                'availability_reason': 'No unambiguous measured UID rates'}
     for scenario, label in (('baseline', 'baseline'), ('sdk_light', 'light'), ('sdk_medium', 'medium')):
         cases = [event for event in events if event.get('scenario') == scenario]
         if not cases:
             result.append({'label': label, 'case_id': None, 'scenario': scenario,
+                           'uid_rate': unavailable_rate(),
                            'metrics': {key: unavailable('Scenario not collected') for key in ('uid', 'rum', 'log', 'replay')}})
         for event in cases:
             case_id = event.get('case_id', scenario)
@@ -144,6 +149,13 @@ def scenario_totals(model, stress, samples, resources, run_id):
                        and number(row.get('sample_interval_ms')) and row['sample_interval_ms'] > 0]
             valid = [row for row in matched if number(row.get('network_uid_rx_bytes_delta'))
                      and number(row.get('network_uid_tx_bytes_delta'))]
+            uid_rate = unavailable_rate()
+            if case_counts[case_id] == 1 and matched:
+                rates = [{**row, 'uid_bytes_per_second': row['network_uid_rx_bytes_per_sec'] + row['network_uid_tx_bytes_per_sec']}
+                         for row in matched if number(row.get('network_uid_rx_bytes_per_sec'))
+                         and number(row.get('network_uid_tx_bytes_per_sec'))]
+                uid_rate = {**weighted_metrics(rates, ['uid_bytes_per_second'])['uid_bytes_per_second'],
+                            'source': 'resource_samples.jsonl measured UID RX + TX rates'}
             if case_counts[case_id] != 1:
                 metrics['uid'] = unavailable('Ambiguous repeated case identity')
             elif valid:
@@ -160,6 +172,15 @@ def scenario_totals(model, stress, samples, resources, run_id):
                     metrics['uid'] = {'value': value, 'coverage_ms': coverage,
                                       'status': 'complete' if number(duration) and coverage == duration else 'partial',
                                       'source': 'resource_summary.json measured UID total'}
+                    uid_rate = {**unavailable_rate(),
+                                'avg': recorded.get('network_uid_total_bytes_per_sec_avg'),
+                                'max': recorded.get('network_uid_total_bytes_per_sec_max'),
+                                'coverage_ms': coverage,
+                                'availability_reason': 'Recorded summary; raw rate samples unavailable',
+                                'source': 'resource_summary.json measured UID rates'}
+                    for key in ('avg', 'max'):
+                        if not number(uid_rate[key]):
+                            uid_rate[key] = None
                 else:
                     metrics['uid'] = unavailable('No valid measured UID total')
             else:
@@ -178,7 +199,7 @@ def scenario_totals(model, stress, samples, resources, run_id):
             if event.get('repetition') is not None and case_id == scenario:
                 case_label += ' [r' + str(event['repetition']) + ']'
             result.append({'label': case_label, 'case_id': case_id, 'scenario': scenario,
-                           'repetition': event.get('repetition'), 'metrics': metrics})
+                           'repetition': event.get('repetition'), 'metrics': metrics, 'uid_rate': uid_rate})
     return result
 
 
@@ -194,6 +215,19 @@ def traffic_totals_chart(model, lang):
                         'partial': [group['metrics'][key]['status'] == 'partial' for group in groups]}
                        for key, label, color in (('uid', 'UID', '#64748b'), ('rum', 'RUM', '#0891b2'),
                                                  ('log', 'Log', '#059669'), ('replay', 'Replay', '#7c3aed'))]}
+
+
+def uid_network_chart(model, lang):
+    groups = model.get('scenario_totals', [])
+    return {'title': '场景 UID 网络' if lang == 'zh' else 'Scenario UID Network',
+            'labels': [group['label'] for group in groups], 'unit': 'B/s',
+            'note': ('正式测量阶段的 UID 收发流速；均值按有效采样时长加权，峰值为采样区间峰值。预热不计入，缺失数据为 N/A。'
+                     if lang == 'zh' else 'Measured-phase UID TX + RX rates. Means are weighted by valid sampling duration; peaks are sampling-interval peaks. Warmup is excluded; missing observations are N/A.'),
+            'series': [{'label': label, 'color': color,
+                        'values': [group.get('uid_rate', {}).get(key) for group in groups]}
+                       for key, label, color in (
+                           ('avg', 'UID 平均流量' if lang == 'zh' else 'UID traffic avg', '#0891b2'),
+                           ('max', 'UID 流量峰值' if lang == 'zh' else 'UID traffic max', '#be123c'))]}
 
 
 def comparison_charts(model, lang):

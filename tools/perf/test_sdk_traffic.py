@@ -1,6 +1,7 @@
 import json
 import copy
 import importlib.util
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -26,6 +27,62 @@ def snapshot(tx=120, rx=20, attempts=2, samples=2):
 
 
 class SdkTrafficTests(unittest.TestCase):
+    def test_default_html_entry_points_retain_traffic_charts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.make_fixture(root)
+            run_id = 'synthetic-traffic'
+            events, samples = [], []
+            for index, scenario in enumerate(('baseline', 'sdk_light', 'sdk_medium'), 1):
+                event = {'run_id': run_id, 'scenario': scenario, 'case_id': scenario,
+                         'repetition': 1, 'phase': 'complete', 'measurement_phase': 'measured',
+                         'duration_ms': 4000, 'value': 40, 'target_rate_per_second': 10}
+                if scenario != 'baseline':
+                    end = snapshot(120 * index, 20 * index)
+                    for channel in ('rum', 'replay'):
+                        end['counters'].update({key.replace('log.', channel + '.'): value
+                                               for key, value in snapshot(60 * index, 10 * index)['counters'].items()})
+                    # A missing response size remains a known subtotal in the chart.
+                    if scenario == 'sdk_medium':
+                        end['counters'].pop('rum.upload_end.response_body_bytes')
+                        end['counters'].pop('rum.upload_end.response_body_bytes.samples')
+                    event['sdk_traffic_window'] = {
+                        'start': {'elapsed_realtime_ms': 0, 'summary': dict(snapshot(), counters={})},
+                        'end': {'elapsed_realtime_ms': 4000, 'summary': end}}
+                events.append(event)
+                for interval, rate in ((1000, 100 * index), (3000, 300 * index)):
+                    samples.append({'run_id': run_id, 'scenario': scenario, 'phase': 'measured',
+                                    'sample_interval_ms': interval,
+                                    'network_uid_rx_bytes_delta': rate * interval / 1000,
+                                    'network_uid_tx_bytes_delta': 0,
+                                    'network_uid_rx_bytes_per_sec': rate,
+                                    'network_uid_tx_bytes_per_sec': 0})
+            samples.append(dict(samples[0], phase='warmup', network_uid_rx_bytes_per_sec=999999))
+            for name, rows in (('stress', events), ('resource_samples', samples)):
+                (root / (name + '.jsonl')).write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            for lang in ('en', 'zh'):
+                for entry in (ROOT / 'tools/perf/generate_report.py', RENDERERS / 'generate_perf_report.py'):
+                    with self.subTest(lang=lang, entry=entry.name):
+                        subprocess.run([sys.executable, str(entry), str(root), '--lang', lang],
+                                       check=True, capture_output=True)
+                        model = json.loads((root / 'report_summary.json').read_text())['sdk_traffic']
+                        rendered = (root / 'report.html').read_text()
+                        title = traffic_totals_chart(model, lang)['title']
+                        chart = re.search(r'<div class="chart-card">\s*<h4>' + re.escape(title)
+                                          + r'</h4>.*?</svg>.*?</div>', rendered, re.S)
+                        self.assertIsNotNone(chart, 'Default report lost the four-series SVG chart')
+                        chart = chart.group()
+                        self.assertEqual(chart.count('<rect '), 9)
+                        self.assertEqual(chart.count('>N/A</text>'), 3)
+                        self.assertEqual(re.findall(r'</i>([^<]+)</span>', chart), ['UID', 'RUM', 'Log', 'Replay'])
+                        for label in ('baseline [r1]', 'light [r1]', 'medium [r1]'):
+                            self.assertIn(label, chart)
+                        self.assertIn('≥ ', chart)
+                        self.assertIn('场景 UID 网络' if lang == 'zh' else 'Scenario UID Network', rendered)
+                        self.assertIn('各测试场景 SDK 平均流速' if lang == 'zh' else 'Average SDK traffic rate by test scenario', rendered)
+                        self.assertEqual([g['uid_rate']['avg'] for g in model['scenario_totals']], [250, 500, 750])
+                        self.assertEqual([g['uid_rate']['max'] for g in model['scenario_totals']], [300, 600, 900])
+
     def test_four_bar_totals_join_exact_cases_and_preserve_missing(self):
         events, samples, windows = [], [], []
         for scenario, uid in [('sdk_medium', 3000), ('baseline', 1000), ('sdk_light', 2000)]:
@@ -68,6 +125,28 @@ class SdkTrafficTests(unittest.TestCase):
             self.assertEqual(chart['series'][2]['values'][1], 100)
             self.assertTrue(chart['series'][2]['partial'][1])
             self.assertIsNone(chart['series'][3]['values'][1])
+
+    def test_uid_rates_preserve_missing_direction_and_summary_provenance(self):
+        event = {'phase': 'complete', 'measurement_phase': 'measured',
+                 'scenario': 'sdk_light', 'case_id': 'sdk_light'}
+        model = {'windows': []}
+        samples = [{'phase': 'measured', 'scenario': 'sdk_light', 'sample_interval_ms': 1000,
+                    'network_uid_rx_bytes_per_sec': 100, 'network_uid_tx_bytes_per_sec': None}]
+        recorded = {'phase': 'measured', 'coverage_ms': 1000, 'network_uid_coverage_ms': 1000,
+                    'network_uid_total_bytes_delta_sum': 100,
+                    'network_uid_total_bytes_per_sec_avg': 100,
+                    'network_uid_total_bytes_per_sec_max': 200}
+        resources = {'scenario_summaries': {'sdk_light': recorded}}
+        group = scenario_totals(model, [event], samples, resources, None)[1]
+        self.assertIsNone(group['uid_rate']['avg'])  # Never replace incomplete raw data with a summary.
+        group = scenario_totals(model, [event], [], resources, None)[1]
+        self.assertEqual((group['uid_rate']['avg'], group['uid_rate']['max']), (100, 200))
+        self.assertIn('resource_summary.json', group['uid_rate']['source'])
+        recorded['phase'] = 'warmup'
+        self.assertIsNone(scenario_totals(model, [event], [], resources, None)[1]['uid_rate']['avg'])
+        samples[0]['network_uid_tx_bytes_per_sec'] = 0
+        repeated = scenario_totals(model, [event, dict(event, repetition=2)], samples, resources, None)
+        self.assertTrue(all(g['uid_rate']['avg'] is None for g in repeated))
 
     def test_aggregate_sums_both_directions_and_all_channels_once(self):
         end = snapshot()
