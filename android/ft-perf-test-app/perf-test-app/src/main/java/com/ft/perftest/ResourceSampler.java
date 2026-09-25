@@ -2,14 +2,12 @@ package com.ft.perftest;
 
 import android.content.Context;
 import android.net.TrafficStats;
-import android.os.Debug;
 import android.os.Process;
 import android.os.SystemClock;
 
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.File;
 import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -139,12 +137,15 @@ class ResourceSampler {
     }
 
     private void sampleLocked() {
-        long nowElapsedMs = SystemClock.elapsedRealtime();
-        long nowCpuMs = Process.getElapsedCpuTime();
-        long nowUidRxBytes = supportedBytes(TrafficStats.getUidRxBytes(uid));
-        long nowUidTxBytes = supportedBytes(TrafficStats.getUidTxBytes(uid));
-        long nowTotalRxBytes = supportedBytes(TrafficStats.getTotalRxBytes());
-        long nowTotalTxBytes = supportedBytes(TrafficStats.getTotalTxBytes());
+        final JSONObject raw;
+        try { raw = NativeResourceProbe.snapshot(store.getRunDir()); }
+        catch (JSONException error) { return; }
+        long nowElapsedMs = raw.optLong("elapsed_realtime_ms");
+        long nowCpuMs = raw.optLong("cpu_process_ms");
+        long nowUidRxBytes = raw.optLong("network_uid_rx_bytes", -1);
+        long nowUidTxBytes = raw.optLong("network_uid_tx_bytes", -1);
+        long nowTotalRxBytes = raw.optLong("network_total_rx_bytes", -1);
+        long nowTotalTxBytes = raw.optLong("network_total_tx_bytes", -1);
 
         String scenario;
         long elapsedDeltaMs;
@@ -177,19 +178,16 @@ class ResourceSampler {
         double totalRxBytesPerSec = bytesPerSecond(totalRxDelta, elapsedDeltaMs);
         double totalTxBytesPerSec = bytesPerSecond(totalTxDelta, elapsedDeltaMs);
 
-        Debug.MemoryInfo memoryInfo = new Debug.MemoryInfo();
-        Debug.getMemoryInfo(memoryInfo);
-        Runtime runtime = Runtime.getRuntime();
-        long javaHeapUsedBytes = runtime.totalMemory() - runtime.freeMemory();
-        long nativeHeapAllocatedBytes = Debug.getNativeHeapAllocatedSize();
-        long nativeHeapSizeBytes = Debug.getNativeHeapSize();
-        long runDirBytes = directorySize(store.getRunDir());
-        long diskUsableBytes = store.getRunDir().getUsableSpace();
-        long diskTotalBytes = store.getRunDir().getTotalSpace();
-        long threadCount = countEntries(new File("/proc/self/task"));
-        long fdCount = countEntries(new File("/proc/self/fd"));
+        long pssKb = raw.optLong("memory_pss_kb");
+        long privateDirtyKb = raw.optLong("memory_private_dirty_kb");
+        long javaHeapUsedBytes = raw.optLong("memory_java_heap_used_bytes");
+        long nativeHeapAllocatedBytes = raw.optLong("memory_native_heap_allocated_bytes");
+        long runDirBytes = raw.optLong("disk_run_dir_bytes");
+        long diskUsableBytes = raw.optLong("disk_usable_bytes");
+        long threadCount = raw.optLong("thread_count", -1);
+        long fdCount = raw.optLong("fd_count", -1);
 
-        JSONObject json = new JSONObject();
+        JSONObject json = raw;
         try {
             json.put("run_id", store.getRunId());
             json.put("scenario", scenario);
@@ -204,15 +202,6 @@ class ResourceSampler {
             json.put("cpu_process_ms_delta", cpuDeltaMs);
             json.put("cpu_process_pct_total", cpuTotalPct);
             json.put("cpu_process_pct_single_core", cpuSingleCorePct);
-            json.put("memory_pss_kb", memoryInfo.getTotalPss());
-            json.put("memory_private_dirty_kb", memoryInfo.getTotalPrivateDirty());
-            json.put("memory_java_heap_used_bytes", javaHeapUsedBytes);
-            json.put("memory_java_heap_max_bytes", runtime.maxMemory());
-            json.put("memory_native_heap_allocated_bytes", nativeHeapAllocatedBytes);
-            json.put("memory_native_heap_size_bytes", nativeHeapSizeBytes);
-            json.put("disk_run_dir_bytes", runDirBytes);
-            json.put("disk_usable_bytes", diskUsableBytes);
-            json.put("disk_total_bytes", diskTotalBytes);
             json.put("network_uid_rx_bytes", nowUidRxBytes);
             json.put("network_uid_tx_bytes", nowUidTxBytes);
             json.put("network_uid_rx_bytes_delta", uidRxDelta);
@@ -227,7 +216,7 @@ class ResourceSampler {
             json.put("network_total_tx_bytes_per_sec", totalTxBytesPerSec);
             json.put("thread_count", threadCount);
             json.put("fd_count", fdCount);
-            JSONObject availability = new JSONObject();
+            JSONObject availability = raw.getJSONObject("metric_availability");
             java.util.Iterator<String> keys = json.keys();
             while (keys.hasNext()) {
                 String key = keys.next();
@@ -250,40 +239,17 @@ class ResourceSampler {
                 scenarioBucket = new ResourceStats();
                 scenarioStats.put(scenario, scenarioBucket);
             }
-            overallStats.add(cpuTotalPct, cpuSingleCorePct, memoryInfo.getTotalPss(), memoryInfo.getTotalPrivateDirty(),
+            overallStats.add(cpuTotalPct, cpuSingleCorePct, pssKb, privateDirtyKb,
                     javaHeapUsedBytes, nativeHeapAllocatedBytes, runDirBytes, diskUsableBytes,
                     uidRxDelta, uidTxDelta, uidRxBytesPerSec, uidTxBytesPerSec,
                     totalRxDelta, totalTxDelta, totalRxBytesPerSec, totalTxBytesPerSec,
                     threadCount, fdCount, elapsedDeltaMs);
-            scenarioBucket.add(cpuTotalPct, cpuSingleCorePct, memoryInfo.getTotalPss(), memoryInfo.getTotalPrivateDirty(),
+            scenarioBucket.add(cpuTotalPct, cpuSingleCorePct, pssKb, privateDirtyKb,
                     javaHeapUsedBytes, nativeHeapAllocatedBytes, runDirBytes, diskUsableBytes,
                     uidRxDelta, uidTxDelta, uidRxBytesPerSec, uidTxBytesPerSec,
                     totalRxDelta, totalTxDelta, totalRxBytesPerSec, totalTxBytesPerSec,
                     threadCount, fdCount, elapsedDeltaMs);
         }
-    }
-
-    private static long directorySize(File file) {
-        if (file == null || !file.exists()) {
-            return 0L;
-        }
-        if (file.isFile()) {
-            return file.length();
-        }
-        long total = 0L;
-        File[] children = file.listFiles();
-        if (children == null) {
-            return 0L;
-        }
-        for (File child : children) {
-            total += directorySize(child);
-        }
-        return total;
-    }
-
-    private static long countEntries(File dir) {
-        String[] entries = dir.list();
-        return entries == null ? -1L : entries.length;
     }
 
     private static long supportedBytes(long value) {

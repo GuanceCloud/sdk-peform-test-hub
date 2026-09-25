@@ -282,6 +282,8 @@ def strict_pair_prerequisites(pairs):
         selected = selected_status_evidence(data.get('run'), data.get('summary'))
         run = data.get('run') if isinstance(data.get('run'), dict) else {}
         selected['run']['cache_isolation'] = run.get('cache_isolation')
+        selected['run']['execution_policy'] = (run.get('execution_policy')
+            if run.get('execution_policy') == 'exploratory_preserved_storage_v1' else None)
         definition = run.get('workload_definition')
         selected['workload_definition'] = ({'schema_version': definition.get('schema_version')}
                                            if isinstance(definition, dict) else {})
@@ -302,6 +304,7 @@ def pair_identity_reasons(pairs):
         run = data.get('run') if isinstance(data.get('run'), dict) else {}
         selected = {'scenario': 'baseline' if run.get('scenario') == 'baseline' else None,
                     'platform': run.get('platform') if run.get('platform') in ('ios', 'android', 'cocos') else None,
+                    'execution_policy': run.get('execution_policy') if run.get('execution_policy') == 'exploratory_preserved_storage_v1' else None,
                     'cache_isolation': run.get('cache_isolation') if run.get('cache_isolation') in ('fresh_install', 'preserved') else None}
         for field, keys in (
                 ('isolation_evidence', ('version', 'sdk_initialized_before_run', 'performance_runs_in_process')),
@@ -311,7 +314,9 @@ def pair_identity_reasons(pairs):
             for key in ('launch_id', 'previous_run_id'):
                 if value.get(key):
                     selected[field][key] = fingerprint(value[key])
-        for key in ('run_id', 'baseline_run_id', 'baseline_case_id', 'matrix_case_id'):
+                elif key == 'previous_run_id' and key in value and value[key] is None:
+                    selected[field][key] = None
+        for key in ('run_id', 'baseline_run_id', 'replay_control_run_id', 'baseline_case_id', 'matrix_case_id'):
             if run.get(key):
                 selected[key] = fingerprint(run[key])
         return {'run': selected}
@@ -417,6 +422,8 @@ def replay_pair_reasons(pairs):
         sdk = effective.get('sdk') if isinstance(effective.get('sdk'), dict) else {}
         without_replay = {key: value for key, value in sdk.items() if key != 'replay'}
         selected = {'platform': 'cocos' if run.get('platform') == 'cocos' else None,
+                    'execution_policy': run.get('execution_policy') if run.get('execution_policy') == 'exploratory_preserved_storage_v1' else None,
+                    'acceptance_gate': comparable(run.get('acceptance_gate')),
                     'scenario': run.get('scenario') if run.get('scenario') in ('sdk_light', 'sdk_medium') else None,
                     'config': {'enable_session_replay': switch(config.get('enable_session_replay'))},
                     'requested_config': {'replay_enabled': switch(requested.get('replay_enabled')),

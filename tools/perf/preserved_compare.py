@@ -1,4 +1,4 @@
-"""Shared four-case exploratory comparison with explicit same-load links."""
+"""Shared exploratory comparison with explicit same-load and Replay links."""
 import copy
 from contextlib import redirect_stdout
 import io
@@ -20,7 +20,16 @@ def paired_cases(work):
             for tier in ('light', 'medium') for scenario in ('baseline', 'sdk_' + tier)]
 
 
-def execute_compare(args, profile, run_case, fixture_context=None):
+def cocos_cases(work):
+    return [{'matrix_case_id': f'{tier}-{variant}-r{repeat}',
+             'scenario': 'baseline' if variant == 'baseline' else 'sdk_' + tier,
+             'replay_enabled': variant == 'replay', 'profile': 'profiles/core.json',
+             'rate': work[tier + '_rate_per_second'], 'repetition': repeat, 'status': 'pending'}
+            for repeat in range(1, work['repetitions'] + 1)
+            for tier in ('light', 'medium') for variant in ('baseline', 'sdk', 'replay')]
+
+
+def execute_compare(args, profile, run_case, fixture_context=None, case_factory=None):
     """Matched exploratory cases: fresh processes, settled queues, retained storage."""
     from generate_report import load_run, comparison
     from generate_matrix_report import summarize, render, run_statistics
@@ -34,29 +43,32 @@ def execute_compare(args, profile, run_case, fixture_context=None):
     manifest = output / 'matrix.json'
     if manifest.exists():
         raise RuntimeError('Comparison output already contains a matrix; choose a new --output')
-    cases = paired_cases(profile['workload'])
+    cases = (case_factory or paired_cases)(profile['workload'])
     (output / 'profiles').mkdir(exist_ok=True)
     (output / 'profiles/core.json').write_text(json.dumps(profile, indent=2) + '\n')
     matrix = {'schema_version': 1, 'platform': args.platform, 'suite': 'core', 'simulator': args.target == 'simulator',
               'device_id': selected_device, 'target': args.target,
               'performance_eligible': False, 'isolation': 'settled_preserved_process_v1',
               'status': 'running', 'cases': cases}
+    if getattr(args, 'framework', 'native') == 'cocos':
+        matrix.update(platform='cocos', native_platform=args.platform, framework='cocos')
     def save():
         temporary = manifest.with_suffix('.json.tmp')
         temporary.write_text(json.dumps(matrix, indent=2) + '\n')
         temporary.replace(manifest)
     def report():
         paths = [Path(c['run_dir']) for c in cases if c.get('run_dir')]
-        if not paths:
-            return
         links = {c['run_id']: c['baseline_run_id'] for c in cases if c.get('baseline_run_id') and c.get('run_id')}
-        missing = [{'path': c['matrix_case_id'], 'reason': c.get('reason', 'Case not collected')}
+        missing = [{'path': c['matrix_case_id'], 'case_status': c['status'],
+                    'matrix_case_id': c['matrix_case_id'], 'platform': matrix['platform'],
+                    'native_platform': matrix.get('native_platform'), 'reason': c.get('reason', 'Case not collected')}
                    for c in cases if not c.get('run_dir')]
-        summary = summarize(paths, links, allowed_platforms=(args.platform,), planned_excluded=missing)
+        summary = summarize(paths, links, allowed_platforms=(matrix['platform'],), planned_excluded=missing)
         (output / 'matrix_summary.json').write_text(json.dumps(summary, indent=2) + '\n')
         (output / 'matrix_report.html').write_text(render(summary, paths, lang='zh'))
     save()
     baseline = None
+    replay_control = None
     seen = set()
     build_identity = None
     with (fixture_context or http_fixture.workload_fixture)(output / 'http-workload.jsonl') as fixture:
@@ -66,12 +78,18 @@ def execute_compare(args, profile, run_case, fixture_context=None):
             child.mode = 'single'
             child.scenario = case['scenario']
             child.baseline_rate = case['rate']
+            if 'replay_enabled' in case:
+                child.replay = case['replay_enabled']
             child.output = output / 'runs'
             environment = {**os.environ, **fixture, 'FT_PERF_MATRIX_CASE_ID': case['matrix_case_id']}
             environment.pop('FT_PERF_BASELINE_RUN_ID', None)
+            environment.pop('FT_PERF_REPLAY_CONTROL_RUN_ID', None)
             if case['scenario'] != 'baseline':
                 case['baseline_run_id'] = baseline['run']['run_id']
                 environment['FT_PERF_BASELINE_RUN_ID'] = case['baseline_run_id']
+                if case.get('replay_enabled'):
+                    case['replay_control_run_id'] = replay_control['run']['run_id']
+                    environment['FT_PERF_REPLAY_CONTROL_RUN_ID'] = case['replay_control_run_id']
             case['status'] = 'running'
             case['device_id'] = selected_device
             save()
@@ -101,16 +119,25 @@ def execute_compare(args, profile, run_case, fixture_context=None):
                 if (code or run['run_id'] in seen or run.get('matrix_case_id') != case['matrix_case_id']
                         or run.get('scenario') != case['scenario']
                         or run.get('config', {}).get('rate_per_second') != case['rate']
-                        or run.get('baseline_run_id') != case.get('baseline_run_id')):
+                        or run.get('baseline_run_id') != case.get('baseline_run_id')
+                        or run.get('replay_control_run_id') != case.get('replay_control_run_id')
+                        or ('replay_enabled' in case and bool(run.get('config', {}).get('enable_session_replay')) != case['replay_enabled'])):
                     raise RuntimeError('Case failed or collected evidence differs from the planned case')
                 require_settled_upload(run, data['summary'])
                 seen.add(run['run_id'])
                 if case['scenario'] == 'baseline':
                     baseline = data
+                    replay_control = None
                 else:
                     pairing = comparison(data, baseline)
                     if not pairing['eligible']:
                         raise RuntimeError('Baseline pairing rejected: ' + '; '.join(pairing['reasons']))
+                    if case.get('replay_enabled'):
+                        pairing = comparison(data, replay_control, kind='replay_increment')
+                        if not pairing['eligible']:
+                            raise RuntimeError('Replay pairing rejected: ' + '; '.join(pairing['reasons']))
+                    else:
+                        replay_control = data
                 case['status'] = 'completed'
                 save()
             except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:

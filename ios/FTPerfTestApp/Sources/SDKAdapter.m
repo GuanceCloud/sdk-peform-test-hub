@@ -1,68 +1,23 @@
 #import "SDKAdapter.h"
 #import "RunStore.h"
-#import <objc/runtime.h>
-#import <objc/message.h>
+#import "PerfSDKUploadMonitor.h"
 #import <GuanceSDK/FTSDKAgent.h>
 #import <GuanceSDK/FTSessionReplay.h>
+#import <GuanceSDK/FTSessionReplayConfig+ExternalRecorder.h>
+#import <GuanceSDK/FTRumSessionReplay+ExternalRecorder.h>
 
-// Test-host instrumentation for the pinned SDK; no production SDK source changes.
-typedef void (^PerfUploadCompletion)(NSHTTPURLResponse *, NSData *, NSError *);
 static BOOL PerfSDKInitializedInProcess = NO;
-static __weak SDKAdapter *PerfUploadObserver;
-@interface SDKAdapter ()
-@property NSUInteger inflightUploads, http400Count, uploadFailureCount, uploadRejectedCount, uploadSuccessCount;
-@property BOOL uploadObserverAvailable;
-@property NSArray<NSString *> *redactedUploadValues;
-+ (BOOL)observesUploadPath:(NSString *)path;
-- (void)observeUploadResponse:(NSHTTPURLResponse *)response data:(NSData *)data error:(NSError *)error;
-@end
-
-static BOOL PerfInstallUploadObserver(void) {
-    static BOOL available;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        Method method = class_getInstanceMethod(NSClassFromString(@"FTHTTPClient"), NSSelectorFromString(@"sendRequest:completion:"));
-        if (!method) return;
-        IMP original = method_getImplementation(method);
-        IMP replacement = imp_implementationWithBlock(^(id client, id request, PerfUploadCompletion completion) {
-            SEL pathSelector = NSSelectorFromString(@"path");
-            NSString *path = [request respondsToSelector:pathSelector] ? ((id (*)(id, SEL))objc_msgSend)(request, pathSelector) : nil;
-            // Configuration fetches share FTHTTPClient but do not upload run
-            // data. A missing optional config endpoint must not fail the drain.
-            if (![SDKAdapter observesUploadPath:path]) {
-                ((void (*)(id, SEL, id, PerfUploadCompletion))original)(client, NSSelectorFromString(@"sendRequest:completion:"), request, completion);
-                return;
-            }
-            SDKAdapter *observer = PerfUploadObserver;
-            @synchronized (observer) { observer.inflightUploads++; }
-            ((void (*)(id, SEL, id, PerfUploadCompletion))original)(client, NSSelectorFromString(@"sendRequest:completion:"), request,
-                ^(NSHTTPURLResponse *response, NSData *data, NSError *error) {
-                    @try {
-                        [observer observeUploadResponse:response data:data error:error];
-                        if (completion) completion(response, data, error);
-                    } @finally {
-                        @synchronized (observer) { if (observer.inflightUploads) observer.inflightUploads--; }
-                    }
-                });
-        });
-        method_setImplementation(method, replacement);
-        available = YES;
-    });
-    return available;
-}
 @implementation SDKAdapter
-+ (BOOL)observesUploadPath:(NSString *)path {
-    // Unknown requests remain observed, so an SDK change fails conservatively.
-    return ![@[@"/v1/datakit/pull", @"/v1/env_variable"] containsObject:path ?: @""];
-}
++ (BOOL)observesUploadPath:(NSString *)path { return [PerfSDKUploadMonitor observesUploadPath:path]; }
 + (BOOL)hasInitializedInProcess { return PerfSDKInitializedInProcess; }
 - (void)start:(PerfConfig *)config {
     NSAssert(NSThread.isMainThread, @"SDK must start on main thread");
-    self.redactedUploadValues = @[config.clientToken ?: @"", config.rumAppID ?: @"", config.datawayURL ?: @"", config.datakitURL ?: @""];
-    if (self.uploadStore) {
-        self.uploadObserverAvailable = PerfInstallUploadObserver();
-        PerfUploadObserver = self;
+    if (self.uploadStore && !self.uploadMonitor) {
+        self.uploadMonitor = [[PerfSDKUploadMonitor alloc] initWithRunID:self.uploadStore.runID directory:self.uploadStore.directory
+            redactedValues:@[config.clientToken ?: @"", config.rumAppID ?: @"", config.datawayURL ?: @"", config.datakitURL ?: @""]];
+        [self.uploadMonitor start];
     }
+    [self.uploadMonitor configureRedactedValues:@[config.clientToken ?: @"", config.rumAppID ?: @"", config.datawayURL ?: @"", config.datakitURL ?: @""]];
     NSDictionary *values = config.sdk;
     FTSDKConfig *base = config.datawayURL.length ? [[FTSDKConfig alloc] initWithDatawayUrl:config.datawayURL clientToken:config.clientToken] : [[FTSDKConfig alloc] initWithDatakitUrl:config.datakitURL];
     NSDictionary *source = values[@"FTSDKConfig"];
@@ -163,78 +118,9 @@ static BOOL PerfInstallUploadObserver(void) {
         [FTRumSessionReplay.sharedInstance setExternalRecorderActive:YES forOwner:@"perf-upload-drain"];
     }
 }
-- (void)observeUploadResponse:(NSHTTPURLResponse *)response data:(NSData *)data error:(NSError *)error {
-    // A discarded 4xx batch can leave an empty database. Never report that as
-    // successful drain; keep all transport failures visible, including retries.
-    @synchronized (self) {
-        if (error || response.statusCode < 200 || response.statusCode >= 300) self.uploadFailureCount++;
-        else self.uploadSuccessCount++;
-        // The pinned Log/RUM and Replay workers discard these responses instead
-        // of retrying. Retried transport failures remain counted, but may settle
-        // once their retained data is sent and all queues become empty.
-        if (!error && response.statusCode >= 300 && response.statusCode < 500 &&
-            response.statusCode != 403 && response.statusCode != 429) self.uploadRejectedCount++;
-    }
-    if (response.statusCode != 400) return;
-    @synchronized (self) {
-        self.http400Count++;
-        if (!self.uploadStore) return;
-        NSString *body = [[NSString alloc] initWithData:data ?: [NSData data] encoding:NSUTF8StringEncoding];
-        NSString *encoding = body ? @"utf-8" : @"base64";
-        if (!body) body = [data base64EncodedStringWithOptions:0] ?: @"";
-        for (NSString *value in self.redactedUploadValues) {
-            if (value.length) body = [body stringByReplacingOccurrencesOfString:value withString:@"[REDACTED]"];
-        }
-        // Do not persist request bodies, credentials, headers or URL query strings.
-        [self.uploadStore append:@"sdk-upload-errors.jsonl" object:@{
-            @"run_id":self.uploadStore.runID, @"time_ms":PerfWallTime(), @"status_code":@400,
-            @"endpoint_path":response.URL.path ?: @"", @"response_body":body,
-            @"body_encoding":encoding, @"response_bytes":@(data.length)}];
-    }
-}
-- (NSDictionary *)uploadQueueSnapshot {
-    // Called on a worker queue after producers stop. Empty files/directories are
-    // not pending events. Resource ID metadata under com.ft/1 is not an upload.
-    SEL sync = NSSelectorFromString(@"syncProcess");
-    BOOL synchronized = [FTSDKAgent.sharedInstance respondsToSelector:sync];
-    if (synchronized) ((void (*)(id, SEL))objc_msgSend)(FTSDKAgent.sharedInstance, sync);
-    // flushSyncData only starts the network worker in this pinned SDK. Flush
-    // the in-memory log batch too, after the RUM/logger producer barriers.
-    Class managerClass = NSClassFromString(@"FTTrackDataManager");
-    SEL instance = NSSelectorFromString(@"sharedInstance"), insert = NSSelectorFromString(@"insertCacheToDB");
-    id manager = [managerClass respondsToSelector:instance] ? ((id (*)(id, SEL))objc_msgSend)(managerClass, instance) : nil;
-    synchronized = synchronized && [manager respondsToSelector:insert];
-    if (synchronized) ((void (*)(id, SEL))objc_msgSend)(manager, insert);
-    Class databaseClass = NSClassFromString(@"FTTrackerEventDBTool");
-    SEL shared = NSSelectorFromString(@"sharedManager"), count = NSSelectorFromString(@"getDatasCount");
-    id database = [databaseClass respondsToSelector:shared] ? ((id (*)(id, SEL))objc_msgSend)(databaseClass, shared) : nil;
-    NSInteger records = [database respondsToSelector:count] ? ((NSInteger (*)(id, SEL))objc_msgSend)(database, count) : -1;
-    NSURL *cache = [[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"com.ft"];
-    __block BOOL readable = synchronized;
-    NSUInteger files = 0;
-    for (NSString *feature in @[@"session-replay", @"session-replay-resources"]) {
-        for (NSString *suffix in @[@"", @".pending", @".cache"]) {
-            NSURL *directory = [cache URLByAppendingPathComponent:[feature stringByAppendingString:suffix]];
-            if (![NSFileManager.defaultManager fileExistsAtPath:directory.path]) continue;
-            NSDirectoryEnumerator *enumerator = [NSFileManager.defaultManager enumeratorAtURL:directory
-                includingPropertiesForKeys:@[NSURLIsRegularFileKey, NSURLFileSizeKey] options:0
-                errorHandler:^BOOL(NSURL *url, NSError *error) { readable = NO; return NO; }];
-            for (NSURL *file in enumerator) {
-                NSError *error;
-                NSDictionary *values = [file resourceValuesForKeys:@[NSURLIsRegularFileKey, NSURLFileSizeKey] error:&error];
-                if (error) readable = NO;
-                if ([values[NSURLIsRegularFileKey] boolValue] && [values[NSURLFileSizeKey] unsignedLongLongValue] > 0) files++;
-            }
-        }
-    }
-    @synchronized (self) {
-        return @{@"database_record_count":@(records), @"replay_pending_file_count":@(files),
-            @"inflight_request_count":@(self.inflightUploads), @"http_400_count":@(self.http400Count),
-            @"upload_failure_count":@(self.uploadFailureCount),
-            @"upload_rejected_count":@(self.uploadRejectedCount), @"upload_success_count":@(self.uploadSuccessCount),
-            @"readable":@(readable && records >= 0 && self.uploadObserverAvailable),
-            @"empty":@(readable && records == 0 && files == 0 && self.inflightUploads == 0 && self.uploadObserverAvailable)};
-    }
+- (NSDictionary *)uploadQueueSnapshot { return [self.uploadMonitor uploadQueueSnapshot] ?: @{@"readable":@NO, @"empty":@NO}; }
+- (NSDictionary *)drainUploadsWithTimeoutSeconds:(double)seconds progress:(void (^)(NSDictionary *))progress {
+    return [self.uploadMonitor drainWithTimeoutSeconds:seconds progress:progress];
 }
 - (void)flush { if (self.started) [FTSDKAgent.sharedInstance flushSyncData]; }
 - (void)shutdown { if (self.started) [FTSDKAgent shutDown]; _started = NO; }

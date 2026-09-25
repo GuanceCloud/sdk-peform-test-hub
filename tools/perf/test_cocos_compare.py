@@ -1,0 +1,98 @@
+"""Same-device Cocos scheduling using synthetic artifacts, never a device."""
+from contextlib import nullcontext, redirect_stdout
+import io
+import json
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from preserved_compare import cocos_cases, execute_compare
+import test_matrix_report
+import test_ios_upload_boundary
+from upload_settlement import require_settled_upload
+
+
+class CocosCompareTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = test_matrix_report.MatrixReportTests(); self.fixture.setUp()
+        self.output = self.fixture.root / 'comparison'
+        self.calls = []; self.pending = None
+        self.profile = {'workload': {'light_rate_per_second': 20, 'medium_rate_per_second': 80,
+                                    'repetitions': 1, 'cooldown_seconds': 0}}
+
+    def tearDown(self):
+        self.fixture.tearDown()
+
+    def case(self, args, profile, source_environment):
+        index = len(self.calls); identifier = 'case-' + str(index)
+        self.calls.append((args.scenario, args.baseline_rate, args.replay, source_environment))
+        self.fixture.root = args.output; args.output.mkdir(parents=True, exist_ok=True)
+        def edit(run):
+            run.update(scenario=args.scenario, matrix_case_id=source_environment['FT_PERF_MATRIX_CASE_ID'],
+                       baseline_run_id=source_environment.get('FT_PERF_BASELINE_RUN_ID'),
+                       replay_control_run_id=source_environment.get('FT_PERF_REPLAY_CONTROL_RUN_ID'))
+            run.update(sdk_versions={'core': 'fixture'}, execution_policy='exploratory_preserved_storage_v1', acceptance_gate='pending')
+            run['requested_config']['workload'] = profile['workload'].copy()
+            run['effective_config'] = {'sdk': {'rum': {'sampleRate': 1}, **({'replay': {'captureFps': 1}} if args.replay else {})}}
+            run['config'].update(rate_per_second=args.baseline_rate, enable_session_replay=args.replay)
+            run['requested_config']['replay_enabled'] = args.replay
+        directory = self.fixture.run_fixture(identifier, changes=edit)
+        summary = test_ios_upload_boundary.UploadBoundaryTests().settled_sdk()
+        summary['run_id'] = summary['upload_completion']['run_id'] = identifier
+        if args.scenario == 'baseline': summary['upload_completion']['status'] = 'not_required'
+        if index == self.pending:
+            summary.update(status='upload_pending', workload_status='completed')
+            summary['upload_completion'].update(status='timeout', next_round_blocked=True)
+        (directory / 'summary.json').write_text(json.dumps(summary))
+        print(json.dumps({'run_dir': str(directory)}))
+        return 0
+
+    def execute(self):
+        args = SimpleNamespace(fresh_install=False, device='existing-device', platform='ios',
+                               framework='cocos', target='simulator', output=self.output)
+        with redirect_stdout(io.StringIO()), patch('sys.stderr', new_callable=io.StringIO):
+            return execute_compare(args, self.profile, self.case, lambda path: nullcontext({}), cocos_cases)
+
+    def test_six_cases_have_same_load_and_explicit_replay_control(self):
+        self.assertEqual(self.execute(), 0)
+        self.assertEqual([(s, r, replay) for s, r, replay, _ in self.calls], [
+            ('baseline', 20, False), ('sdk_light', 20, False), ('sdk_light', 20, True),
+            ('baseline', 80, False), ('sdk_medium', 80, False), ('sdk_medium', 80, True)])
+        self.assertEqual(self.calls[2][3]['FT_PERF_REPLAY_CONTROL_RUN_ID'], 'case-1')
+        self.assertEqual(self.calls[5][3]['FT_PERF_REPLAY_CONTROL_RUN_ID'], 'case-4')
+        self.assertEqual(self.calls[5][3]['FT_PERF_BASELINE_RUN_ID'], 'case-3')
+        matrix = json.loads((self.output / 'matrix.json').read_text())
+        self.assertEqual((matrix['platform'], matrix['native_platform']), ('cocos', 'ios'))
+
+    def test_pending_upload_retains_measurement_and_stops_before_next_case(self):
+        self.pending = 1
+        self.assertEqual(self.execute(), 1)
+        self.assertEqual(len(self.calls), 2)
+        summary = json.loads((self.output / 'matrix_summary.json').read_text())
+        self.assertEqual(len(summary['runs']), 2)
+        self.assertEqual(len(summary['pending']), 4)
+        self.assertEqual(summary['report_status']['verdict'], 'inconclusive')
+
+    def test_android_uses_android_queue_fields_despite_legacy_cocos_platform(self):
+        summary = test_ios_upload_boundary.UploadBoundaryTests().settled_sdk()
+        queue = summary['upload_completion']['queue_snapshot']
+        queue.update(storage_record_count=0, pending_worker_count=0, discard_count=0)
+        queue.pop('database_record_count', None); queue.pop('http_400_count', None)
+        run = {'platform': 'cocos', 'native_platform': 'android',
+               'scenario': 'sdk_light', 'run_id': summary['run_id']}
+        require_settled_upload(run, summary)
+        queue['pending_worker_count'] = 1
+        with self.assertRaises(RuntimeError): require_settled_upload(run, summary)
+
+    def test_startup_failure_still_produces_a_partial_status_report(self):
+        with patch.object(self, 'case', side_effect=RuntimeError('Synthetic startup failure')):
+            self.assertEqual(self.execute(), 1)
+        summary = json.loads((self.output / 'matrix_summary.json').read_text())
+        self.assertEqual(len(summary['runs']), 0)
+        self.assertEqual(len(summary['pending']), 5)
+        self.assertEqual(len(summary['excluded']), 1)
+        self.assertTrue((self.output / 'matrix_report.html').is_file())
+
+
+if __name__ == '__main__': unittest.main()

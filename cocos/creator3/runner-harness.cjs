@@ -27,8 +27,19 @@ function harness(verified = true, options = {}) {
     }
     abort() { this.aborted = true; this.status = 0; this.onabort(); }
   }
+  let monitorState = 'active', uploadCompletion;
   const native = {
-    host(action) {
+    host(action, payload) {
+      if (action === 'monitoring_start') { monitorState = options.monitorFailure ? 'failed' : 'active'; return { state: monitorState }; }
+      if (action === 'monitoring_drain') {
+        uploadCompletion = { version: 3, policy: 'preserved_storage_queue_drain_v1', run_id: payload.run_id,
+          status: runner.scenario === 'baseline' ? 'not_required' : options.pendingQueue ? 'timeout' : 'queue_empty',
+          next_round_blocked: !!options.pendingQueue, consecutive_empty_samples: 3 };
+        return { state: 'draining' };
+      }
+      if (action === 'monitoring_finish') { monitorState = 'finished'; return { state: monitorState }; }
+      if (action === 'monitoring_status') return { state: monitorState, upload_completion: uploadCompletion,
+        snapshot: { elapsed_realtime_ms: now, summary: { schema_version: 1, session_id: 'fixture', counters: {} } } };
       if (action === 'gate') return { status: verified ? 'verified' : 'pending', schema_version: 1, platform: 'ios',
         verifier: 'ft-perf-ios-gate-v1', evidence_digest: 'a'.repeat(64), run_ids: Array.from({ length: 12 }, (_, i) => String(i)) };
       return { cpu_process_ms: now / 10, cpu_core_count: 2, memory_phys_footprint_bytes: 1024 };

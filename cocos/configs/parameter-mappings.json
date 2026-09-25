@@ -14,70 +14,88 @@
       "profile": "workload.duration_seconds",
       "host": "workload.duration_seconds",
       "conversion": "identity",
-      "default": 60
+      "default": 60,
+      "host_ui": "Common settings"
     },
     {
       "cli": "--warmup-seconds",
       "profile": "workload.warmup_seconds",
       "host": "workload.warmup_seconds",
       "conversion": "identity",
-      "default": 10
+      "default": 10,
+      "host_ui": "Common settings"
     },
     {
       "cli": "--cooldown-seconds",
       "profile": "workload.cooldown_seconds",
       "host": "workload.cooldown_seconds",
       "conversion": "identity",
-      "default": 15
+      "default": 15,
+      "host_ui": "Common settings"
     },
     {
       "cli": "--repetitions",
       "profile": "workload.repetitions",
       "host": "workload.repetitions",
       "conversion": "identity",
-      "default": 3
+      "default": 3,
+      "host_ui": "Common settings"
     },
     {
       "cli": "--baseline-rate",
       "profile": "workload.baseline_rate_per_second",
       "host": "--baseline-rate",
       "conversion": "identity",
-      "default": 20
+      "default": 20,
+      "host_ui": "Scenario selector (same light/medium rate)"
     },
     {
       "cli": "--light-rate",
       "profile": "workload.light_rate_per_second",
       "host": "workload.light_rate_per_second",
       "conversion": "identity",
-      "default": 20
+      "default": 20,
+      "host_ui": "Common settings"
     },
     {
       "cli": "--medium-rate",
       "profile": "workload.medium_rate_per_second",
       "host": "workload.medium_rate_per_second",
       "conversion": "identity",
-      "default": 80
+      "default": 80,
+      "host_ui": "Common settings"
     },
     {
       "cli": "--threads",
       "profile": "workload.thread_count",
       "host": "workload.thread_count",
       "conversion": "identity",
-      "default": 1
+      "default": 1,
+      "host_ui": "Fixed at one engine thread"
     },
     {
       "cli": "--log-sample-rate",
       "profile": "sampling.log_percent",
       "host": "sdk_config.logger.sampleRate",
       "conversion": "percent_divided_by_100",
-      "default": 100
+      "default": 100,
+      "host_ui": "Common settings"
     },
     {
       "cli": "--trace-sample-rate",
       "profile": "sampling.trace_percent",
       "host": "sdk_config.trace.sampleRate",
       "conversion": "percent_divided_by_100",
-      "default": 100
+      "default": 100,
+      "host_ui": "Common settings"
+    },
+    {
+      "cli": null,
+      "profile": "extensions.cocos.measurement.sample_interval_ms",
+      "host": "measurement.sample_interval_ms",
+      "conversion": "identity",
+      "default": 1000,
+      "host_ui": "Common settings"
     }
   ],
   "routing": {
@@ -87,12 +105,14 @@
     "--device": "explicit device identity, or uniquely resolved iOS booted simulator",
     "--mode": "single, compare, matrix, compatibility, network; validate capabilities.json",
     "--suite": "core default in matrix mode; see capabilities.json",
+    "--tiers": "Cocos matrix workload tiers light and/or medium; full defaults to both",
     "--scenario": "sdk_light default in single mode",
     "--profile": "v2 normalized or v1 legacy JSON; partial profiles supported",
     "--app": "existing artifact for selected target",
     "--output": "ignored result directory; default perf-results/cocos",
     "--plan-only": "matrix planning without devices",
-    "--fresh-install": "rejected until SDK storage preservation is implemented"
+    "--fresh-install": "Rejected: the shared comparison preserves SDK storage",
+    "--ios-gate": "Optional validated physical-acceptance evidence; exploratory execution does not require it"
   },
   "extensions_namespace": "extensions.cocos",
   "applied_evidence": "resolved-config.json is a request, not SDK readback; inspect raw host effective_config independently",

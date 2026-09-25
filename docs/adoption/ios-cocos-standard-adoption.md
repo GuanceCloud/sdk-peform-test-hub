@@ -9,9 +9,9 @@ input/runner migration. It does not certify all existing reports or device perfo
 
 | Project | platform × framework | Versions | Status |
 | --- | --- | --- | --- |
-| `ios/` | ios × native; device/simulator | GuanceSDK and Replay 1.6.8-alpha.5; UIKit; XcodeGen/CocoaPods inputs | Host and shared adapter implemented; earlier simulator smoke documented; device acceptance pending |
-| `cocos/` | ios × cocos; physical devices | Creator 3.8.8; both npm packages 0.1.0-alpha.7; native pins in package/build inputs | Initial native build documented; execution requires verified G1 |
-| `cocos/` | android × cocos; device/emulator | Same Creator/npm pins; Android native dependency identity retained by host | Initial native build documented; execution requires verified G1 |
+| `ios/` | ios × native; device/simulator | GuanceSDK Agent, Replay and Diagnostics 1.6.8-alpha.8; UIKit; XcodeGen/CocoaPods inputs | Shared native collectors compiled and tested; earlier simulator smoke remains historical; new-version device acceptance pending |
+| `cocos/` | ios × cocos; device/simulator | Creator 3.8.8; both npm packages 0.1.0-alpha.7; native GuanceSDK 1.6.8-alpha.8 with Diagnostics | ARM64 simulator pilot 6/6 and default core campaign 18/18 completed on 2026-09-25; shared HTML/Word model parity verified; device acceptance pending |
+| `cocos/` | android × cocos; device/emulator | Same Creator/npm pins; Android native dependency identity retained by host | Shared native collector integration and exploratory transport implemented; device acceptance pending |
 
 Input schema is version 2, native/import profile schema remains version 1,
 measurement contract is version 1, and report generators retain their own versions.
@@ -31,15 +31,18 @@ reads the adapter entries before installation or launch.
 | Log / RUM / Trace | Module settings are mapped by SDKAdapter | Complete standalone SDK configuration | Do not infer independently switchable Cocos modules |
 | Replay | Explicit module; requires RUM | Explicit recorder switch; requires sampled RUM | On/off controls must match every other recorded condition |
 | Threads | 1–8 actual producers; default 2 | Exactly one engine thread | Cocos logical lanes (default 8) and in-flight capacity (256) are namespaced extensions |
-| Compare | Isolated core matrix plans on both targets; new execution gated | Current-profile same-process comparison | iOS cannot advance a SDK round without whole-round delivery evidence; Cocos remains exploratory |
-| Matrix | Five suites, planning and historical checkpoint recovery | Six suites, planning plus manual stage/register | New native iOS execution is gated; no automatic Cocos matrix execution claim |
+| Compare | Fresh-process simulator exploratory pairs; stricter device/matrix paths retain their documented gates | Shared preserved-process scheduler; light/medium baseline, SDK and Replay controls | A readable settled upload boundary permits the next exploratory process; it does not confirm ingestion |
+| Matrix | Five suites, planning and historical checkpoint recovery | Six suites, planning plus manual stage/register | Cocos compare automation does not make every matrix suite automatically executable |
 | Fresh install | Baseline-only when no SDK data exists; SDK cache retained | Rejected by the shared/direct runner | Queue emptiness and history backup cannot authorize deleting unconfirmed SDK data |
-| Delivery confirmation | Queue drain observable; whole-round acknowledgement absent | Flush/recording observations only | Neither adapter establishes whole-run server ingestion |
-| iOS simulator Cocos transport | Not applicable | Unimplemented | Missing adapter is not a missing SDK capability |
+| Delivery confirmation | Shared native queue probe and bounded drain; whole-round acknowledgement absent | Reuses the corresponding native queue probe/drain plus FTDiagnostics | Native self-monitoring and queue settlement do not establish whole-run server ingestion |
+| iOS simulator Cocos transport | Not applicable | Implemented through existing native simulator transport | Existing iPhone 17 ARM64 simulator validated with the default 18-case campaign; 12 SDK cases exported Diagnostics and reached queue empty, six baseline boundaries were not required; local receipt does not confirm backend ingestion |
 
 Native iOS compare uses rate-matched baseline/light and baseline/medium cases.
-Cocos compare adds Replay-off/on controls at each rate. These are distinct declared
-case collections, not interchangeable counts or SDK module decompositions.
+Cocos compare adds Replay-off/on controls at each rate: two rates × three
+configurations (SDK-off baseline, SDK with Replay off, SDK with Replay on) ×
+repetitions. The default three repetitions produce 18 fresh-process cases. These
+are distinct declared case collections, not interchangeable counts or SDK module
+decompositions. Keep each rate's baseline and Replay control links explicit.
 
 ## Parameter and source mappings
 
@@ -91,22 +94,56 @@ unchanged. Failed resolution does not produce a device mutation.
 Existing native and Cocos planners own stable matrix case IDs, explicit baseline
 links, repetition indices and immutable generated profiles. The iOS native
 workload schedules background producers; Cocos uses bounded logical lanes on the
-engine thread. Light samples issue Log/RUM action calls; medium samples include
-the controlled HTTP/resource workload. Inspect the host's measurement contract,
+engine thread. Light and medium change the total rate while preserving the selected workload
+contents and enabled SDK calls within their matched controls. Inspect the host's measurement contract,
 sample counters, payload/fixture identity and SDK configuration before pairing.
 The Cocos scene seed and static/moving/churn scene controls are explicit. `battle_3d`
 is rejected by the shared resolver until implemented.
 
 Phases remain prepare, warmup, measured, drain and finalize, with cooldown between
-cases. iOS has a 120-second queue-observation limit plus collection slack. A queue
-empty observation is partial evidence; SDK runs retain storage and new compare/matrix
-execution rejects before device access until a whole-round completion mechanism
-exists. Cocos retains its existing drain and
-same-process behavior; do not treat it as equivalent isolation. No new destructive
-Crash/ANR action is enabled or executed.
+cases. Native iOS and Cocos iOS share a 120-second drain with three consecutive
+readable empty samples; Cocos Android delegates to the Android native drain.
+Discarded/rejected data, unreadable queues and timeouts block the next case while
+retaining storage and the uploader. A queue-empty observation supports preserved
+storage scheduling, not ingestion or clean-cache claims. Each Cocos compare case
+uses a fresh process on the same installation. No destructive Crash/ANR action is
+enabled or executed.
+
+Cocos exploratory execution does not require a verified iOS G1 artifact. An
+explicit supplied artifact is still validated, and strict acceptance registration
+retains its gate. Missing G1 is recorded as pending acceptance; simulator/build
+success cannot substitute for that evidence. Historical gate-dependent runs and
+same-process reports remain historical, without upgraded claims.
+
+### Shared native monitoring ownership
+
+The operating-system layer owns reusable monitoring; Cocos extends it only for
+engine/scene and Replay capture observations. Android native and Cocos hosts use
+`NativeResourceProbe`, `NativeSdkMonitor` and `NativeUploadDrain`. iOS native and
+Cocos hosts use `PerfSystemMetrics`, `PerfSDKDiagnostics` and
+`PerfSDKUploadMonitor`. The Cocos bridge coordinates their lifecycle through
+`monitoring_start`, `monitoring_status`, `monitoring_drain` and
+`monitoring_finish`; its JavaScript engine thread does not perform iOS collector
+start/stop/export or wait synchronously for upload drain.
+
+Both SDK implementations export a versioned `sdk_diagnostics.json` envelope plus
+original `sdk-diagnostics/summary.json` and `events.jsonl`. Phase snapshots retain
+counter differences for warmup, measured work and drain. Shared report readers
+consume their common FTDiagnostics schema with the actual collector identity.
+HTTP body bytes exclude workload HTTP, headers and TLS/TCP overhead; completion
+attribution and cached/in-flight work are recorded limitations. Diagnostics
+backlog counters are last observations and do not replace the native queue probe.
+
+Collector overhead is part of the measured process. Android starts diagnostics
+for its SDK-off baseline as well as SDK-on runs; iOS does not start diagnostics
+for its SDK-off baseline and writes an explicit `not_required` export. This
+platform-specific baseline instrumentation difference prevents treating the
+observed deltas as pure SDK cost or comparing absolute Android/iOS collector
+cost. Native and Cocos on each OS use that OS's same policy. Do not fill an
+unobserved baseline SDK counter with zero.
 
 CPU preserves its active-core denominator; native iOS footprint/RSS and Android
-PSS remain distinct. CADisplayLink callbacks and Cocos after-draw callbacks are
+PSS remain distinct. CADisplayLink callbacks and Cocos component-update callbacks are
 not presented-display counts. SDK receipt, workload, UID and device network scopes
 remain separate. Resource means use valid measured-phase duration, with existing
 coverage/peak fields. Missing metrics remain null, and failed runs remain available
@@ -159,19 +196,35 @@ xcodebuild -workspace ios/FTPerfTestApp/FTPerfTestApp.xcworkspace \
 | --- | --- | --- |
 | Common defaults, precedence, sampling and unknown-field rejection | `python3 -m unittest discover -s tools/perf -p 'test_profile_contract.py'` | Host contract regression tests; no device evidence |
 | Cocos target/mode rejection before device operations | Same contract tests and `test_cocos_run.py` | Includes offline planning for both native platforms |
-| iOS target-equivalent comparison plans and profile forwarding | `test_ios_unified_runner.py`, `test_runner_parity.py`, contract tests | Core plans agree across targets; new repeated execution rejects before device operations |
+| iOS target-equivalent comparison plans and profile forwarding | `test_ios_unified_runner.py`, `test_runner_parity.py`, contract tests | Core plans agree across targets; simulator exploratory execution uses settled process boundaries; stricter paths retain explicit gates |
 | Legacy readers, pairing, reports, upload storage | `python3 -m unittest discover -s tools/perf -p 'test_*.py'` | Optional Word dependencies and loopback server permission required for all checks |
 | Cocos host scheduling, profile import, export | `cd cocos/creator3 && npm test` | Mock host and bounded real-event-loop tests; not native acceptance |
 | Native build/export | Platform README build commands | Build success alone cannot verify device collection/ingestion |
 | All report outputs share the complete P2 model/order | Inventory above | Pending; do not claim report-wide compliance |
-| Repeated physical-device measurements and iOS G1 | Existing acceptance manifest/gate workflow | Pending; Cocos execution gate remains enforced |
+| Repeated physical-device measurements and iOS G1 | Existing acceptance manifest/gate workflow | Pending; exploratory Cocos execution is separate from strict acceptance registration |
 
 Adoption conclusion: versioned iOS/Cocos input resolution, capability declarations,
 documented mappings and shared runner integration are implemented. Routing-in-profile,
-full UI validation convergence, the complete shared report model, Cocos automated
-matrix isolation and physical performance acceptance remain explicit migration work.
+full UI validation convergence, the complete shared report model, automatic
+execution/recovery for all Cocos matrix suites and physical performance acceptance
+remain explicit migration work.
 
 2026-09-24 update: the shared suite passed 258 tests (3 skipped) with loopback
 permission; two focused iOS simulator upload-boundary XCTests passed. The pinned
 iOS SDK still cannot confirm complete delivery for a sealed round, so these checks
 do not lift the execution gate or establish physical-device acceptance.
+
+
+2026-09-25 monitoring update: native iOS dependencies resolve Agent, FTSessionReplay
+and Diagnostics from the public `1.6.8-alpha.8` tag. The native iOS generic simulator
+`build-for-testing` target, including the Cocos file bridge, compiles. A Foundation
+regression executes the installed SDK's Diagnostics implementation and the shared
+host collectors without a simulator; it checks raw export, SDK-off behavior,
+failed export preservation, body-byte counters and rejected uploads despite empty
+queues. The existing iOS collector tests also pass. These are build and host-side
+test results, not new simulator or physical-device measurements. Cocos platform
+build results are recorded in its README; no runtime acceptance is inferred.
+
+This update supersedes the earlier blanket requirement for G1 before exploratory
+Cocos execution. It leaves G1/physical acceptance pending and does not alter the
+meaning or provenance of the dated checks above.

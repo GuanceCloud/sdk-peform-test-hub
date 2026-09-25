@@ -1,11 +1,13 @@
 #import "PerfConfig.h"
-@class RunStore;
+@class RunStore, PerfSDKUploadMonitor;
 @interface SDKAdapter : NSObject
 + (BOOL)hasInitializedInProcess;
 @property(nonatomic, readonly) BOOL started;
 @property(nonatomic, readonly) NSDictionary *effective;
 @property(nonatomic) RunStore *uploadStore;
+@property(nonatomic) PerfSDKUploadMonitor *uploadMonitor;
 - (NSDictionary *)uploadQueueSnapshot;
+- (NSDictionary *)drainUploadsWithTimeoutSeconds:(double)seconds progress:(void (^)(NSDictionary *snapshot))progress;
 - (void)start:(PerfConfig *)config;
 - (void)startView:(NSString *)name runID:(NSString *)runID;
 - (void)stopView;

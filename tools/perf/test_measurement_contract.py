@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 from measurement_contract import (android_resource_summary, contract, duration_metrics,
-                                  duration_statistics, status_dimensions, weighted_metric)
+                                  duration_statistics, status_dimensions, weighted_metric, uid_rates)
 from report_sections import SECTIONS
 
 CONTRACT = {
@@ -22,6 +22,23 @@ CONTRACT = {
 
 
 class MeasurementContractTests(unittest.TestCase):
+    def test_uid_interval_normalization_preserves_missing_resets_and_case_boundaries(self):
+        rows = [dict(run_id='one', scenario='sdk_light', elapsed_ms=t, sample_interval_ms=1000,
+                     network_uid_rx_bytes=rx, network_uid_tx_bytes=tx)
+                for t, rx, tx in ((0, 100, 200), (1000, 130, 240), (2000, 120, None),
+                                  (4000, 180, 300), (5000, 200, 350), (6000, 230, 380))]
+        rows[4].update(network_uid_rx_bytes_delta=None, network_uid_rx_bytes_per_sec=None)
+        rows[5]['run_id'] = 'two'
+        original = copy.deepcopy(rows)
+        result = uid_rates(rows)
+        self.assertEqual((result[1]['network_uid_rx_bytes_delta'], result[1]['network_uid_tx_bytes_per_sec']), (30, 40))
+        for index in (0, 2, 3, 4, 5):
+            self.assertIsNone(result[index]['network_uid_rx_bytes_delta'])
+            self.assertIsNone(result[index]['network_uid_rx_bytes_per_sec'])
+        self.assertEqual(result[4]['network_uid_tx_bytes_delta'], 50)
+        self.assertIsNone(result[4]['network_uid_total_bytes_per_sec'])
+        self.assertEqual(rows, original)
+
     def test_status_dimensions_preserve_pending_and_reject_unproved_pass(self):
         run = {'threshold_version': 'synthetic-v1'}
         pending = {'status': 'upload_pending', 'workload_status': 'completed',

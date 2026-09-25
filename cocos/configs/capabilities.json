@@ -4,7 +4,8 @@
   "adapters": {
     "ios": {
       "targets": [
-        "device"
+        "device",
+        "simulator"
       ],
       "execution_modes": [
         "single",
@@ -27,7 +28,7 @@
         "min": 1,
         "max": 1
       },
-      "comparison_isolation": "same_process_exploratory"
+      "comparison_isolation": "settled_preserved_process_v1"
     },
     "android": {
       "targets": [
@@ -55,7 +56,7 @@
         "min": 1,
         "max": 1
       },
-      "comparison_isolation": "same_process_exploratory"
+      "comparison_isolation": "settled_preserved_process_v1"
     }
   },
   "sdk": {
@@ -74,14 +75,15 @@
       "ios_phys_footprint_bytes",
       "android_pss_kb"
     ],
-    "frames": "Cocos_after_draw_callbacks",
-    "sdk_transport": "optional_run_scoped_receipts",
+    "frames": "Cocos_Component.update",
+    "sdk_transport": "native_diagnostics_schema_1_and_optional_run_scoped_receipts",
     "missing_metric_policy": "null_with_reason"
   },
   "limitations": [
     "Physical-device performance acceptance is pending.",
     "Queue drain, API return and workload HTTP success do not certify server ingestion.",
-    "Verified iOS gate required before either native target can launch.",
+    "Absent verified iOS gate means exploratory execution; physical acceptance remains unverified.",
+    "Simulator transport and preserved-process comparison are implemented; device runtime validation is pending.",
     "Automated fresh install is disabled until pending SDK uploads can be preserved.",
     "Matrix execution uses the existing manual plan/stage/register workflow.",
     "JS logical lanes are not producer threads; battle_3d is unsupported."

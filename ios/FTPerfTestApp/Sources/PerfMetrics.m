@@ -21,9 +21,7 @@
     return self;
 }
 - (double)cpuSeconds {
-    struct rusage usage;
-    if (getrusage(RUSAGE_SELF, &usage) != 0) return -1;
-    return usage.ru_utime.tv_sec + usage.ru_utime.tv_usec / 1e6 + usage.ru_stime.tv_sec + usage.ru_stime.tv_usec / 1e6;
+    return PerfSystemMetrics.processCPUSeconds;
 }
 - (void)start {
     self.started = self.previous = PerfNow(); self.previousCPU = self.cpuSeconds;
@@ -51,28 +49,20 @@
     if (seconds <= 0) return;
     NSInteger cores = NSProcessInfo.processInfo.activeProcessorCount;
     id cpuPct = cpu >= self.previousCPU && self.previousCPU >= 0 ? @((cpu - self.previousCPU) / seconds * 100) : NSNull.null;
-    task_vm_info_data_t vm = {0}; mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-    BOOL memoryAvailable = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) == KERN_SUCCESS;
-    thread_act_array_t threads; mach_msg_type_number_t threadCount = 0;
-    BOOL threadsAvailable = task_threads(mach_task_self(), &threads, &threadCount) == KERN_SUCCESS;
-    if (threadsAvailable) {
-        for (mach_msg_type_number_t i = 0; i < threadCount; i++) mach_port_deallocate(mach_task_self(), threads[i]);
-        vm_deallocate(mach_task_self(), (vm_address_t)threads, threadCount * sizeof(thread_t));
-    }
+    NSDictionary *process = PerfSystemMetrics.processSnapshot;
     NSDictionary *disk = [NSFileManager.defaultManager attributesOfFileSystemForPath:self.store.directory.path error:nil];
-    id fdCount = [PerfSystemMetrics fileDescriptorCount];
+    id fdCount = process[@"fd_count"];
     NSDictionary *interfaces = [PerfSystemMetrics networkInterfaces];
     NSDictionary *http = [self.httpMetrics snapshotForPhase:self.phase];
-    NSURL *db = [[NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"ZYFMDB.sqlite"];
-    id dbBytes = db ? [PerfSystemMetrics databaseBytesAtURL:db] : NSNull.null;
+    id dbBytes = process[@"disk_sdk_database_bytes"];
     NSDictionary *unavailable = @{@"status":@"unavailable", @"source":@"ios_public_api", @"reason":@"No per-process byte counter collected; HTTP workload bytes are separate"};
     NSMutableDictionary *row = [@{@"run_id":self.store.runID, @"scenario":self.scenario, @"phase":self.phase,
         @"measurement_contract_version":@1, @"time_ms":PerfWallTime(), @"elapsed_ms":@((now-self.started)*1000), @"sample_interval_ms":@(seconds*1000),
         @"cpu_core_count":@(cores), @"cpu_process_pct_single_core":cpuPct,
         @"cpu_process_pct_total":cpuPct == NSNull.null ? NSNull.null : @([cpuPct doubleValue]/MAX(1, cores)),
-        @"memory_phys_footprint_bytes":memoryAvailable ? @(vm.phys_footprint) : NSNull.null,
-        @"memory_resident_bytes":memoryAvailable ? @(vm.resident_size) : NSNull.null,
-        @"thread_count":threadsAvailable ? @(threadCount) : NSNull.null,
+        @"memory_phys_footprint_bytes":process[@"memory_phys_footprint_bytes"],
+        @"memory_resident_bytes":process[@"memory_resident_bytes"],
+        @"thread_count":process[@"thread_count"],
         @"fd_count":fdCount, @"disk_sdk_database_bytes":dbBytes,
         @"disk_run_dir_bytes":@(self.store.sizeBytes), @"disk_usable_bytes":disk[NSFileSystemFreeSize] ?: NSNull.null,
         @"network_process_rx_bytes":NSNull.null, @"network_process_tx_bytes":NSNull.null,
@@ -94,7 +84,7 @@
     row[@"network_workload_missing_task_count"] = http ? http[@"missing_tasks"] : NSNull.null;
     NSMutableDictionary *availability = [row[@"metric_availability"] mutableCopy];
     availability[@"fd_count"] = @{@"status":fdCount == NSNull.null ? @"unavailable" : @"measured", @"source":@"dev_fd_or_fcntl", @"scope":@"process; non-atomic snapshot; observer directory FD excluded"};
-    availability[@"disk_sdk_database_bytes"] = @{@"status":dbBytes == NSNull.null ? @"unavailable" : @"measured", @"source":@"stat_pinned_sdk_database", @"scope":@"GuanceSDK 1.6.8-alpha.5 SQLite + WAL + SHM + journal; excludes Replay and in-memory queues"};
+    availability[@"disk_sdk_database_bytes"] = @{@"status":dbBytes == NSNull.null ? @"unavailable" : @"measured", @"source":@"stat_pinned_sdk_database", @"scope":@"GuanceSDK SQLite + WAL + SHM + journal; excludes Replay and in-memory queues"};
     availability[@"network_device"] = @{@"status":[row[@"network_total_rx_bytes_per_sec"] isKindOfClass:NSNumber.class] && [row[@"network_total_tx_bytes_per_sec"] isKindOfClass:NSNumber.class] ? @"measured" : @"unavailable", @"source":@"getifaddrs_AF_LINK", @"scope":@"device en*/pdp_ip* interfaces, all apps; interface changes and counter resets invalidate interval"};
     availability[@"network_workload"] = @{@"status":httpValid ? @"measured" : @"unavailable", @"source":@"NSURLSessionTaskMetrics", @"scope":@"completed workload transactions including redirects; headers + encoded body; excludes SDK uploads, socket/TLS overhead and in-flight bytes"};
     row[@"metric_availability"] = availability;

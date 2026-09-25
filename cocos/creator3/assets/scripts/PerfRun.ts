@@ -9,7 +9,7 @@ const sdk = withSessionReplay(baseSdk);
 type Row = Record<string, unknown>;
 type ObserverGlobal = typeof globalThis & { __FT_COCOS_REPLAY_BENCHMARK_OBSERVER__?: (event: Row) => void };
 export interface PrivateConnection { datakitUrl: string; rumAppId: string; httpUrl: string; httpWorkloadId: string }
-export type RunStatus = 'completed' | 'stopped' | 'failed';
+export type RunStatus = 'completed' | 'stopped' | 'failed' | 'upload_pending';
 export interface RunLinks { baselineRunId?: string; replayControlRunId?: string }
 
 export class PerfRun {
@@ -45,6 +45,10 @@ export class PerfRun {
   private activeReplay = false;
   private sequence = 0;
   private hostLaunchID?: string;
+  private trafficStart: Row | null = null;
+  private uploadCompletion: Row | null = null;
+  private monitorFinishing = false;
+  private runsInProcess = 0;
   constructor(private readonly notify: (message: string) => void,
               private readonly completed: (status: RunStatus, runID?: string) => void = () => {}) {}
 
@@ -52,10 +56,9 @@ export class PerfRun {
         connection: PrivateConnection, replayEnabled: boolean, baselineRate?: number, links: RunLinks = {},
         hostLaunchID?: string): void {
     if (this.running) throw new Error('A run is already active');
+    if (this.runsInProcess) throw new Error('Restart this process through the host runner after verified upload settlement');
     if (this.hasStartedSDK && scenario === 'baseline') throw new Error('Restart the process before SDK-off baseline');
     const gate = host<Row>('gate');
-    if (gate.status !== 'verified' || gate.schema_version !== 1 || gate.platform !== 'ios' || gate.verifier !== 'ft-perf-ios-gate-v1' || typeof gate.evidence_digest !== 'string' || !/^[a-f0-9]{64}$/.test(gate.evidence_digest) || !Array.isArray(gate.run_ids) || gate.run_ids.length < 12)
-      throw new Error('iOS physical-device acceptance is pending. Import verified ios-gate.json before Cocos performance tests.');
     const p = validateProfile(input);
     if (p.execution?.native_platform && p.execution.native_platform !== (sys.os === sys.OS.IOS ? 'ios' : 'android'))
       throw new Error('Matrix case targets another native platform');
@@ -71,6 +74,7 @@ export class PerfRun {
     this.rate = scenario === 'baseline' ? requestedBaselineRate : scenario === 'sdk_medium' ? p.workload.medium_rate_per_second : p.workload.light_rate_per_second;
     const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
     this.store = new NativeRunStore(id);
+    this.runsInProcess++;
     const device = host<Row>('metrics');
     const identity = Object.fromEntries(['native_platform', 'model', 'os_version', 'cpu_core_count', 'simulator', 'display_maximum_fps'].map(key => [key, device[key] ?? null]));
     this.previousCPU = typeof device.cpu_process_ms === 'number' ? device.cpu_process_ms : null;
@@ -78,6 +82,7 @@ export class PerfRun {
     this.resetCounters(); this.frameTimes = []; this.replayCounters = {}; this.resourceRows = []; this.drainStarted = undefined; this.diagnosticSeen = false; this.replayBytesKnown = true; this.replaySegmentBytesKnown = true;
     this.running = true; this.stopping = false; this.sequence = 0; this.generation++; this.finalStress = {};
     this.requests.clear(); this.scheduler = undefined; this.engineWindow = {}; this.engineDurations = new DurationHistogram();
+    this.trafficStart = null; this.uploadCompletion = null; this.monitorFinishing = false;
     const sdkConfig = JSON.parse(JSON.stringify(p.sdk_config)) as PerfProfile['sdk_config'];
     if (!replayEnabled) delete sdkConfig.replay;
     this.activeReplay = scenario !== 'baseline' && !!sdkConfig.replay;
@@ -86,15 +91,21 @@ export class PerfRun {
       schema_version: 2, run_id: id, platform: 'cocos', native_platform: sys.os === sys.OS.IOS ? 'ios' : 'android',
       scenario, host_launch_id: hostLaunchID ?? null, start_time_ms: Date.now(), creator_version: p.creator_version, sdk_versions: p.dependencies,
       matrix_case_id: p.execution?.matrix_case_id ?? null, baseline_case_id: p.execution?.baseline_case_id ?? null,
-      baseline_run_id: links.baselineRunId ?? null, replay_control_run_id: links.replayControlRunId ?? null,
-      ios_gate_evidence_digest: gate.evidence_digest,
+      baseline_run_id: links.baselineRunId ?? p.execution?.baseline_run_id ?? null,
+      replay_control_run_id: links.replayControlRunId ?? p.execution?.replay_control_run_id ?? null,
+      ios_gate_evidence_digest: gate.status === 'verified' ? gate.evidence_digest : null,
+      acceptance_gate: gate.status ?? 'pending', execution_policy: 'exploratory_preserved_storage_v1',
+      process_boundary: p.execution?.process_boundary ?? null,
+      isolation_evidence: { version: 1, launch_id: hostLaunchID ?? null,
+        sdk_initialized_before_run: this.hasStartedSDK, performance_runs_in_process: this.runsInProcess },
+      native_sdk_versions: device.native_sdk_versions ?? null,
       sdk_version: '0.1.0-alpha.7', session_replay_version: '0.1.0-alpha.7', device: identity,
       build_type: device.build_type ?? null, build_identity: device.build_identity ?? null,
-      measurement_contract: { version: 1, collector_version: 'cocos-p1-v2',
+      measurement_contract: { version: 1, collector_version: 'cocos-native-collectors-v3',
         cpu_total_denominator: 'cpu_core_count', resource_phase: 'measured', resource_aggregation: 'duration_weighted',
         scheduler: SCHEDULER, execution_model: 'single_engine_thread_logical_lanes_async_http',
         sample_unit: 'producer_iteration_attempt', event_count_scope: 'generated_calls_not_delivery',
-        throughput_window: 'measured_including_inflight_completion', warmup_seconds: p.workload.warmup_seconds, drain_seconds: 3,
+        throughput_window: 'measured_including_inflight_completion', warmup_seconds: p.workload.warmup_seconds, drain_seconds: 120,
         workload_revision: WORKLOAD_REVISION, producer_count: p.workload.producer_count ?? 8,
         max_inflight_samples: p.workload.max_inflight_samples ?? 256, http_fixture: connection.httpWorkloadId || 'unverified' },
       environment: { thermal_state: device.thermal_state ?? null, low_power_mode: device.low_power_mode ?? null },
@@ -105,9 +116,14 @@ export class PerfRun {
       config: { duration_seconds: p.workload.duration_seconds, rate_per_second: this.rate, thread_count: 1,
         producer_count: p.workload.producer_count ?? 8, max_inflight_samples: p.workload.max_inflight_samples ?? 256,
         enable_log: !!sdkConfig.logger, enable_rum: !!sdkConfig.rum, enable_trace: !!sdkConfig.trace, enable_session_replay: !!sdkConfig.replay },
-      capabilities: { diagnostics_source: 'pinned alpha.7 internal benchmark observer', sdk_inner_log: 'unavailable' },
+      capabilities: { diagnostics_source: 'shared_native_FTDiagnostics', replay_capture_source: 'alpha.7 benchmark observer', sdk_inner_log: 'unavailable' },
     });
     this.store.write('summary.json', { run_id: id, host_launch_id: hostLaunchID ?? null, status: 'running' });
+    const monitoring = host<Row>('monitoring_start', { run_id: id, sdk_enabled: scenario !== 'baseline' });
+    this.awaitMonitor(monitoring, ['active', 'not_required'], () => {
+      if (this.stopping) return;
+      try {
+      this.trafficStart = host<Row>('monitoring_status', { run_id: id }).snapshot as Row ?? null;
       if (scenario !== 'baseline') {
         this.hasStartedSDK = true;
         sdkConfig.sdk.datakitUrl = connection.datakitUrl;
@@ -129,11 +145,32 @@ export class PerfRun {
       this.compat('cocos.replay.capture', this.activeReplay ? 'pending' : 'skipped', 'Recorder observations are reported separately from requested capture FPS');
       this.beginPhase(false);
       this.notify(`Warmup · ${id}`);
+      } catch { this.finish('failed'); }
+    });
     } catch (error) {
       try { this.compat('sdk.init', 'failed', error instanceof Error ? error.name : 'Initialization failed'); }
       finally { if (this.scheduler) this.stop('failed'); else this.finish('failed'); }
       throw error;
     }
+  }
+
+  private awaitMonitor(initial: Row, ready: string[], done: (state: Row) => void, failed?: () => void): void {
+    const generation = this.generation, deadline = performance.now() + 10000;
+    const poll = (state: Row): void => {
+      if (!this.running || generation !== this.generation) return;
+      if (ready.includes(String(state.state))) { done(state); return; }
+      if (state.state === 'failed' || performance.now() >= deadline) {
+        this.compat('native.diagnostics', 'failed', String(state.reason ?? 'Native diagnostics timed out'));
+        this.uploadCompletion = { run_id: this.store!.runID, status: 'monitoring_failed', next_round_blocked: true };
+        if (failed) failed(); else this.finish('failed');
+        return;
+      }
+      setTimeout(() => {
+        try { poll(host<Row>('monitoring_status', { run_id: this.store!.runID })); }
+        catch { poll({ state: 'failed', reason: 'Native diagnostics unavailable' }); }
+      }, 100);
+    };
+    poll(initial);
   }
 
   private compat(caseID: string, status: string, reason: string): void {
@@ -150,9 +187,11 @@ export class PerfRun {
   private beginPhase(measured: boolean): void {
     if (this.stopping || !this.running || !this.profile) return;
     if (measured) {
+      this.trafficEvent('warmup');
       this.sample(); this.phase = 'measured';
       this.resetCounters(); this.frameTimes = []; this.replayCounters = {}; this.engineWindow = {};
       this.engineDurations = new DurationHistogram(); this.diagnosticSeen = false; this.replayBytesKnown = true; this.replaySegmentBytesKnown = true;
+      this.trafficStart = host<Row>('monitoring_status', { run_id: this.store!.runID }).snapshot as Row ?? null;
     }
     const generation = this.generation;
     const scheduler = new LoadScheduler(this.rate,
@@ -237,9 +276,19 @@ export class PerfRun {
       ...this.sampleDurations.fields('sample_duration', 'admitted_sample_including_http_and_sdk_calls'),
       ...this.sdkDurations.fields('sdk_api_duration', 'logger_log_rum_action_error_resource_groups_trace_headers_excluding_http_wait'),
       ...this.httpDurations.fields('http_duration', 'xhr_send_to_load_error_timeout_abort'),
-      tags: { rate_per_sec: String(this.rate), thread_count: '1' }, accepted_count: null, uploaded_count: null };
+      tags: { rate_per_sec: String(this.rate), thread_count: '1' }, accepted_count: null, uploaded_count: null,
+      measurement_phase: this.phase,
+      sdk_traffic_window: phase === 'complete' ? { start: this.trafficStart ?? {},
+        end: host<Row>('monitoring_status', { run_id: this.store!.runID }).snapshot ?? {} } : undefined };
     this.store!.append('stress.jsonl', row);
     if (phase === 'complete') this.finalStress = row;
+  }
+  private trafficEvent(phase: string): void {
+    const end = host<Row>('monitoring_status', { run_id: this.store!.runID }).snapshot ?? {};
+    this.store!.append('stress.jsonl', { run_id: this.store!.runID, scenario: this.scenario,
+      phase: 'diagnostics_window', measurement_phase: phase, time_ms: Date.now(),
+      sdk_traffic_window: { start: this.trafficStart ?? {}, end } });
+    this.trafficStart = end as Row;
   }
   private sample(): void {
     if (!this.store || !this.profile) return;
@@ -292,16 +341,46 @@ export class PerfRun {
     void Promise.resolve(this.scheduler?.done).then(() => {
       if (!this.running || generation !== this.generation) return;
       this.sample(); if (this.phase === 'measured') this.event('complete'); this.phase = 'drain'; this.drainStarted = performance.now();
-      if (this.scenario !== 'baseline') sdk.replay.stop();
-      setTimeout(() => { if (this.running && generation === this.generation) this.finish(status); }, 3000);
+      this.trafficStart = host<Row>('monitoring_status', { run_id: this.store!.runID }).snapshot as Row ?? null;
+      if (this.hasStartedSDK) { sdk.replay.stop(); sdk.rum.stopView(); }
+      host('monitoring_drain', { run_id: this.store!.runID, replay_enabled: this.activeReplay,
+        rum_enabled: this.scenario !== 'baseline' && !!this.profile!.sdk_config.rum });
+      const poll = (): void => {
+        if (!this.running || generation !== this.generation) return;
+        try {
+          const state = host<Row>('monitoring_status', { run_id: this.store!.runID });
+          if (state.upload_completion && typeof state.upload_completion === 'object') {
+            this.uploadCompletion = state.upload_completion as Row;
+            this.finish(status); return;
+          }
+          if (performance.now()-this.drainStarted! >= 130000 || state.state === 'failed') {
+            this.uploadCompletion = { run_id: this.store!.runID, status: 'monitoring_failed', next_round_blocked: true };
+            this.finish(status); return;
+          }
+          setTimeout(poll, 1000);
+        } catch { this.finish('failed'); }
+      };
+      setTimeout(poll, 1000);
     }).catch(() => this.finish('failed'));
     this.notify('Draining; finalizing structured artifacts…');
   }
   private finish(status: RunStatus): void {
+    if (this.monitorFinishing) return;
+    this.monitorFinishing = true;
     try {
-      if (this.scenario !== 'baseline') {
-        try { sdk.rum.stopView(); } finally { sdk.shutdown(); }
-      }
+      if (this.phase === 'drain') this.trafficEvent('drain');
+      const state = host<Row>('monitoring_finish', { run_id: this.store!.runID });
+      this.awaitMonitor(state, ['finished', 'not_required'], () => this.finalize(status), () => this.finalize(status));
+    } catch { this.finalize('failed'); }
+  }
+  private finalize(status: RunStatus): void {
+    const workloadStatus = status;
+    const settled = this.uploadCompletion?.next_round_blocked === false &&
+      ['queue_empty', 'not_required'].includes(String(this.uploadCompletion?.status));
+    if (!settled && status !== 'failed') status = 'upload_pending';
+    try {
+      // The host terminates its owned process only after native settlement.
+      // Keep the uploader alive here; SDK shutdown could generate a new tail.
     } catch { status = 'failed'; }
     finally {
       if (this.phase === 'drain') this.sample();
@@ -316,7 +395,10 @@ export class PerfRun {
       }
       this.store?.write('resource_summary.json', { run_id: this.store.runID, scenario_summaries: { [this.scenario]: resourceSummary } });
       this.store?.write('summary.json', { run_id: this.store.runID, host_launch_id: this.hostLaunchID ?? null, status, duration_ms: performance.now()-this.started,
-        stress_generated_count: this.counters.generated, stress: this.finalStress, sdk_drain_target_ms: 3000, sdk_drain_duration_ms: this.drainStarted === undefined ? 0 : performance.now()-this.drainStarted, performance_eligible: false, upload_evidence: 'unavailable' });
+        workload_status: workloadStatus, workflow_status: settled ? workloadStatus : 'failed', upload_completion: this.uploadCompletion,
+        measurement_status: workloadStatus === 'completed' ? 'exploratory' : 'invalid',
+        delivery_status: this.scenario === 'baseline' ? 'not_required' : 'unknown', verdict: 'inconclusive',
+        stress_generated_count: this.counters.generated, stress: this.finalStress, sdk_drain_target_ms: 120000, sdk_drain_duration_ms: this.drainStarted === undefined ? 0 : performance.now()-this.drainStarted, performance_eligible: false, upload_evidence: 'queue_observation_not_ingestion' });
       const runID = this.store?.runID;
       this.notify(`${status} · ${runID}`);
       this.completed(status, runID);

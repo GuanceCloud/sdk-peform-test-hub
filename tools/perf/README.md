@@ -35,8 +35,9 @@ python3 tools/perf/run.py --platform ios --framework native \
 `single` executes one workload. `compare` describes SDK-off/on workloads at light and
 medium rates. Native iOS uses four cases per repetition, with a separate baseline at each rate;
 native Android now uses the same one-device, four-process scheduler (runtime
-validation pending). Historical Android comparisons used one process. Cocos uses six cases in one process
-(two baselines and SDK light/medium with Replay off/on), which remains exploratory.
+validation pending). Historical Android comparisons used one process. Cocos uses
+the same scheduler with six cases per repetition (two rates, each with SDK-off,
+SDK without Replay and SDK with Replay) and one owned process per case.
 Native iOS simulator `compare` automatically executes four fresh-process cases
 with preserved storage and a fixed loopback HTTP fixture, links matching baselines,
 and writes a combined report. These are exploratory differences; preserved caches
@@ -66,8 +67,8 @@ Use canonical `--mode` and unit-bearing arguments in new documentation/scripts.
 | --- | --- |
 | iOS/native | Single/compatibility/network on both targets; simulator compare with retained storage; physical compare and matrix execution gated on delivery confirmation |
 | Android/native | Single/compatibility; one-device compare and exited-process upload recovery implemented with runtime validation pending; matrix/network/fresh-install pending |
-| iOS/Cocos | Single/compare on physical devices; matrix planning; iOS gate required to execute |
-| Android/Cocos | Single/compare on physical devices and emulators; matrix planning; iOS gate required to execute |
+| iOS/Cocos | Single/compare on physical devices and existing booted simulators; shared preserved-process scheduling; optional verified iOS gate; matrix planning |
+| Android/Cocos | Single/compare on physical devices and existing emulators; shared preserved-process scheduling; optional verified iOS gate; matrix planning |
 | iOS or Android/Unity, Flutter | Reserved framework names; adapters pending |
 
 Unsupported combinations fail before any device operation. Legacy Android
@@ -106,7 +107,7 @@ transports are internal modules. See `ios/README.md` for recovery constraints.
 SDK switch details remain in platform profiles: FileDataStore is Android-specific;
 Replay privacy and iOS cache controls must not be silently reinterpreted on Android.
 The CLI's same sampling percentage does not imply the same SDK sampling unit or
-identical event counts. Cocos `compare` remains exploratory because it reuses the process. Native
+identical event counts. Cocos `compare` remains exploratory because SDK storage is preserved. Native
 Android compare retains storage across fresh processes and is also exploratory. iOS isolation alone is not device acceptance or proof of
 server ingestion.
 
@@ -176,13 +177,13 @@ Android's recorded scenario/rate and `sample_count` fields without relabeling
 missing requested settings as applied values. It retains invalid/excluded runs
 in the adjacent `.analysis.json`; formal acceptance is evaluated only with an
 explicit versioned profile and complete evidence.
-For Android, the shared Word analysis also preserves the normalized SDK traffic
-model from `sdk_diagnostics.json` for readable pending runs and displays its
+For native and Cocos Android/iOS hosts, shared HTML and Word preserve the normalized SDK traffic
+model from `sdk_diagnostics.json` for readable pending runs and display its
 partial or missing observations in Core Performance. Explicitly completed
 workloads may contribute exploratory repetitions and matched differences while
 delivery remains pending. Pending status without explicit workload completion,
 stopped work and failed exports remain excluded. Strict delivery eligibility is
-evaluated separately. A readable pending Android run therefore
+evaluated separately. A readable pending run therefore
 keeps the same execution, measurement, delivery and verdict dimensions in the
 shared single HTML and Word models. Its sanitized device/configuration context
 and available per-run CPU, memory and workload observations also remain visible
@@ -349,8 +350,24 @@ certify them as passing. `fixtures/acceptance_rules.json` is synthetic test
 input, never a production threshold profile. The matrix command's numeric
 review lines stay separate from acceptance rules.
 
-Android SDK transport traffic is normalized by `sdk_traffic.py` from
+Native Android/iOS SDK transport traffic is normalized by `sdk_traffic.py` from
 `sdk_diagnostics.json` and phase snapshots in `stress.jsonl`. The shared
+single-run, matrix HTML and Word entry points consume the same `sdk_traffic`
+records, including Cocos hosts. iOS GuanceSDK `1.6.8-alpha.8` Diagnostics uses the
+same schema-1 counters and phase-window envelope as Android FTDiagnostics;
+`collector_source` and `collector_version` retain the actual collector provenance.
+No proxy or workload byte count substitutes for a missing diagnostic observation.
+Reports expose normalized identity (`platform: android|ios`, `framework: cocos|native`)
+while preserving raw legacy `platform: cocos` and `native_platform` artifacts.
+When a Cocos export omits `device.simulator`, a matching owned-run `launch.json`
+may supply the runner's verified target. The normalized device records this
+provenance, and Word includes the consumed sidecar hash. Mismatched or absent
+launch evidence leaves the value unknown; raw device identity is never rewritten.
+Word's historical `android_sdk_traffic` key remains an Android-only compatibility
+alias; new consumers use `sdk_traffic`. Malformed optional diagnostic artifacts
+remain unavailable without discarding otherwise usable workload observations.
+
+For Android, the shared
 `generate_report.py` CLI, `android_runner.py`, and the direct Android
 `generate_perf_report.py` command use the eight-section single-run HTML model
 for Android runs carrying a platform marker. The direct command accepts
@@ -367,7 +384,10 @@ subtotal markers. It also retains the SDK average-rate and scenario UID
 average/peak charts. Both HTML entry points reuse the shared chart projection;
 `--legacy-layout` is not required to display traffic charts. UID rates use
 measured samples and the shared duration-weighted statistics, preserving case
-identity and repetitions. See [Android traffic coverage](../../android/README.md#sdk-transport-traffic)
+identity and repetitions. `measurement_contract.uid_rates` supplies both deltas
+and rates for cumulative UID exports, using only contiguous counter intervals.
+Explicit missing values, counter resets, missing directions and gaps remain N/A.
+See [Android traffic coverage](../../android/README.md#sdk-transport-traffic)
 for versions, raw exports and current report limitations.
 
 For iOS real uploads, `ios/tools/mitmproxy_capture.py` records sanitized external

@@ -6,8 +6,33 @@
 #import <ifaddrs.h>
 #import <sys/resource.h>
 #import <sys/stat.h>
+#import <mach/mach.h>
 
 @implementation PerfSystemMetrics
++ (double)processCPUSeconds {
+    struct rusage usage;
+    if (getrusage(RUSAGE_SELF, &usage) != 0) return -1;
+    return usage.ru_utime.tv_sec + usage.ru_utime.tv_usec / 1e6 + usage.ru_stime.tv_sec + usage.ru_stime.tv_usec / 1e6;
+}
++ (NSDictionary *)processSnapshot {
+    double cpu = self.processCPUSeconds;
+    task_vm_info_data_t vm = {0}; mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    BOOL memoryAvailable = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) == KERN_SUCCESS;
+    thread_act_array_t threads; mach_msg_type_number_t threadCount = 0;
+    BOOL threadsAvailable = task_threads(mach_task_self(), &threads, &threadCount) == KERN_SUCCESS;
+    if (threadsAvailable) {
+        for (mach_msg_type_number_t i = 0; i < threadCount; i++) mach_port_deallocate(mach_task_self(), threads[i]);
+        vm_deallocate(mach_task_self(), (vm_address_t)threads, threadCount * sizeof(thread_t));
+    }
+    NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    return @{@"cpu_core_count":@(NSProcessInfo.processInfo.activeProcessorCount),
+        @"cpu_process_ms":cpu >= 0 ? @(cpu*1000) : NSNull.null,
+        @"memory_phys_footprint_bytes":memoryAvailable ? @(vm.phys_footprint) : NSNull.null,
+        @"memory_resident_bytes":memoryAvailable ? @(vm.resident_size) : NSNull.null,
+        @"thread_count":threadsAvailable ? @(threadCount) : NSNull.null,
+        @"fd_count":self.fileDescriptorCount,
+        @"disk_sdk_database_bytes":[self databaseBytesAtURL:[documents URLByAppendingPathComponent:@"ZYFMDB.sqlite"]]};
+}
 + (id)fileDescriptorCount {
     DIR *directory = opendir("/dev/fd");
     if (directory) {
@@ -63,7 +88,7 @@
     return result;
 }
 + (id)databaseBytesAtURL:(NSURL *)url {
-    // Pinned GuanceSDK 1.6.8-alpha.5 uses Documents/ZYFMDB.sqlite. Observe
+    // Pinned GuanceSDK 1.6.8-alpha.8 uses Documents/ZYFMDB.sqlite. Observe
     // logical sizes only; never open SQLite or inspect SDK/user record contents.
     unsigned long long bytes = 0;
     for (NSString *suffix in @[@"", @"-wal", @"-shm", @"-journal"]) {

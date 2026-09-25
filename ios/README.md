@@ -1,7 +1,9 @@
 # iOS performance configuration
 
 Status: native UIKit host, in-app metrics, JSON export and host-side HTML/Word reports
-implemented. Release simulator baseline and SDK-on smoke runs have completed.
+implemented. Earlier Release simulator baseline and SDK-on smoke runs have completed.
+The current GuanceSDK 1.6.8-alpha.8 + Diagnostics integration has build and
+host-side collector-test coverage; those earlier runs do not validate this SDK upgrade.
 UIKit/WKWebView functional navigation and bridge probes are available separately.
 Physical-device acceptance and the full compatibility/network matrix remain
 pending. Simulator results do not satisfy the iOS performance gate.
@@ -66,7 +68,7 @@ stopping producers and native Replay recording, the host waits up to 120 seconds
 for zero SDK database records, zero nonempty Replay segment/resource upload files,
 and zero observed SDK HTTP requests in flight, across three one-second polls.
 Empty database files/directories and Replay resource-ID metadata are not pending
-uploads. Queue inspection is pinned to SDK 1.6.8-alpha.5 internals and runs during
+uploads. Queue inspection is pinned to SDK 1.6.8-alpha.8 internals and runs during
 the drain phase. The host synchronizes the RUM/logger producers and flushes the
 in-memory log batch before checking the database. Three readable empty samples
 with no discarded/rejected batches end the run as `completed`; the version 3
@@ -189,6 +191,62 @@ records which modules were enabled. Disabled module groups are omitted rather th
 presented as applied. These values do not claim to be an SDK server acknowledgement
 or a live query of every internal recorder setting.
 
+## SDK self-monitoring and shared framework collectors
+
+`GuanceSDK/Diagnostics` in version `1.6.8-alpha.8` supplies the public
+`FTDiagnostics` lifecycle and local export API. `PerfSDKDiagnostics` starts it on
+a worker before SDK initialization, records snapshots, then stops and exports it
+on a worker before the run summary is finalized. Management never blocks the UI
+on file export or upload drain. The collector is optional to the SDK but included
+in this test build; it has its own bounded private storage separate from both the
+SDK business database and retained run exports.
+
+Each SDK-on run writes the following evidence:
+
+| Artifact | Meaning |
+| --- | --- |
+| `sdk_diagnostics.json` | Versioned host envelope: run identity, compiled SDK/collector version, source, elapsed duration, original final summary and collector error |
+| `sdk-diagnostics/summary.json` | Original SDK counters, session state, omitted/pending record counts and incomplete-session evidence |
+| `sdk-diagnostics/events.jsonl` | Original SDK event details and per-attempt byte source/availability; retained without inventing missing events |
+| `stress.jsonl` `sdk_traffic_window` | Start/end diagnostic snapshots for warmup, measured work and drain; shared reports take the corresponding counter differences |
+
+These SDK counters measure caller-process observed HTTP bodies by channel. They
+exclude workload HTTP, request/response headers, TLS and TCP overhead. Bytes are
+charged at completion, so a phase can include earlier in-flight requests or
+retained cached work. A window rate is an average over the window. Missing bytes
+remain unavailable; no counter, stop return or exported summary proves backend
+ingestion. Last-observed diagnostic backlog cannot replace a current queue probe.
+
+The SDK-off baseline does not start FTDiagnostics on iOS. It emits an explicit
+`status=not_required` envelope with null summary/duration rather than zero traffic.
+Thus iOS SDK-on differences include diagnostics overhead. Android currently runs
+its diagnostics collector in both baseline and SDK-on cases. Report this
+instrumentation difference when interpreting costs; it is not evidence of an
+absolute Android-versus-iOS SDK cost difference.
+
+Cocos iOS reuses these same maintained Objective-C implementations:
+
+- `PerfSystemMetrics` supplies process CPU counters, footprint/RSS, thread/FD
+  counts and logical SDK database size. The native host's existing interval and
+  workload-network collectors retain their specific meanings.
+- `PerfSDKDiagnostics` owns the same public self-monitoring lifecycle and export
+  schema for native UIKit and Cocos.
+- `PerfSDKUploadMonitor` owns the pinned SDK upload observer, queue probe and
+  bounded drain. `SDKAdapter` delegates to it; Cocos invokes it through its native
+  bridge. A rejected/discarded request still blocks continuation after an empty
+  queue, and probe exceptions become unavailable evidence.
+
+Cocos adds only framework observations such as scene updates, engine frame
+callbacks and Replay capture/encoding statistics. Shared host-side report readers
+consume native diagnostics directly. The uploader and SDK storage remain alive
+when diagnostics stops; diagnostics completion does not authorize SDK shutdown or
+storage deletion.
+
+The alpha.8 external Replay APIs are exposed through the public
+`FTSessionReplayConfig+ExternalRecorder.h` and
+`FTRumSessionReplay+ExternalRecorder.h` categories. Consumers must import those
+headers explicitly; the test host does not modify the SDK's implementation.
+
 ## Xcode project generation
 
 This iOS host uses [XcodeGen](https://github.com/yonaskolb/XcodeGen), a
@@ -275,7 +333,8 @@ replace the physical-device acceptance requirements documented below.
 ## Build and run
 
 Requires Xcode, XcodeGen and CocoaPods. SDK dependencies are pinned to the public
-GuanceSDK `1.6.8-alpha.5` Git tag and recorded in `Podfile.lock`.
+GuanceSDK `1.6.8-alpha.8` Git tag and recorded in `Podfile.lock`. The Podfile
+selects `Agent`, `FTSessionReplay` and the optional `Diagnostics` subspec.
 
 ```sh
 cd ios/FTPerfTestApp
@@ -692,10 +751,11 @@ and process replacement, not crash persistence. RUM and Replay transport and
 physical-device acceptance remain separate.
 
 Observed request spacing is recorded independently from the `syncSleepTime`
-getter. In the pinned `1.6.8-alpha.5` Log uploader, each pass handles one batch and
-returns before the per-pass sleep branch. The validated 200 ms configuration thus
-produced gaps of only a few milliseconds. Reports flag this for review and do not
-claim that Log pacing follows the configured interval. SDK source is unchanged.
+getter. In the earlier `1.6.8-alpha.5` Log uploader observation, each pass handled
+one batch and returned before the per-pass sleep branch. That validated 200 ms
+configuration produced gaps of only a few milliseconds. This remains historical
+evidence and has not been repeated on alpha.8. Reports flag observed pacing for
+review rather than inferring it from the configured interval. SDK source is unchanged.
 
 ### RUM / Trace association probes
 
@@ -956,7 +1016,7 @@ duration-weighted means, sampled peaks and coverage in `resource_summary.json`:
 | `fd_count` | `/dev/fd` enumeration excluding the enumerator's own descriptor, with bounded `fcntl(F_GETFD)` fallback. Non-atomic process snapshot. |
 | `network_total_rx_bytes_per_sec`, `network_total_tx_bytes_per_sec` | `getifaddrs(AF_LINK)` deltas over `en*`/`pdp_ip*` physical interfaces. Includes other apps; excludes VPN, loopback and peer-to-peer interfaces to avoid duplicate accounting. |
 | `network_workload_rx_bytes_per_sec`, `network_workload_tx_bytes_per_sec`, `network_workload_bytes_per_sec` | Workload `NSURLSessionTaskMetrics`, headers plus encoded body across transactions/redirects. Charged on task completion; excludes SDK uploads, socket/TLS overhead and in-flight traffic. |
-| `disk_sdk_database_bytes` | Logical size of `Documents/ZYFMDB.sqlite` plus `-wal`, `-shm`, `-journal`, verified against GuanceSDK **1.6.8-alpha.5**. Excludes Replay storage and in-memory queues. No database records are read. |
+| `disk_sdk_database_bytes` | Logical size of `Documents/ZYFMDB.sqlite` plus `-wal`, `-shm`, `-journal`, source layout checked against GuanceSDK **1.6.8-alpha.8**. Excludes Replay storage and in-memory queues. No database records are read. |
 | `collector_duration_ms` | Time spent gathering each resource sample; useful for observing measurement overhead. |
 
 Raw resource rows retain interface counters, workload byte counters, transaction
@@ -1067,7 +1127,7 @@ routing, not physical-device performance acceptance.
 
 Implementation references: [Apple getifaddrs](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/getifaddrs.3.html),
 [Apple transaction byte counts](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics/countofresponsebodybytesreceived),
-and [pinned SDK database layout](https://github.com/GuanceCloud/datakit-ios/blob/1.6.8-alpha.5/Sources/Core/DataManager/Storage/FTTrackerEventDBTool.m).
+and [pinned SDK database layout](https://github.com/GuanceCloud/datakit-ios/blob/1.6.8-alpha.8/Sources/Core/DataManager/Storage/FTTrackerEventDBTool.m).
 
 Repeated-run reports group identical device, build, sampling interval and workload
 conditions, compute metrics per run, then show their median and range. They count
@@ -1118,9 +1178,34 @@ From the repository root:
 python3 -m unittest discover -s tools/perf -p 'test_*.py'
 ```
 
-Complete the design's G1 checklist on a physical device before executing Cocos
-performance tests. Cocos configuration and implementation work may proceed, but
-must not be presented as a measured Cocos performance result before that gate.
+Cocos exploratory execution uses the same preserved-storage settlement workflow
+without requiring a verified G1 artifact first. Record measured observations and
+pending acceptance separately. The physical-device G1 checklist is still required
+for its strict acceptance claim/registration; build success, simulator execution
+and a diagnostic export do not satisfy that audit. See the
+[single-device workflow](../docs/standards/single-device-test-workflow.md).
+
+The alpha.8 collector integration can be checked without starting a simulator:
+
+```sh
+# Repository root; requires installed iOS Pods and Darwin Foundation.
+python3 -m unittest discover -s tools/perf -p 'test_ios_diagnostics.py'
+python3 -m unittest discover -s tools/perf -p 'test_ios_metrics.py'
+
+# After project generation and pod install; compiles tests without running them.
+xcodebuild -workspace ios/FTPerfTestApp/FTPerfTestApp.xcworkspace \
+  -scheme FTPerfTestApp -configuration Debug -sdk iphonesimulator \
+  -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath ios/FTPerfTestApp/build/diagnostics \
+  CODE_SIGNING_ALLOWED=NO build-for-testing
+```
+
+On 2026-09-25 these collector tests and the generic application/test build passed.
+The Diagnostics test executes the installed SDK collector with local transport/
+queue test doubles; it validates exports, byte counters, baseline handling,
+failed export preservation and rejected-upload settlement. It does not send a
+real SDK workload or establish device collection/ingestion. No new simulator or
+physical-device run is part of this verification.
 
 ## iOS acceptance gate
 

@@ -300,6 +300,56 @@ class PortableReportCoreTests(unittest.TestCase):
         for case_id, reasons in fixture['expected'].items():
             self.assertEqual(actual[case_id]['reasons'], reasons)
 
+    def test_cocos_exploratory_replay_pairs_require_matching_explicit_gate_policy(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/replay_pair.json').read_text())['pairs']['matching']
+        for side in ('current', 'reference'):
+            run = fixture[side]['run']
+            run.pop('ios_gate_evidence_digest')
+            run.update(execution_policy='exploratory_preserved_storage_v1', acceptance_gate='pending')
+        self.assertEqual(replay_pair_reasons({'pair': fixture})['pair']['reasons'], [])
+        fixture['reference']['run']['acceptance_gate'] = 'verified'
+        self.assertIn('Different or missing Replay control ios_gate_evidence_digest',
+                      replay_pair_reasons({'pair': fixture})['pair']['reasons'])
+        fixture['reference']['run']['acceptance_gate'] = 'pending'
+        fixture['reference']['run'].pop('execution_policy')
+        self.assertIn('Different or missing Replay control ios_gate_evidence_digest',
+                      replay_pair_reasons({'pair': fixture})['pair']['reasons'])
+
+    def test_cocos_preserved_process_pairs_keep_explicit_links_and_remain_exploratory(self):
+        def side(identifier, previous, scenario):
+            return {'run': {'run_id': identifier, 'platform': 'cocos', 'scenario': scenario,
+                    'cache_isolation': 'preserved', 'execution_policy': 'exploratory_preserved_storage_v1',
+                    'process_boundary': {'version': 1, 'policy': 'settled_preserved_process_v1',
+                        'history_settled': True, 'sdk_storage_retained': True, 'launch_id': identifier,
+                        'previous_run_id': previous},
+                    'isolation_evidence': {'version': 1, 'launch_id': identifier,
+                        'sdk_initialized_before_run': False, 'performance_runs_in_process': 1}}}
+        baseline = side('baseline', None, 'baseline')
+        control = side('control', 'baseline', 'sdk_light')
+        replay = side('replay', 'control', 'sdk_light')
+        replay['run'].update(baseline_run_id='baseline', replay_control_run_id='control')
+        for kind, reference in (('sdk_total', baseline), ('replay_increment', control)):
+            pair = {'pair': {'kind': kind, 'current': replay, 'reference': reference}}
+            self.assertEqual(pair_identity_reasons(pair)['pair']['reasons'], [])
+            self.assertIn('Preserved SDK storage permits exploratory differences only; strict cache isolation is unverified',
+                          strict_pair_prerequisites(pair)['pair']['reasons'])
+        baseline['run']['cache_isolation'] = 'fresh_install'
+        self.assertIn('Preserved SDK storage permits exploratory differences only; strict cache isolation is unverified',
+                      strict_pair_prerequisites({'pair': {'kind': 'sdk_total', 'current': baseline,
+                                                         'reference': baseline}})['pair']['reasons'])
+        self.assertEqual(pair_identity_reasons({'pair': {'kind': 'sdk_total', 'current': replay,
+                                                         'reference': baseline}})['pair']['reasons'], [])
+        baseline['run']['process_boundary'].pop('previous_run_id')
+        self.assertTrue(pair_identity_reasons({'pair': {'kind': 'sdk_total', 'current': replay,
+                                                       'reference': baseline}})['pair']['reasons'])
+        baseline['run']['process_boundary']['previous_run_id'] = None
+        replay['run']['process_boundary']['previous_run_id'] = 'unrelated'
+        self.assertTrue(pair_identity_reasons({'pair': {'kind': 'replay_increment', 'current': replay,
+                                                       'reference': control}})['pair']['reasons'])
+        replay['run']['isolation_evidence']['performance_runs_in_process'] = 2
+        self.assertTrue(pair_identity_reasons({'pair': {'kind': 'sdk_total', 'current': replay,
+                                                       'reference': baseline}})['pair']['reasons'])
+
     def test_replay_adapter_hides_sdk_settings_and_rejects_nonfinite(self):
         side = {'run': {'platform': 'cocos', 'scenario': 'sdk_light',
                 'requested_config': {'replay_enabled': True,

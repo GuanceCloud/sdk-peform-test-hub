@@ -4,6 +4,7 @@
 #import "PerfDurationStats.h"
 #import "PerfLoadScheduler.h"
 #import "PerfSystemMetrics.h"
+#import "PerfSDKDiagnostics.h"
 #import <sys/utsname.h>
 #import <TargetConditionals.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -31,6 +32,9 @@ static id PerfBuildIdentity(void) {
 @property(atomic) double measurementStarted;
 @property RunStore *store;
 @property SDKAdapter *adapter;
+@property PerfSDKDiagnostics *diagnostics;
+@property NSDictionary *trafficPhaseStart;
+@property BOOL finishing;
 @property PerfConfig *config;
 @property PerfMetrics *metrics;
 @property NSURLSession *session;
@@ -113,8 +117,8 @@ static id PerfBuildIdentity(void) {
         @"error_operation":@"manual_rum_error_after_http_completion_when_index_multiple_of_50",
         @"phase_policy":@"separate_warmup_and_measured"};
     self.metadata = [@{@"schema_version":@3, @"run_id":runID, @"platform":@"ios", @"native_platform":@"ios", @"scenario":scenario,
-        @"start_time_ms":PerfWallTime(), @"package":NSBundle.mainBundle.bundleIdentifier, @"sdk_version":@"1.6.8-alpha.5",
-        @"session_replay_version":@"1.6.8-alpha.5", @"requested_config":config.redacted,
+        @"start_time_ms":PerfWallTime(), @"package":NSBundle.mainBundle.bundleIdentifier, @"sdk_version":PerfSDKDiagnostics.SDKVersion,
+        @"session_replay_version":PerfSDKDiagnostics.SDKVersion, @"diagnostics_version":PerfSDKDiagnostics.SDKVersion, @"requested_config":config.redacted,
         @"device":@{@"model":[NSString stringWithUTF8String:system.machine], @"os_version":UIDevice.currentDevice.systemVersion,
                      @"cpu_core_count":@(NSProcessInfo.processInfo.activeProcessorCount), @"simulator":TARGET_OS_SIMULATOR ? @YES : @NO,
                      @"display_maximum_fps":@(UIScreen.mainScreen.maximumFramesPerSecond)},
@@ -162,7 +166,15 @@ static id PerfBuildIdentity(void) {
     [self.store write:@"run.json" object:self.metadata];
     [self.store write:@"summary.json" object:@{@"run_id":runID, @"status":@"running"}];
     BOOL sdkOn = ![scenario isEqual:@"baseline"];
+    self.diagnostics = [PerfSDKDiagnostics new];
+    [self.diagnostics startWithRunID:runID directory:self.store.directory sdkEnabled:sdkOn completion:^{
+        [self beginWorkload:config scenario:scenario runID:runID rate:rate sdkOn:sdkOn];
+    }];
+}
+- (void)beginWorkload:(PerfConfig *)config scenario:(NSString *)scenario runID:(NSString *)runID rate:(NSInteger)rate sdkOn:(BOOL)sdkOn {
+    if (self.stopRequested) { [self finish:@"stopped"]; return; }
     self.adapter = [SDKAdapter new]; self.adapter.uploadStore = self.store;
+    self.adapter.uploadMonitor = self.diagnostics.uploadMonitor;
     @try {
         if (sdkOn) {
             self.hasStartedSDK = YES; [self.adapter start:config];
@@ -213,18 +225,19 @@ static id PerfBuildIdentity(void) {
         });
         [self notify:@"Workload ended · waiting for SDK uploads"];
         self.drainStarted = PerfNow();
-        double deadline = self.drainStarted + 120;
+        NSDictionary *drainStart = self.diagnostics.snapshot;
         if (self.hasStartedSDK) {
-            do {
-                [self.adapter flush];
-                self.drainSnapshot = [self.adapter uploadQueueSnapshot];
-                [self.store append:@"upload-drain.jsonl" object:@{@"time_ms":PerfWallTime(), @"queues":self.drainSnapshot}];
-                self.emptySamples = [self.drainSnapshot[@"empty"] boolValue] ? self.emptySamples + 1 : 0;
-                if (self.emptySamples >= 3) { self.queueDrained = YES; break; }
-                [NSThread sleepForTimeInterval:1];
-            } while (PerfNow() < deadline);
-            self.drainTimedOut = !self.queueDrained;
+            NSDictionary *drain = [self.adapter drainUploadsWithTimeoutSeconds:120 progress:^(NSDictionary *snapshot) {
+                self.drainSnapshot = snapshot;
+                [self.store append:@"upload-drain.jsonl" object:@{@"time_ms":PerfWallTime(), @"queues":snapshot}];
+            }];
+            self.emptySamples = [drain[@"consecutive_empty_samples"] unsignedIntegerValue];
+            self.queueDrained = [drain[@"queue_drained"] boolValue];
+            self.drainTimedOut = [drain[@"timed_out"] boolValue];
         }
+        [self.store append:@"stress.jsonl" object:@{@"run_id":self.store.runID, @"scenario":self.scenario,
+            @"phase":@"drain_complete", @"measurement_phase":@"drain", @"time_ms":PerfWallTime(),
+            @"sdk_traffic_window":@{@"start":drainStart, @"end":self.diagnostics.snapshot}}];
         dispatch_async(dispatch_get_main_queue(), ^{
             [self finish:self.stopRequested ? @"stopped" : @"completed"];
         });
@@ -260,6 +273,9 @@ static id PerfBuildIdentity(void) {
         [event addEntriesFromDictionary:load ?: @{}];
         // Deprecated alias keeps the historical iOS adapter-group scope.
         [event addEntriesFromDictionary:[self.sdkDuration fields:@"api_call" scope:@"ios_adapter_call_groups_excluding_http_wait"]];
+        if ([phase isEqual:@"complete"] && self.trafficPhaseStart) {
+            event[@"sdk_traffic_window"] = @{@"start":self.trafficPhaseStart, @"end":self.diagnostics.snapshot};
+        }
         event[@"api_quantile_method"] = @"log histogram upper edge, <=5% bin width; excludes HTTP wait";
         return event;
     }
@@ -268,6 +284,7 @@ static id PerfBuildIdentity(void) {
     if (seconds <= 0 || self.stopRequested) return;
     [self notify:[NSString stringWithFormat:@"%@ · %@ · %ld sample/s", self.scenario, phase, (long)rate]];
     double start = PerfNow();
+    self.trafficPhaseStart = self.diagnostics.snapshot;
     BOOL measured = [phase isEqual:@"measured"];
     self.loadScheduler = [[PerfLoadScheduler alloc] initWithLimit:256];
     if (measured) [self.store append:@"stress.jsonl" object:[self event:@"start" rate:rate elapsed:0]];
@@ -284,6 +301,9 @@ static id PerfBuildIdentity(void) {
             if (measured) [self.store append:@"stress.jsonl" object:[self event:@"sample" rate:rate elapsed:PerfNow()-start]];
         }];
     if (measured) [self.store append:@"stress.jsonl" object:[self event:@"complete" rate:rate elapsed:PerfNow()-start]];
+    else [self.store append:@"stress.jsonl" object:@{@"run_id":self.store.runID, @"scenario":self.scenario,
+        @"phase":@"warmup_complete", @"measurement_phase":@"warmup", @"time_ms":PerfWallTime(),
+        @"sdk_traffic_window":@{@"start":self.trafficPhaseStart, @"end":self.diagnostics.snapshot}}];
 }
 - (void)produceSample:(NSUInteger)index producer:(NSInteger)producer sdk:(BOOL)sdk completion:(void (^)(BOOL))complete {
     NSDictionary *tags = @{@"run_id":self.store.runID, @"producer":@(producer), @"index":@(index), @"perf_phase":self.phase};
@@ -355,8 +375,18 @@ static id PerfBuildIdentity(void) {
         @"reason":!self.hasStartedSDK ? @"SDK was not initialized for this baseline" : uploadFailed ? @"SDK requests were rejected and discarded; inspect upload errors. Storage and uploader retained." : settled ? @"SDK queues and in-flight requests drained. Next exploratory case may use a fresh process with preserved storage; server ingestion remains unverified." : @"SDK queues did not drain within 120 seconds or could not be inspected. Storage and uploader retained; next round blocked."};
 }
 - (void)finish:(NSString *)status {
+    if (self.finishing) return; self.finishing = YES;
     NSDictionary *resources = self.metrics ? [self.metrics stop] : @{};
     [self.session finishTasksAndInvalidate]; self.session = nil;
+    if (!self.diagnostics) {
+        [self finalize:status resources:resources diagnostics:@{@"status":@"unavailable", @"error":@"collector_not_started"}];
+        return;
+    }
+    [self.diagnostics finishWithCompletion:^(NSDictionary *diagnostics) {
+        [self finalize:status resources:resources diagnostics:diagnostics];
+    }];
+}
+- (void)finalize:(NSString *)status resources:(NSDictionary *)resources diagnostics:(NSDictionary *)diagnostics {
     // Retain the uploader and storage for every SDK run until a verified
     // whole-round acknowledgement mechanism is available.
     NSDictionary *boundary = [self uploadBoundary];
@@ -367,7 +397,7 @@ static id PerfBuildIdentity(void) {
         @"delivery_status":self.hasStartedSDK ? (settled ? @"unknown" : @"pending") : @"not_required",
         @"measurement_status":@"exploratory", @"verdict":@"inconclusive",
         @"start_time_ms":self.metadata[@"start_time_ms"], @"end_time_ms":PerfWallTime(), @"duration_ms":@((PerfNow()-self.runStarted)*1000),
-        @"stress_generated_count":@(self.generated), @"resource_summary":resources,
+        @"stress_generated_count":@(self.generated), @"resource_summary":resources, @"sdk_diagnostics":diagnostics,
         @"performance_eligible":self.metadata[@"performance_eligible"], @"write_error":self.store.writeError ?: NSNull.null,
         @"upload_evidence":self.hasStartedSDK ? (self.queueDrained ? @"queue_empty" : @"unverified_storage_retained") : @"not_required", @"compatibility_total":@(self.compatibility.count)} mutableCopy];
     for (NSString *state in @[@"passed", @"failed", @"unsupported", @"skipped"]) {

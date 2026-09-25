@@ -700,7 +700,8 @@ var FTPerfReportCore = (function () {
           }
         });
       [current, reference].forEach(function (side) {
-        if (side.run && side.run.cache_isolation === 'preserved') {
+        if (side.run && (side.run.cache_isolation === 'preserved' ||
+            side.run.execution_policy === 'exploratory_preserved_storage_v1')) {
           reasons.push('Preserved SDK storage permits exploratory differences only; strict cache isolation is unverified');
         }
       });
@@ -751,7 +752,12 @@ var FTPerfReportCore = (function () {
       }
       function settledProcess(run) {
         var boundary = run.process_boundary || {}, isolation = run.isolation_evidence || {};
-        return (run.platform === 'ios' || run.platform === 'android') && run.cache_isolation === 'preserved' &&
+        var cocosInitial = run.platform === 'cocos' && run.scenario === 'baseline' &&
+          run.execution_policy === 'exploratory_preserved_storage_v1' &&
+          run.cache_isolation === 'fresh_install' && boundary.previous_run_id === null;
+        return (run.platform === 'ios' || run.platform === 'android' ||
+          (run.platform === 'cocos' && run.execution_policy === 'exploratory_preserved_storage_v1')) &&
+          (run.cache_isolation === 'preserved' || cocosInitial) &&
           boundary.version === 1 && boundary.policy === 'settled_preserved_process_v1' &&
           boundary.history_settled === true && boundary.sdk_storage_retained === true &&
           isolation.version === 1 && isolation.sdk_initialized_before_run === false &&
@@ -761,6 +767,12 @@ var FTPerfReportCore = (function () {
       var settledPair = pair.kind === 'sdk_total' && settledProcess(a) && settledProcess(b) &&
         !!b.run_id && a.process_boundary.previous_run_id === b.run_id &&
         a.isolation_evidence.launch_id !== b.isolation_evidence.launch_id;
+      var cocosSettledPair = a.platform === 'cocos' && b.platform === 'cocos' &&
+        settledProcess(a) && settledProcess(b) && !!b.run_id &&
+        a.isolation_evidence.launch_id !== b.isolation_evidence.launch_id &&
+        (pair.kind === 'sdk_total' ? a.baseline_run_id === b.run_id :
+          a.replay_control_run_id === b.run_id && a.process_boundary.previous_run_id === b.run_id);
+      settledPair = settledPair || cocosSettledPair;
       if (!settledPair && (a.cache_isolation !== 'fresh_install' || b.cache_isolation !== 'fresh_install')) {
         reasons.push('SDK cache isolation is unverified; use fresh installations for paired runs');
       }
@@ -934,8 +946,13 @@ var FTPerfReportCore = (function () {
           reasons.push('Replay on/off switches are missing or inconsistent');
         }
       });
+      var exploratoryWithoutGate = a.execution_policy === 'exploratory_preserved_storage_v1' &&
+        b.execution_policy === a.execution_policy && present(a.acceptance_gate) &&
+        equal(a.acceptance_gate, b.acceptance_gate) &&
+        !present(a.ios_gate_evidence_digest) && !present(b.ios_gate_evidence_digest);
       ['sdk_versions', 'sdk_version', 'session_replay_version', 'ios_gate_evidence_digest']
         .forEach(function (key) {
+          if (key === 'ios_gate_evidence_digest' && exploratoryWithoutGate) return;
           if (!present(a[key]) || !equal(a[key], b[key])) {
             reasons.push('Different or missing Replay control ' + key);
           }

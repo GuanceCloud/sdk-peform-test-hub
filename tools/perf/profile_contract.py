@@ -288,6 +288,8 @@ def resolve_profile(args):
                     invocation=dict(platform=args.platform, framework=args.framework, target=args.target,
                                     mode=args.mode, scenario=args.scenario or 'sdk_light', suite=args.suite,
                                     replay=getattr(args, 'replay', None)))
+    if project == 'cocos' and getattr(args, 'tiers', None):
+        evidence['invocation']['tiers'] = list(args.tiers)
     return legacy, evidence
 
 

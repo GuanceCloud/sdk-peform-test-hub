@@ -2,9 +2,27 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { harness, settle } = require('./runner-harness.cjs');
 
-test('pending iOS acceptance blocks SDK initialization and artifact creation', () => {
-  const h = harness(false); assert.throws(() => h.start('sdk_light'), /acceptance is pending/);
-  assert.deepEqual(h.counts(), { createCount: 0, sdkStarts: 0, shutdowns: 0 });
+test('pending physical acceptance permits exploratory runs without claiming acceptance', () => {
+  const h = harness(false); h.start('sdk_light');
+  assert.equal(h.files['run.json'].performance_eligible, false);
+  assert.equal(h.files['run.json'].acceptance_gate, 'pending');
+  assert.equal(h.files['run.json'].ios_gate_evidence_digest, null);
+});
+
+test('native monitoring failure prevents SDK initialization', () => {
+  const h = harness(true, { monitorFailure: true }); h.start('sdk_light');
+  assert.equal(h.counts().sdkStarts, 0);
+  assert.equal(h.files['summary.json'].status, 'failed');
+});
+
+test('completed workload with pending uploads keeps the SDK alive and blocks continuation', async () => {
+  const h = harness(true, { pendingQueue: true, httpDelay: 0 });
+  h.profile.workload.duration_seconds = 1; h.start('sdk_light'); await h.advance(6000);
+  assert.equal(h.files['summary.json'].status, 'upload_pending');
+  assert.equal(h.files['summary.json'].workload_status, 'completed');
+  assert.equal(h.files['summary.json'].upload_completion.next_round_blocked, true);
+  assert.equal(h.counts().shutdowns, 0);
+  assert.ok(h.files['stress.jsonl'].find(row => row.phase === 'complete').sdk_traffic_window.start);
 });
 
 test('host launch identity is persisted in run and summary artifacts', async () => {
@@ -119,9 +137,10 @@ test('timeout, cancellation and duplicate terminal callbacks settle each sample 
   const row = h.files['summary.json'].stress; conservation(row);
   assert.equal(row.sample_failed_count, 3); assert.equal(row.sample_completed_count, 0);
   const count = h.requests.length; await h.advance(9000); assert.equal(h.requests.length, count);
-  const old = h.requests[1]; h.start('sdk_light'); await settle(); old.onload(); old.onerror();
-  assert.equal(h.runner.counters.http_success_count, 0); assert.equal(h.runner.counters.http_failure_count, 0);
-  h.runner.stop(); await h.advance(13000);
+  const old = h.requests[1], before = JSON.stringify(h.files['summary.json']);
+  assert.throws(() => h.start('sdk_light'), /Restart this process/);
+  old.onload(); old.onerror(); await settle();
+  assert.equal(JSON.stringify(h.files['summary.json']), before);
 });
 test('slow synchronous SDK work does not add an idle period; yields every admission', async () => {
   const h = harness(true, {httpDelay: 0, syncDelay: 80});
@@ -163,9 +182,10 @@ test('Cocos frame windows preserve actual scene operations and Replay observatio
   const replay = h.files['replay_samples.jsonl'].find(r=>r.phase==='measured');
   assert.equal(replay.image_payload_bytes,512); assert.equal(replay.observed_saved_fps,1);
   assert.equal(replay.recorded_duration_ms,null);
-  await h.advance(6000); h.start('sdk_light'); await settle(); observer({type:'image_saved',byteSize:999});
-  assert.equal(h.runner.diagnosticSeen,false);
-  h.runner.stop(); await h.advance(10000);
+  await h.advance(6000); const before = JSON.stringify(h.files['replay_samples.jsonl']);
+  observer({type:'image_saved',byteSize:999});
+  assert.equal(JSON.stringify(h.files['replay_samples.jsonl']), before);
+  assert.throws(() => h.start('sdk_light'), /Restart this process/);
 });
 
 test('Replay payload windows retain zeros, unknown bytes and drain separately', async () => {

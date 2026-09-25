@@ -22,8 +22,9 @@ from ios_perf_transport import summarize as summarize_transport
 
 from report_details import cocos_scene_statistics, cocos_scene_table
 from replay_evidence import replay_statistics, replay_table
+from sdk_traffic import traffic_record, render_report as sdk_traffic_report
 from measurement_contract import (GENERATOR_VERSION, contract, duration_statistics,
-                                  duration_metrics, status_dimensions, workload_validity_reasons)
+                                  duration_metrics, report_identity, status_dimensions, workload_validity_reasons)
 
 from report_details import extra_metrics, scenario_table, timing_table, events_table, disk_table, network_table
 from report_sections import assemble_sections
@@ -57,14 +58,14 @@ def conditions(data):
     work = {key: value for key, value in requested.get('workload', {}).items() if key not in ('repetitions', 'scenarios')}
     result = {key: run.get(key) for key in (
         'platform', 'native_platform', 'device', 'build_type', 'sdk_version', 'session_replay_version',
-        'sdk_versions', 'build_identity', 'creator_version', 'scene_hash', 'scenario', 'engine', 'http_workload_id',
+        'sdk_versions', 'native_sdk_versions', 'build_identity', 'creator_version', 'scene_hash', 'scenario', 'engine', 'http_workload_id',
         'workload_definition', 'config', 'cache_isolation', 'ios_gate_evidence_digest', 'evidence_kind', 'synthetic_fixture')}
     duration_definitions = [
         {name: {key: stats[key] for key in ('scope', 'quantile_method', 'relative_error_bound', 'absolute_error_floor_ns')}
          for name, stats in duration_statistics(row, run.get('platform')).items()}
         for row in data['stress'] if row.get('phase') == 'complete'
     ]
-    result.update(measurement_contract=contract(run), duration_definitions=duration_definitions,
+    result.update(identity=report_identity(run), measurement_contract=contract(run), duration_definitions=duration_definitions,
                   execution_class=execution_class(run), workload=work,
                   measurement=requested.get('measurement'), modules=requested.get('modules'),
                   sdk_config=requested.get('sdk_config'), effective_config=run.get('effective_config'),
@@ -224,7 +225,8 @@ def acceptance_evidence(profile, summaries, run_rows, records):
 
 def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', 'cocos', 'android'), planned_excluded=(), acceptance_profile=None):
     links = links or {}; thresholds = {**THRESHOLDS, **(thresholds or {})}
-    records, excluded, groups = {}, list(planned_excluded), defaultdict(list)
+    pending = [row for row in planned_excluded if row.get('case_status') == 'pending']
+    records, excluded, groups = {}, [row for row in planned_excluded if row.get('case_status') != 'pending'], defaultdict(list)
     duplicate_ids = set()
     for path in paths:
         try:
@@ -242,12 +244,16 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
     for identifier in duplicate_ids:
         records.pop(identifier, None)  # Do not arbitrarily choose one conflicting copy.
     run_rows = []
+    sdk_traffic = []
     observed_statuses = {}
     for identifier, record in records.items():
         data, stats = record['data'], record['statistics']
         dimensions = status_dimensions(data['run'], data['summary'],
                                        {'reasons': stats['reasons']})
         observed_statuses[identifier] = dimensions
+        traffic = traffic_record(record['path'], data['run'], data['stress'], dimensions)
+        if traffic is not None:
+            sdk_traffic.append(traffic)
         if not stats['valid']:
             excluded.append({'run_id': identifier, 'path': str(record['path']),
                              'reason': '; '.join(stats['reasons']), 'metrics': stats['metrics'],
@@ -373,7 +379,7 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
         group_statuses = {identifier: {**item['status'], 'verdict': 'not_applicable'}
                           for identifier, item in acceptance['cases'].items()}
         parent_status = report_status(group_statuses,
-                                      planned_count=len(summaries) + len(excluded),
+                                      planned_count=len(summaries) + len(excluded) + len(pending),
                                       excluded_count=len(excluded), analysis_ready=True,
                                       comparison_eligible=all(item['comparison_eligible'] is True
                                                               for item in acceptance['cases'].values()),
@@ -385,7 +391,8 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
             'acceptance_input': selected_acceptance_input(acceptance) if acceptance else None,
             'recommendation': None, 'thresholds': thresholds,
             'report_status': parent_status, 'run_report_status': run_status,
-            'groups': summaries, 'runs': run_rows, 'excluded': excluded}
+            'groups': summaries, 'runs': run_rows, 'sdk_traffic': sdk_traffic,
+            'pending': pending, 'excluded': excluded}
 
 
 def condition_label(condition):
@@ -634,8 +641,10 @@ def render(summary, paths=(), lang="en"):
     gate_detail = (f"{evaluation['profile_id']} · {evaluation['threshold_version']}" if evaluation
                    else 'Review flags do not establish SDK causality or acceptance')
     sections += [f'<p class="muted">{display(platforms)} · <span>Repeated-run comparison</span></p>',
-                '<div class="data-note">Values are medians of independent runs with identical recorded conditions, not pooled samples. Simulator/debug data is functional evidence only. Missing measurements are N/A; API returns and workload HTTP success do not prove SDK ingestion.</div>',
+                ('<div class="data-note">Values are medians of independent runs with identical recorded conditions, not pooled samples. Simulator/debug data is functional evidence only. Missing measurements are N/A; API returns and workload HTTP success do not prove SDK ingestion.</div>'
+                 if summary['runs'] else '<div class="data-note">Planned configurations await raw run evidence. Missing measurements are N/A.</div>'),
                 cards([('Valid runs', len(summary['runs']), f"{len(summary['excluded'])} excluded / unavailable"),
+                       *([('Pending planned cases', len(summary['pending']), 'Awaiting execution; no measurement')] if summary['pending'] else []),
                        ('Configurations', len(summary['groups']), 'Each chart label maps to an exact configuration below'),
                        ('Analytical workload pairs', sum(g['paired_repetitions'] for g in summary['groups']), 'Matched workload; exploratory deltas'),
                        ('Strict delivery pairs', sum(g.get('strict_paired_repetitions', 0) for g in summary['groups']), 'Requires verified whole-round delivery'),
@@ -644,15 +653,18 @@ def render(summary, paths=(), lang="en"):
                 '<nav><a href="#overview">Scenario Overview</a><a href="#stress">Stress Evidence</a><a href="#resources">Resource Evidence</a><a href="#compatibility">Compatibility</a><a href="#raw">Raw Tables</a><a href="#json">Raw JSON</a></nav>']
     if any(group['conditions'].get('evidence_kind') == 'synthetic_report_fixture' for group in summary['groups']):
         sections.insert(1, '<p class="notice">Synthetic report fixtures only. These values are not device measurements.</p>')
+    if summary['pending'] and not summary['groups']:
+        sections.insert(1, '<p class="notice">This is a plan only. No performance measurements have been collected.</p>')
     if any(group['conditions'].get('platform') == 'android' and
            (group['conditions'].get('config') or {}).get('compress') is False for group in summary['groups']):
         sections.append('<p class="data-note">Android SDK intake compression is disabled in these runs. Results apply to this configuration.</p>')
-    sections.append('<p class="data-note">Completed workloads with pending delivery contribute to exploratory statistics. Delivery remains pending; these observations do not establish complete upload or strict isolation.</p>')
+    if summary['runs']:
+        sections.append('<p class="data-note">Completed workloads with pending delivery contribute to exploratory statistics. Delivery remains pending; these observations do not establish complete upload or strict isolation.</p>')
     if any(row.get('workflow_status') == 'failed' for row in summary['runs']):
         sections.append('<p class="notice">Measured workloads completed, but upload settlement failed for some runs. Measurements are retained as exploratory evidence; upload completion remains unverified.</p>')
     groups['environment'].append(table([
         {'id': f'C{index}', 'platform': c.get('platform'), 'device': c.get('device'),
-         'sdk': c.get('sdk_version'), 'build': c.get('build_identity'),
+         'sdk': {'framework_sdk': c.get('sdk_version'), 'native_sdk': c.get('native_sdk_versions')} if c.get('platform') == 'cocos' else c.get('sdk_version'), 'build': c.get('build_identity'),
          'collector': (c.get('measurement_contract') or {}).get('collector_version')}
         for index, group in enumerate(summary['groups'], 1) for c in [group['conditions']]
     ], [('id', 'Configuration'), ('platform', 'Platform'), ('device', 'Device'),
@@ -665,6 +677,7 @@ def render(summary, paths=(), lang="en"):
                       'runs': group['valid_repetitions']} for index, group in enumerate(summary['groups'], 1)]
     sections.append('<h3 id="overview">Scenario Overview</h3>' + scenario_table(overview_rows, repeated=True))
     sections = groups['performance']
+    sections.extend(sdk_traffic_report(item, lang) for item in summary.get('sdk_traffic', []))
     sections.append('<h3 id="stress">Stress Evidence</h3>')
     sections += ['<h3>Per-run throughput provenance</h3>',
                  '<p class="muted">Completed sample count is the numerator when recorded. Older runs fall back to attempted workload counts and retain that limitation.</p>',
@@ -817,6 +830,7 @@ def render(summary, paths=(), lang="en"):
                      ('http_duration_p95_ns', 'HTTP P95 ns'), ('http_duration_p99_ns', 'HTTP P99 ns'),
                      ('api_call_p95_ns', 'Legacy api_call P95 ns'), ('api_call_p99_ns', 'Legacy api_call P99 ns'),
                      ('api_call_scope', 'Legacy api_call scope'), ('rum_error_count', 'RUM errors')]), '</details>',
+                 '<h3>Pending planned cases</h3>', table(summary['pending'], [('matrix_case_id', 'Case'), ('path', 'Source'), ('case_status', 'Status')]),
                  '<h3>Excluded / unavailable runs</h3>', table(summary['excluded'], [('run_id', 'Run'), ('path', 'Source'), ('reason', 'Reason')]),
                  '<h3 id="json">Raw JSON</h3>', '<details><summary>Matrix summary</summary><pre>' + display(summary) + '</pre></details>',
                  '<details><summary>Run configuration and environment</summary><pre>' + display([data['run'] for data in evidence.values()]) + '</pre></details>']
@@ -835,7 +849,11 @@ def collect_inputs(run_dirs, manifests):
             if not isinstance(case, dict):
                 raise ValueError(f'{manifest_path.name}: expected a case object')
             if not case.get('run_dir'):
-                planned.append({'path': str(manifest_path), 'reason': 'No run output: ' + str(case.get('matrix_case_id', 'unknown')) + ' (' + str(case.get('status', 'unknown')) + ')'})
+                planned.append({'path': str(manifest_path), 'matrix_case_id': case.get('matrix_case_id'),
+                                'case_status': case.get('status'),
+                                'platform': case.get('platform') or manifest.get('platform'),
+                                'native_platform': case.get('native_platform'),
+                                'reason': 'No run output: ' + str(case.get('matrix_case_id', 'unknown')) + ' (' + str(case.get('status', 'unknown')) + ')'})
                 continue
             path = Path(case['run_dir'])
             if not path.is_absolute():
@@ -909,7 +927,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / 'matrix_summary.json').write_text(json.dumps(summary, indent=2, ensure_ascii=False) + '\n')
     (args.output / 'matrix_report.html').write_text(render(summary, paths, args.lang))
-    print(f"{len(summary['groups'])} groups, {len(summary['excluded'])} excluded; {args.output / 'matrix_report.html'}")
+    print(f"{len(summary['groups'])} groups, {len(summary['pending'])} pending, {len(summary['excluded'])} excluded; {args.output / 'matrix_report.html'}")
     return 0 if summary['groups'] else 1
 
 

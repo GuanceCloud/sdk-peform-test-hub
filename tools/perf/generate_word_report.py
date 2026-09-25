@@ -17,7 +17,7 @@ from generate_report import load_run, numeric, read_json, redact
 from measurement_contract import status_dimensions
 from report_presentation import status_value, report_reason_text, stress_chart_data
 from report_sections import SECTIONS
-from sdk_traffic import load_sdk_traffic, presentation as sdk_traffic_presentation
+from sdk_traffic import presentation as sdk_traffic_presentation, traffic_title
 
 
 def tr(lang, en, zh):
@@ -159,7 +159,10 @@ def build_analysis(paths, links=None, planned=None, thresholds=None, acceptance_
     result['generated_at_utc'] = datetime.now(timezone.utc).isoformat()
     result['report_generator'] = 'ft-perf-word-v1'
     result['source_files'] = []
-    result['android_sdk_traffic'] = []
+    # Historical companion-JSON key stays readable; all presentations consume
+    # the common OS/framework-aware records calculated by summarize().
+    result['android_sdk_traffic'] = [item for item in result['sdk_traffic']
+                                     if item['identity']['platform'] == 'android']
     result['external_proxy_traffic'] = []
     result['excluded_run_context'] = []
     excluded_paths = {row.get('path'): row for row in result['excluded'] if row.get('run_id')}
@@ -173,18 +176,6 @@ def build_analysis(paths, links=None, planned=None, thresholds=None, acceptance_
                     'run_id': data['run']['run_id'], 'conditions': conditions(data),
                     'status_dimensions': excluded_row.get('status_dimensions') or
                                          status_dimensions(data['run'], data['summary'])})
-            if data['run'].get('platform') == 'android':
-                traffic = {
-                    'run_id': data['run']['run_id'],
-                    'run_directory': path.name,
-                    'status_dimensions': (excluded_row or {}).get('status_dimensions') or
-                                         status_dimensions(data['run'], data['summary'])}
-                try:
-                    traffic['model'] = load_sdk_traffic(path, data['stress'])
-                except (ValueError, OSError, TypeError, KeyError) as error:
-                    traffic['model'] = None
-                    traffic['unavailable_reason'] = 'SDK traffic artifact could not be normalized: ' + str(error)
-                result['android_sdk_traffic'].append(traffic)
         except (ValueError, OSError, TypeError, KeyError):
             # The matrix analyzer records unreadable runs in excluded. They
             # cannot supply an identity-safe SDK traffic model here either.
@@ -196,7 +187,8 @@ def build_analysis(paths, links=None, planned=None, thresholds=None, acceptance_
             result['external_proxy_traffic'].append(proxy)
         for name in ('run.json', 'summary.json', 'sdk_applied_config.json', 'stress.jsonl', 'compatibility.jsonl',
                      'resource_samples.jsonl', 'resource_summary.json', 'frame_samples.jsonl',
-                     'replay_samples.jsonl', 'sdk_diagnostics.json', 'sdk_proxy_traffic.json'):
+                     'replay_samples.jsonl', 'sdk_diagnostics.json', 'sdk_proxy_traffic.json',
+                     *(data.get('normalization_sources', ()) if data else ())):
             source = path / name
             if source.is_file():
                 result['source_files'].append({'run_directory': path.name, 'file': name,
@@ -215,7 +207,9 @@ def document_setup(lang):
     doc = Document()
     section = doc.sections[0]
     section.page_width, section.page_height = Cm(21), Cm(29.7)
-    section.top_margin = section.bottom_margin = Cm(1.2)
+    section.top_margin, section.bottom_margin = Cm(1.2), Cm(1.6)
+    # Keep the footer below the body even when a long CJK paragraph fills a page.
+    section.footer_distance = Cm(.5)
     section.left_margin = section.right_margin = Cm(1.8)
     for name in ('Normal', 'Title', 'Subtitle', 'Heading 1', 'Heading 2', 'Heading 3'):
         style = doc.styles[name]
@@ -336,7 +330,9 @@ def add_stress_charts(doc, groups, lang):
                         draw.rectangle((x+3,y,x+width-3,bottom),fill=series['color'])
                         text=f'{value:,.2f}'.rstrip('0').rstrip('.')
                     else: y=bottom; text='N/A'
-                    draw.text((x+width/2,y-28),text,font=font,fill='#172033',anchor='ma')
+                    # Dense grouped counts need staggered labels to stay readable.
+                    label_offset = 28 + (j % 2) * 28 if count > 2 else 28
+                    draw.text((x+width/2,y-label_offset),text,font=font,fill='#172033',anchor='ma')
             draw.text((30,670),'Unit: '+(spec['unit'] or 'calls'),font=font,fill='#475569')
             stream=BytesIO(); image.save(stream,format='PNG'); stream.seek(0)
             paragraph=doc.add_paragraph(); paragraph.paragraph_format.keep_with_next=True
@@ -353,9 +349,10 @@ def render_docx(analysis, output, lang='en'):
         doc.styles['Normal'].paragraph_format.space_after = Pt(5)
     platforms = sorted({g['conditions']['platform'] for g in groups} |
                        {row['conditions']['platform'] for row in analysis.get('excluded_run_context', [])} |
-                       ({'android'} if analysis.get('android_sdk_traffic') else set()))
-    platform = ' '.join({'android': 'Android', 'ios': 'iOS', 'cocos': 'Cocos'}.get(p, p) for p in platforms) or 'SDK'
-    title = platform + tr(lang, ' SDK Performance Test Analysis', ' SDK 性能测试分析报告')
+                       {row['platform'] for row in analysis.get('pending', []) if row.get('platform')} |
+                       {row['identity']['raw_platform'] for row in analysis.get('sdk_traffic', [])})
+    platform = ' '.join({'android': 'Android', 'ios': 'iOS', 'cocos': 'Cocos'}.get(p, p) for p in platforms)
+    title = (platform + ' ' if platform else '') + tr(lang, 'SDK Performance Test Analysis', 'SDK 性能测试分析报告')
     doc.core_properties.title = title
     doc.add_paragraph(title, 'Title')
     title_element = doc.paragraphs[0]._p
@@ -372,12 +369,19 @@ def render_docx(analysis, output, lang='en'):
     if analysis.get('fixture_only') or any(g['conditions'].get('evidence_kind') == 'synthetic_report_fixture' for g in groups):
         doc.add_paragraph(tr(lang, 'Synthetic layout fixture only. No SDK or device performance test was executed.',
                              '仅用于版式验证的合成数据。未执行 SDK 或设备性能测试。'))
+    if analysis.get('pending') and not groups:
+        doc.add_paragraph(tr(lang, 'This is a plan only. No performance measurements have been collected.',
+                             '这只是一份测试计划，尚未采集性能测量数据。'))
     functional = any(g['status'] == 'functional_only' for g in groups)
     if analysis['report_status'].get('acceptance_evaluation'):
         doc.add_paragraph(tr(lang,
             'This report evaluates the declared versioned acceptance rules against available evidence. '
             'The verdict and limitations below determine the result; no optimal configuration is established.',
             '本报告依据现有证据评估指定的版本化验收规则。结果以以下结论及限制为准；当前未形成最优配置结论。'))
+    elif analysis.get('pending') and not groups:
+        doc.add_paragraph(tr(lang,
+            'This report records planned configurations and required evidence. Physical-device acceptance has not been evaluated.',
+            '本报告记录计划配置和所需证据，尚未进行真机验收。'))
     else:
         doc.add_paragraph(tr(lang,
             'This report supports SDK integration review using structured workload, resource and frame evidence. '
@@ -386,15 +390,16 @@ def render_docx(analysis, output, lang='en'):
     if functional:
         doc.add_paragraph(tr(lang, 'Simulator or debug groups provide functional evidence only and cannot support device performance conclusions.',
                              '包含模拟器或 Debug 组；这些组仅验证功能与数据链路，不能用于真机性能结论。'))
-    doc.add_paragraph(tr(lang,
-        'Completed workloads with pending delivery contribute to exploratory statistics. Delivery remains pending; these observations do not establish complete upload or strict isolation.',
-        '负载已完成但上传待确认的运行可参与探索性统计。上传状态保持待确认；这些观测不证明整轮上传完成或严格隔离。'))
-    if analysis.get('android_sdk_traffic') and not groups:
+    if analysis['runs']:
         doc.add_paragraph(tr(lang,
-            'Android SDK traffic is retained from excluded runs as partial observation. It is not a valid performance repetition or proof of whole-round delivery.',
-            '排除运行中的 Android SDK 流量作为部分观测证据保留，不计入有效性能重复运行，也不证明整轮上传完成。'))
-    doc.add_paragraph(tr(lang, f'{len(groups)} configuration groups · {len(analysis["runs"])} valid runs · {len(analysis["excluded"])} excluded entries',
-                         f'{len(groups)} 个配置组 · {len(analysis["runs"])} 个有效运行 · {len(analysis["excluded"])} 项排除记录'))
+            'Completed workloads with pending delivery contribute to exploratory statistics. Delivery remains pending; these observations do not establish complete upload or strict isolation.',
+            '负载已完成但上传待确认的运行可参与探索性统计。上传状态保持待确认；这些观测不证明整轮上传完成或严格隔离。'))
+    if analysis.get('sdk_traffic') and not groups:
+        doc.add_paragraph(tr(lang,
+            'SDK traffic is retained from excluded runs as partial observation. It is not a valid performance repetition or proof of whole-round delivery.',
+            '排除运行中的 SDK 流量作为部分观测证据保留，不计入有效性能重复运行，也不证明整轮上传完成。'))
+    doc.add_paragraph(tr(lang, f'{len(groups)} configuration groups · {len(analysis["runs"])} valid runs · {len(analysis.get("pending", []))} pending cases · {len(analysis["excluded"])} excluded entries',
+                         f'{len(groups)} 个配置组 · {len(analysis["runs"])} 个有效运行 · {len(analysis.get("pending", []))} 个待执行用例 · {len(analysis["excluded"])} 项排除记录'))
     parent_status=analysis['report_status']
     evaluation = parent_status.get('acceptance_evaluation')
     gate = (f"{evaluation['profile_id']} · {evaluation['threshold_version']}" if evaluation else
@@ -491,7 +496,7 @@ def render_docx(analysis, output, lang='en'):
                           (device.get('model'), device.get('os_version'), c.get('build_type'))) +
                           tr(lang, f' · simulator={text(device.get("simulator"))} · {text(device.get("cpu_core_count"))} cores',
                                    f' · 模拟器={text(device.get("simulator"))} · {text(device.get("cpu_core_count"))} 核')).paragraph_format.keep_with_next = True
-        versions = {key: c[key] for key in ('sdk_version', 'session_replay_version', 'sdk_versions', 'creator_version') if c.get(key)}
+        versions = {key: c[key] for key in ('sdk_version', 'session_replay_version', 'sdk_versions', 'native_sdk_versions', 'creator_version') if c.get(key)}
         doc.add_paragraph(tr(lang, 'Dependencies: ', '依赖版本：') + text(versions))
         capture('environment')
         doc.add_heading(f'C{index} ' + tr(lang, 'Case and configuration', '测试用例与配置'), 2)
@@ -672,9 +677,9 @@ def render_docx(analysis, output, lang='en'):
             text(proxy.get(key)) for key in
             ('successful_http_response_count', 'failed_or_missing_response_count')))
         capture('performance')
-    for item in analysis.get('android_sdk_traffic', []):
+    for item in analysis.get('sdk_traffic', analysis.get('android_sdk_traffic', [])):
         model = item['model']
-        doc.add_heading(tr(lang, 'Android SDK transport traffic: ', 'Android SDK 传输流量：') + text(item['run_id']), 2)
+        doc.add_heading(traffic_title(item, lang), 2)
         dimensions = item['status_dimensions']
         doc.add_paragraph(' · '.join(tr(lang, en, zh) + ': ' + status_value(dimensions[key], lang)
                                      for key, en, zh in (('execution', 'Execution', '执行'),
@@ -713,14 +718,22 @@ def render_docx(analysis, output, lang='en'):
         capture('performance')
     doc.add_heading(tr(lang, 'Tuning decisions and further validation', '调优决策与后续验证'), 2)
     if groups:
-        doc.add_paragraph(tr(lang, 'No optimal load, game FPS or quality preset is recommended from these artifacts alone. Verify physical Release repetitions and compatibility first. For Cocos, complete iOS G1 acceptance before measurements; then vary one game or Replay setting at a time with a matching baseline.',
-                                 '仅凭这些产物不推荐最优负载、游戏 FPS 或画质。先补齐真机 Release 重复运行及兼容性验收；Cocos 实测须先通过 iOS G1，再逐项改变游戏或 Replay 设置并配对相同条件的基线。'))
+        doc.add_paragraph(tr(lang, 'No optimal load, game FPS or quality preset is recommended from these artifacts alone. Physical Release repetitions, compatibility and applicable acceptance evidence are required for formal conclusions. Exploratory Cocos runs may vary one game or Replay setting at a time with a matching baseline while acceptance remains pending.',
+                                 '仅凭这些产物不推荐最优负载、游戏 FPS 或画质。正式结论需要真机 Release 重复运行、兼容性与适用的验收证据。验收待完成时，Cocos 探索性运行可逐项改变游戏或 Replay 设置，并配对相同条件的基线。'))
         doc.add_paragraph(tr(lang, 'A review-line crossing identifies a follow-up measurement, not a bottleneck cause. Correlate device profiling, frame timing, workload HTTP and actual upload evidence before attributing changes to the SDK.',
                                  '超出检查阈值仅用于确定复测项，不能直接定位瓶颈。归因前应核对设备分析工具、帧时间、负载 HTTP 和真实上传证据。'))
+    elif analysis.get('pending') and not analysis['excluded']:
+        doc.add_paragraph(tr(lang, 'No measurements are available yet. Execute the planned cases and export raw evidence before evaluating overhead or tuning.',
+                                 '尚无测量数据。执行计划用例并导出原始证据后，才能评估开销或调优。'))
     else:
         doc.add_paragraph(tr(lang, 'No valid performance repetitions are available. Resolve the excluded-run reasons and verify whole-round delivery before evaluating overhead or tuning.',
                                  '当前没有有效性能重复运行。须先处理运行排除原因并验证整轮上传，才能评估开销或调优。'))
     capture('summary')
+    if analysis.get('pending'):
+        doc.add_heading(tr(lang, 'Pending planned cases', '待执行计划用例'), 2)
+        add_table(doc, [tr(lang, 'Case', '用例'), tr(lang, 'Status', '状态')],
+                  [[row.get('matrix_case_id'), row.get('case_status')] for row in analysis['pending']], [13.2, 4.2])
+        capture('evidence')
     doc.add_heading(tr(lang, 'Excluded runs', '排除记录'), 2)
     if analysis['excluded']:
         for row in analysis['excluded']:

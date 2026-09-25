@@ -2,6 +2,15 @@ package com.ft.perftest;
 
 import org.json.JSONObject;
 import org.junit.Test;
+import com.ft.sdk.sessionreplay.SessionReplayFeature;
+import com.ft.sdk.sessionreplay.SDKFeature;
+import com.ft.sdk.sessionreplay.internal.recorder.NoOpRecorder;
+import com.ft.sdk.sessionreplay.internal.recorder.SessionReplayRecorder;
+import com.ft.sdk.sessionreplay.internal.async.RecordedDataQueueHandler;
+import com.ft.sdk.sessionreplay.internal.storage.ConsentAwareStorage;
+import java.util.Collection;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.Assert.*;
 
 public class UploadDrainTests {
@@ -18,6 +27,41 @@ public class UploadDrainTests {
             for (Object value : new Object[]{JSONObject.NULL, 1, -1, "0", false}) {
                 assertFalse(key, UploadDrain.empty(observedEmpty().put(key, value)));
             }
+        }
+    }
+
+    @Test public void externalRecorderUsesActualSdkNoOpShape() throws Exception {
+        // alpha06 uses this concrete class for externalRecorderMode. It has no capture queue.
+        NoOpRecorder external = new NoOpRecorder();
+        assertNull(NativeUploadDrain.recorderQueueField(external.getClass(), false));
+        try {
+            NativeUploadDrain.recorderQueueField(external.getClass(), true);
+            fail("An unexpected NoOp recorder must not be interpreted as an empty native queue");
+        } catch (IllegalStateException expected) { }
+        try {
+            NativeUploadDrain.recorderQueueField(Object.class, false);
+            fail("Unknown recorder shapes must fail closed");
+        } catch (IllegalStateException expected) { }
+    }
+
+    @Test public void pinnedSdkCaptureAndStorageFieldsRemainReadable() throws Exception {
+        // Inspect the real linked AAR classes, not a fixture that repeats our assumptions.
+        assertEquals(RecordedDataQueueHandler.class,
+                NativeUploadDrain.recorderQueueField(SessionReplayRecorder.class, true).getType());
+        assertEquals(boolean.class, SessionReplayFeature.class.getDeclaredField("enableNativeRecorder").getType());
+        assertEquals(AtomicBoolean.class, SessionReplayFeature.class.getDeclaredField("initialized").getType());
+        assertTrue(ExecutorService.class.isAssignableFrom(
+                RecordedDataQueueHandler.class.getDeclaredField("executorService").getType()));
+        assertTrue(Collection.class.isAssignableFrom(
+                RecordedDataQueueHandler.class.getDeclaredField("recordedDataQueue").getType()));
+        for (String name : new String[]{"storage", "webStorage"}) {
+            assertTrue(SDKFeature.class.getDeclaredField(name).getType().isAssignableFrom(ConsentAwareStorage.class));
+        }
+        assertTrue(ExecutorService.class.isAssignableFrom(
+                ConsentAwareStorage.class.getDeclaredField("executorService").getType()));
+        for (String name : new String[]{"grantedOrchestrator", "pendingOrchestrator", "errorSessionOrchestrator"}) {
+            assertTrue(Collection.class.isAssignableFrom(ConsentAwareStorage.class.getDeclaredField(name)
+                    .getType().getMethod("getAllFiles").getReturnType()));
         }
     }
 }

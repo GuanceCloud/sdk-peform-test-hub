@@ -2,6 +2,7 @@
 import json
 from collections import defaultdict
 from report_presentation import bars, chart_grid, finite, stress_chart_data
+from measurement_contract import uid_rates  # Compatibility import for existing report callers.
 
 SCENARIOS = ('baseline', 'sdk_light', 'sdk_medium')
 
@@ -219,27 +220,3 @@ def timeline_grid(rows, native):
         for series in spec['series']:
             series['scale'] *= factor
     return chart_grid([chart(spec, rows, timeline=True) for spec in specs])
-
-
-def uid_rates(rows):
-    """Derive rates only from contiguous recorded counter intervals; keep raw keys."""
-    result, previous = [], None
-    for row in sorted(rows, key=lambda r: r.get('elapsed_ms') if finite(r.get('elapsed_ms')) else -1):
-        current = dict(row)
-        dt = row.get('sample_interval_ms')
-        now, before_time = row.get('elapsed_ms'), previous.get('elapsed_ms') if previous else None
-        gap = now - before_time if finite(now) and finite(before_time) else None
-        for direction in ('rx', 'tx'):
-            key = f'network_uid_{direction}_bytes'; rate_key = key+'_per_sec'
-            # Recorded rates, including explicit missing values, take precedence.
-            if rate_key in row:
-                continue
-            before, after = previous.get(key) if previous else None, row.get(key)
-            valid = (finite(dt) and dt > 0 and finite(gap) and gap > 0 and abs(gap-dt) <= max(1e-6, dt*1e-6)
-                     and finite(before) and finite(after) and 0 <= before <= after)
-            current[rate_key] = (after-before)*1000/dt if valid else None
-        if 'network_uid_total_bytes_per_sec' not in current:
-            rx, tx = current.get('network_uid_rx_bytes_per_sec'), current.get('network_uid_tx_bytes_per_sec')
-            current['network_uid_total_bytes_per_sec'] = rx+tx if finite(rx) and finite(tx) else None
-        result.append(current); previous = row
-    return result

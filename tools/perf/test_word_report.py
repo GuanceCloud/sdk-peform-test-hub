@@ -313,13 +313,16 @@ class WordReportTests(unittest.TestCase):
     def test_matrix_links_resolve_relative_and_reject_conflicts(self):
         path = self.fixture.run_fixture('run')
         manifest = self.root/'matrix.json'
-        manifest.write_text(json.dumps({'cases': [{'run_dir': 'run', 'baseline_run_id': 'base1'}, {'status': 'pending'}]}))
+        manifest.write_text(json.dumps({'platform': 'cocos', 'cases': [{'run_dir': 'run', 'baseline_run_id': 'base1'}, {'status': 'pending'}]}))
         paths, links, planned = collect_inputs([], [manifest])
         self.assertEqual(paths, [path]); self.assertEqual(links, {'run': 'base1'}); self.assertEqual(len(planned), 1)
         analysis = build_analysis(paths, links, planned)
         self.assertEqual(analysis['report_status']['planned_count'], 2)
-        self.assertEqual(analysis['report_status']['excluded_count'], 1)
+        self.assertEqual(analysis['report_status']['excluded_count'], 0)
+        self.assertEqual(len(analysis['pending']), 1)
+        self.assertEqual(analysis['excluded'], [])
         self.assertEqual(analysis['report_status']['measurement'], 'invalid')
+        self.assertEqual(analysis['pending'][0]['platform'], 'cocos')
         second = self.root/'matrix2.json'
         second.write_text(json.dumps({'cases': [{'run_dir': 'run', 'baseline_run_id': 'base2'}]}))
         with self.assertRaisesRegex(ValueError, 'conflicting baseline'):

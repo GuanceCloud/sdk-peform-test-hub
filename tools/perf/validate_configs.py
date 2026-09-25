@@ -132,20 +132,27 @@ def validate(config):
         if 'execution' in config:
             execution = config['execution']
             require(isinstance(execution, dict), 'execution must be an object')
-            require(not set(execution) - {'scenario', 'replay_enabled', 'baseline_rate_per_second', 'matrix_case_id', 'baseline_case_id', 'native_platform'},
+            require(not set(execution) - {'scenario', 'replay_enabled', 'baseline_rate_per_second', 'matrix_case_id', 'baseline_case_id', 'native_platform', 'baseline_run_id', 'replay_control_run_id', 'process_boundary'},
                     'unsupported execution field')
+            boundary = execution.get('process_boundary')
+            if boundary is not None:
+                require(isinstance(boundary, dict) and boundary.get('version') == 1
+                    and boundary.get('policy') == 'settled_preserved_process_v1'
+                    and isinstance(boundary.get('launch_id'), str)
+                    and boundary.get('history_settled') is True
+                    and boundary.get('sdk_storage_retained') is True, 'invalid process settlement evidence')
             if 'native_platform' in execution:
                 require(execution['native_platform'] in ('ios', 'android'), 'invalid native platform')
             require(execution.get('scenario') in ('baseline', 'sdk_light', 'sdk_medium'), 'invalid execution scenario')
             require(type(execution.get('replay_enabled')) is bool, 'Replay switch must be boolean')
             baseline_rate = execution.get('baseline_rate_per_second')
             require(type(baseline_rate) is int and 1 <= baseline_rate <= 500, 'invalid baseline rate')
-            for key in ('matrix_case_id', 'baseline_case_id'):
+            for key in ('matrix_case_id', 'baseline_case_id', 'baseline_run_id', 'replay_control_run_id'):
                 if key in execution:
                     require(isinstance(execution[key], str) and re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,159}', execution[key]),
                             'invalid matrix case identity')
             if execution['scenario'] == 'baseline':
-                require(not execution['replay_enabled'] and 'baseline_case_id' not in execution,
+                require(not execution['replay_enabled'] and not {'baseline_case_id', 'baseline_run_id', 'replay_control_run_id'} & set(execution),
                         'baseline cannot enable Replay or reference another baseline')
         validate_replay(sdk['replay'])
     else:

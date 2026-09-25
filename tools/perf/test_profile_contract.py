@@ -321,10 +321,10 @@ class ProfileContractTests(unittest.TestCase):
                 self.assertEqual(applied, value / 100 if row['conversion'] == 'percent_divided_by_100' else value)
 
     def test_capability_rejection_happens_without_device_access(self):
-        for options in (['--mode', 'network'], ['--mode', 'matrix'], ['--fresh-install'],
-                        ['--target', 'simulator']):
+        for options in (['--mode', 'network'], ['--mode', 'matrix'], ['--fresh-install']):
             with self.assertRaises(ValueError):
                 validate_capability(arguments('cocos', options))
+        self.assertIn('simulator', validate_capability(arguments('cocos', ['--target', 'simulator']))['targets'])
 
     def test_cocos_shared_matrix_plans_both_platforms_without_a_gate_or_device(self):
         with tempfile.TemporaryDirectory() as temporary:

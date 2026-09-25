@@ -93,77 +93,94 @@ test('wrong-platform import is rejected and absent startup file uses bundled def
   const defaults = harness(); assert.equal(defaults.controller.profile.engine.target_fps, 60); assert.equal(defaults.starts.length, 0);
 });
 
-test('full mode runs both baselines before SDK and covers Replay off and on', () => {
-  const profile = structuredClone(original); profile.workload.repetitions = 1; profile.workload.cooldown_seconds = 0;
-  const h = harness(profile);
-  h.controller.datakit.string = 'https://datakit.test'; h.controller.rum.string = 'rum-id';
-  h.click('Mode: single'); h.click('Start');
-  for (let index = 0; index < 5; index++) h.complete();
-  assert.deepEqual(h.starts.map(args => [args[1], args[5], args[6]]), [
-    ['baseline', false, profile.workload.light_rate_per_second],
-    ['baseline', false, profile.workload.medium_rate_per_second],
-    ['sdk_light', false, profile.workload.light_rate_per_second],
-    ['sdk_light', true, profile.workload.light_rate_per_second],
-    ['sdk_medium', false, profile.workload.medium_rate_per_second],
-    ['sdk_medium', true, profile.workload.medium_rate_per_second],
-  ]);
-  assert.equal(h.starts[2][7].baselineRunId, 'run-1');
-  assert.equal(h.starts[3][7].baselineRunId, 'run-1');
-  assert.equal(h.starts[3][7].replayControlRunId, 'run-3');
-  assert.equal(h.starts[4][7].baselineRunId, 'run-2');
-  assert.equal(h.starts[5][7].baselineRunId, 'run-2');
-  assert.equal(h.starts[5][7].replayControlRunId, 'run-5');
-  h.complete();
-  assert.match(h.controller.status.string, /Full comparison completed · 6\/6/);
+test('legacy full autostart is rejected before any case can consume the process', () => {
+  const h = harness(planned(), { auto_run: true, mode: 'full' });
+  assert.equal(h.starts.length, 0);
+  assert.match(h.controller.status.string, /host --mode compare/);
+  assert.equal(h.controller.profile.execution.matrix_case_id, 'ios-medium-baseline');
 });
 
-test('native full autostart applies private launch fields without user interaction', () => {
-  const profile = structuredClone(original); profile.workload.repetitions = 1;
-  const launchID = '12345678-1234-1234-1234-123456789abc';
-  const h = harness(profile, { auto_run: true, mode: 'full', datakit_url: 'https://datakit.test',
-    rum_app_id: 'rum-id', http_url: 'https://fixture.test', http_workload_id: 'fixture-v1', launch_id: launchID });
-  assert.equal(h.starts.length, 1);
-  assert.equal(h.starts[0][1], 'baseline');
-  assert.equal(h.controller.datakit.string, 'https://datakit.test');
-  assert.equal(h.controller.rum.string, 'rum-id');
-  assert.equal(h.controller.http.string, 'https://fixture.test');
-  assert.equal(h.starts[0][8], launchID);
-  for (let index = 0; index < 6; index++) h.complete();
-  assert.match(h.controller.status.string, /Full comparison completed · 6\/6/);
-});
-
-test('native single autostart applies scenario Replay and baseline rate options', () => {
+test('native single autostart applies private inputs and permits only one case per process', () => {
   const profile = structuredClone(original); delete profile.execution;
+  const launchID = '12345678-1234-1234-1234-123456789abc';
   const h = harness(profile, { auto_run: true, mode: 'single', scenario: 'sdk_medium',
-    replay_enabled: false, baseline_rate: 75, datakit_url: 'https://datakit.test', rum_app_id: 'rum-id' });
+    replay_enabled: false, baseline_rate: 75, datakit_url: 'https://datakit.test', rum_app_id: 'rum-id',
+    http_url: 'https://fixture.test', http_workload_id: 'fixture-v1', launch_id: launchID });
   assert.equal(h.starts.length, 1);
   assert.equal(h.starts[0][1], 'sdk_medium');
   assert.equal(h.starts[0][5], false);
   assert.equal(h.starts[0][6], 75);
+  assert.equal(h.starts[0][8], launchID);
+  assert.equal(h.controller.datakit.string, 'https://datakit.test');
+  assert.equal(h.controller.http.string, 'https://fixture.test');
   h.complete(); h.click('Start');
-  assert.equal(h.starts[1][8], undefined);
-});
-
-test('full mode honors cooldown and exits cleanly when a case cannot start', () => {
-  const profile = structuredClone(original); profile.workload.repetitions = 1;
-  const launch = { datakit_url: 'https://datakit.test', rum_app_id: 'rum-id' };
-  const cooldown = harness(profile, launch, { deferTimers: true });
-  cooldown.click('Mode: single'); cooldown.click('Start'); cooldown.complete();
-  assert.equal(cooldown.starts.length, 1); assert.match(cooldown.controller.status.string, /cooldown/);
-  cooldown.fireTimer(); assert.equal(cooldown.starts.length, 2);
-
-  const failed = harness(profile, launch, { startError: 'synthetic gate failure' });
-  failed.click('Mode: single'); failed.click('Start');
-  assert.equal(failed.starts.length, 0);
-  assert.equal(failed.controller.fullActive, false);
-  assert.match(failed.controller.status.string, /Full comparison failed.*synthetic gate failure/);
-});
-
-test('stopping full mode cancels every remaining case', () => {
-  const profile = structuredClone(original); profile.workload.repetitions = 1;
-  const h = harness(profile, { datakit_url: 'https://datakit.test', rum_app_id: 'rum-id' });
-  h.click('Mode: single'); h.click('Start'); h.click('Stop'); h.complete();
-  assert.equal(h.controller.fullActive, false);
   assert.equal(h.starts.length, 1);
-  assert.match(h.controller.status.string, /Full comparison stopped/);
+  assert.equal(h.controller.hostLaunchID, undefined);
+  assert.match(h.controller.status.string, /Restart the process/);
+});
+
+test('a staged host case retains comparison identities and run links during autostart', () => {
+  const profile = planned();
+  profile.execution = { scenario: 'sdk_medium', replay_enabled: true, baseline_rate_per_second: 80,
+    matrix_case_id: 'ios-medium-replay', native_platform: 'ios', baseline_case_id: 'ios-medium-baseline',
+    baseline_run_id: 'baseline-run', replay_control_run_id: 'no-replay-run' };
+  const h = harness(profile, { auto_run: true, mode: 'single', scenario: 'sdk_medium', replay_enabled: true, baseline_rate: 80 });
+  assert.equal(h.starts[0][0].execution.matrix_case_id, 'ios-medium-replay');
+  assert.equal(h.starts[0][7].baselineRunId, 'baseline-run');
+  assert.equal(h.starts[0][7].replayControlRunId, 'no-replay-run');
+});
+
+test('common settings apply native units and convert integer sampling percent exactly once', () => {
+  const h = harness(planned()); h.click('Common settings');
+  const values = { duration_seconds: '120', warmup_seconds: '0', cooldown_seconds: '20', repetitions: '2',
+    light_rate_per_second: '25', medium_rate_per_second: '100', sample_interval_ms: '2000',
+    log_sample_percent: '25', trace_sample_percent: '0' };
+  for (const [key, value] of Object.entries(values)) h.controller.commonFields[key].string = value;
+  h.click('Apply settings');
+  const profile = h.controller.profile;
+  assert.equal(profile.workload.duration_seconds, 120); assert.equal(profile.workload.warmup_seconds, 0);
+  assert.equal(profile.workload.cooldown_seconds, 20); assert.equal(profile.workload.repetitions, 2);
+  assert.equal(profile.workload.light_rate_per_second, 25); assert.equal(profile.workload.medium_rate_per_second, 100);
+  assert.equal(profile.measurement.sample_interval_ms, 2000);
+  assert.equal(profile.sdk_config.logger.sampleRate, .25); assert.equal(profile.sdk_config.trace.sampleRate, 0);
+  assert.equal(profile.execution, undefined);
+  assert.equal(h.controller.baselineRate, 100);
+  assert.equal(h.controller.settingsPanel.active, false);
+  h.click('Common settings');
+  assert.equal(h.controller.commonFields.log_sample_percent.string, '25');
+  h.controller.commonFields.log_sample_percent.string = '100'; h.click('Apply settings');
+  assert.equal(h.controller.profile.sdk_config.logger.sampleRate, 1);
+});
+
+test('invalid common settings are rejected atomically without modifying the selected profile', () => {
+  const h = harness(planned()); const original = JSON.stringify(h.controller.profile);
+  h.click('Common settings');
+  h.controller.commonFields.duration_seconds.string = '120';
+  h.controller.commonFields.sample_interval_ms.string = '999'; h.click('Apply settings');
+  assert.match(h.controller.status.string, /sample_interval_ms/);
+  assert.equal(JSON.stringify(h.controller.profile), original);
+  assert.equal(h.controller.settingsPanel.active, true);
+  h.controller.commonFields.sample_interval_ms.string = '1000';
+  h.controller.commonFields.trace_sample_percent.string = '101'; h.click('Apply settings');
+  assert.match(h.controller.status.string, /trace_sample_percent/);
+  assert.equal(JSON.stringify(h.controller.profile), original);
+  h.controller.commonFields.trace_sample_percent.string = '0.25'; h.click('Apply settings');
+  assert.match(h.controller.status.string, /requires an integer/);
+});
+
+test('cancelled or unchanged common settings preserve imported case identity', () => {
+  const h = harness(planned()); const original = JSON.stringify(h.controller.profile);
+  h.click('Common settings'); h.controller.commonFields.duration_seconds.string = '999'; h.click('Cancel settings');
+  assert.equal(JSON.stringify(h.controller.profile), original);
+  h.click('Common settings'); h.click('Apply settings');
+  assert.equal(JSON.stringify(h.controller.profile), original);
+  assert.match(h.controller.status.string, /unchanged/);
+});
+
+test('active workload prevents editing common settings and stopping schedules no next case', () => {
+  const h = harness(planned()); h.click('Start'); h.click('Common settings');
+  assert.equal(h.controller.settingsPanel.active, false);
+  h.click('Stop'); h.complete('stopped');
+  assert.equal(h.starts.length, 1);
+  assert.match(h.controller.status.string, /restart the process/);
 });

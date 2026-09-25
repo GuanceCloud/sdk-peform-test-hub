@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Run one Cocos case or an in-app full comparison on Android or iOS."""
+"""Run Cocos through native transports and the shared preserved-process scheduler."""
 import argparse
 import copy
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -18,6 +19,7 @@ from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/perf'))
+sys.path.insert(0, str(ROOT / 'ios/tools'))
 from validate_configs import validate
 from runner_cli import add_common_arguments, add_cocos_arguments, normalize
 from profile_contract import resolve_profile, validate_capability, write_resolution
@@ -29,7 +31,7 @@ ANDROID_COMPONENT = BUNDLE + '/com.cocos.game.AppActivity'
 ANDROID_ROOT = f'/sdcard/Android/data/{BUNDLE}/files/ft-perf'
 IOS_ROOT = 'Documents/ft-perf'
 RUN_ID = re.compile(r'\d{13}-[a-f0-9]+')
-TERMINAL = ('completed', 'failed', 'stopped', 'interrupted')
+TERMINAL = ('completed', 'failed', 'stopped', 'interrupted', 'upload_pending')
 
 
 class RunError(RuntimeError):
@@ -99,56 +101,100 @@ def android_package_id(app):
 
 
 class AndroidAdapter:
-    def __init__(self, serial, invoke=invoke, target='device'):
+    """Cocos file/launch mapping over the native Android transport."""
+    def __init__(self, serial, invoke=None, target='device'):
         self.serial = serial
-        self.invoke = invoke
+        self.invoke = invoke or globals()['invoke']
+        self.custom_invoke = invoke
         self.target = target
+        self.prepared = False
+        self.owned_process = None
 
     def command(self, *arguments, **kwargs):
-        return self.invoke(['adb', '-s', self.serial, *arguments], **kwargs)
+        check = kwargs.pop('check', True)
+        if self.custom_invoke:
+            return self.custom_invoke(['adb', '-s', self.serial, *arguments], check=check, **kwargs)
+        from android_runner import adb
+        return adb(self.serial, *arguments, allow_failure=not check, **kwargs).stdout.strip()
+
+    def current_process(self):
+        return self.command('shell', 'pidof', BUNDLE, check=False).strip()
+
+    def require_idle(self):
+        if self.current_process():
+            raise RunError('Cocos app is already running; retain its uploader and finish the owned run first')
 
     def remote_exists(self, path):
-        result = self.command('shell', 'sh', '-c', f'if [ -e {path} ]; then echo present; else echo absent; fi')
+        # adb shell reconstructs its arguments as a remote shell command. A
+        # separate sh -c argument loses this script's quoting on the device.
+        import shlex
+        result = self.command('shell', f'if [ -e {shlex.quote(path)} ]; then echo present; else echo absent; fi')
         if result not in ('present', 'absent'):
             raise RunError('Could not determine whether Android runtime fields were consumed')
         return result == 'present'
 
     def prepare(self, profile, gate, app, output, fresh_install=False):
+        if fresh_install:
+            raise RunError('Fresh installation cannot preserve pending SDK storage')
+        if self.prepared:
+            return
         app = Path(app)
         if not app.is_file() or app.suffix.lower() != '.apk':
             raise RunError('Android execution requires a built APK')
         if android_package_id(app) != BUNDLE:
             raise RunError(f'Android APK must declare package {BUNDLE}')
         self.invoke([android_sdk_tool('apksigner'), 'verify', str(app)], timeout=60)
-        devices = self.invoke(['adb', 'devices'])
-        if f'{self.serial}\tdevice' not in devices.splitlines():
+        if self.command('get-state') != 'device':
             raise RunError('The selected adb device is not connected and authorized')
         virtual = self.command('shell', 'getprop', 'ro.kernel.qemu') == '1'
         if virtual != (self.target == 'simulator'):
             raise RunError('--target does not match the selected Android device')
-        if fresh_install:
-            installed = self.command('shell', 'pm', 'path', BUNDLE, check=False).startswith('package:')
-            if installed:
-                self.command('shell', 'am', 'start', '-S', '-n', ANDROID_COMPONENT)
-                time.sleep(1)
-                self.command('shell', 'am', 'force-stop', BUNDLE)
-                self.command('shell', 'mkdir', '-p', ANDROID_ROOT)
-                names = self.command('shell', 'ls', '-1', ANDROID_ROOT).splitlines()
-                run_ids = [name.strip().rstrip('\r') for name in names if RUN_ID.fullmatch(name.strip().rstrip('\r'))]
-                backup = Path(output) / 'history-before-reinstall'
-                self.command('pull', ANDROID_ROOT, str(backup), timeout=180)
-                verify_history_backup(backup, run_ids)
-                self.command('uninstall', BUNDLE, timeout=120)
-            self.command('install', str(app), timeout=300)
+        self.require_idle()
+        require_settled_history(self)
+        self.command('install', '-r', str(app), timeout=300)
+        if not self.remote_exists(ANDROID_ROOT):
+            self.bootstrap_root(output)
+        self.prepared = True
+
+    def bootstrap_root(self, output):
+        """Let the app create its scoped-storage root before staging any files."""
+        self.require_idle()
+        result = self.command('shell', 'am', 'start', '-W', '-n', ANDROID_COMPONENT,
+                              '--ez', 'ft_perf_auto_run', 'false')
+        if 'Error:' in result or 'Warning: Activity not started' in result:
+            raise RunError('Cocos storage bootstrap did not start a new owned process')
+        self.owned_process = self.current_process()
+        if not self.owned_process:
+            raise RunError('Cocos storage bootstrap process identity is unavailable')
+        for _ in range(60):
+            if self.remote_exists(ANDROID_ROOT):
+                break
+            time.sleep(.5)
         else:
-            self.command('install', '-r', str(app), timeout=300)
-        self.command('shell', 'am', 'start', '-S', '-n', ANDROID_COMPONENT)
-        time.sleep(1)
-        self.command('shell', 'mkdir', '-p', ANDROID_ROOT)
-        self.command('shell', 'am', 'force-stop', BUNDLE)
-        staged = write_staged_profile(profile, Path(output))
+            raise RunError('Cocos app did not create its storage root; inspect the owned startup process')
+        # No profile/runtime has been staged, auto_run is explicitly false, and
+        # the native app creates the root before any workload or SDK startup.
+        if self.summaries():
+            raise RunError('Unexpected run evidence during idle bootstrap; preserve the process')
+        package = self.command('shell', 'pm', 'list', 'packages', '-U', BUNDLE)
+        uid = re.search(r'\buid:([0-9]+)\b', package)
+        owner = self.command('shell', 'stat', '-c', '%u', ANDROID_ROOT)
+        if not uid or owner != uid.group(1):
+            raise RunError('Cocos storage root is not app-owned; preserve startup evidence')
+        identifier = self.owned_process
+        self.finish_owned()
+        (Path(output) / 'bootstrap.json').write_text(json.dumps({
+            'status': 'completed', 'process_id': identifier, 'auto_run': False,
+            'run_count': 0, 'root_owner_uid': owner, 'storage_retained': True}, indent=2) + '\n')
+
+    def stage(self, profile, gate, run_spec, output):
+        self.require_idle()
+        staged = write_staged_profile(profile, Path(output), run_spec)
         self.command('push', str(staged), f'{ANDROID_ROOT}/next-case.json', timeout=120)
-        self.command('push', str(gate), f'{ANDROID_ROOT}/ios-gate.json', timeout=120)
+        if gate:
+            self.command('push', str(gate), f'{ANDROID_ROOT}/ios-gate.json', timeout=120)
+        else:
+            self.command('shell', 'rm', '-f', f'{ANDROID_ROOT}/ios-gate.json')
 
     def summaries(self):
         names = self.command('shell', 'ls', '-1', ANDROID_ROOT, check=False).splitlines()
@@ -158,20 +204,29 @@ class AndroidAdapter:
             if not RUN_ID.fullmatch(name):
                 continue
             raw = self.command('shell', 'cat', f'{ANDROID_ROOT}/{name}/summary.json', check=False)
+            if not raw:
+                result[name] = {'run_id': name, 'status': 'running'}
+                continue
             try:
                 value = json.loads(raw)
             except json.JSONDecodeError:
-                continue
-            if isinstance(value, dict) and value.get('run_id') == name:
-                result[name] = value
+                raise RunError('Existing Cocos run has no readable terminal summary; collect/recover it first')
+            if not isinstance(value, dict) or value.get('run_id') != name:
+                raise RunError('Existing Cocos run has invalid ownership evidence')
+            result[name] = value
         return result
 
+    def read_run(self, identifier):
+        return json.loads(self.command('shell', 'cat', f'{ANDROID_ROOT}/{identifier}/run.json'))
+
     def launch(self, run_spec, runtime):
+        self.require_idle()
         fields = {
             'datakit_url': runtime.get('FT_PERF_DATAKIT_URL'),
             'rum_app_id': runtime.get('FT_PERF_RUM_APP_ID'),
             'http_url': runtime.get('FT_PERF_HTTP_URL'),
             'http_workload_id': runtime.get('FT_PERF_HTTP_WORKLOAD_ID'),
+            'process_boundary': runtime.get('FT_PERF_PROCESS_BOUNDARY'),
         }
         remote = f'{ANDROID_ROOT}/launch-runtime-{run_spec["launch_id"]}.json'
         consumed = False
@@ -181,14 +236,17 @@ class AndroidAdapter:
                 local.write_text(json.dumps({key: value for key, value in fields.items() if value}))
                 self.command('push', str(local), remote + '.tmp')
                 self.command('shell', 'mv', remote + '.tmp', remote)
-            command = ['adb', '-s', self.serial, 'shell', 'am', 'start', '-S', '-n', ANDROID_COMPONENT,
+            command = ['shell', 'am', 'start', '-W', '-n', ANDROID_COMPONENT,
                        '--ez', 'ft_perf_auto_run', 'true', '--es', 'ft_perf_mode', run_spec['mode'],
                        '--es', 'ft_perf_launch_id', run_spec['launch_id']]
             if run_spec['mode'] == 'single':
                 command += ['--es', 'ft_perf_scenario', run_spec['scenario'],
                             '--ez', 'ft_perf_replay_enabled', str(run_spec['replay_enabled']).lower(),
                             '--ei', 'ft_perf_baseline_rate', str(run_spec['baseline_rate'])]
-            self.invoke(command)
+            result = self.command(*command)
+            if 'Error:' in result or 'Warning: Activity not started' in result:
+                raise RunError('Cocos Android launch failed; inspect the integrated APK')
+            self.owned_process = self.current_process()
             for _ in range(60):
                 if not self.remote_exists(remote):
                     consumed = True
@@ -198,6 +256,14 @@ class AndroidAdapter:
             self.command('shell', 'rm', '-f', remote + '.tmp', remote, check=False)
         if not consumed:
             raise RunError('Android app did not consume the private runtime fields')
+
+    def finish_owned(self):
+        current = self.current_process()
+        if current and (not self.owned_process or current != self.owned_process):
+            raise RunError('Cocos process ownership changed; refusing to stop it')
+        if current:
+            self.command('shell', 'am', 'force-stop', BUNDLE)
+        self.owned_process = None
 
     def pull(self, run_ids, output):
         root = Path(output) / 'runs'
@@ -213,70 +279,86 @@ class AndroidAdapter:
 
 
 class IOSAdapter:
-    def __init__(self, identifier, invoke=invoke):
+    """Cocos container mapping with the existing native CoreDevice command layer."""
+    def __init__(self, identifier, invoke=None):
         self.identifier = identifier
-        self.invoke = invoke
+        self.invoke = invoke or globals()['invoke']
+        self.custom_invoke = invoke
         self._summary_cache = {}
+        self.prepared = False
+        self.owned_process = None
+        self.executable = None
 
-    def transfer(self, direction, source, destination):
-        self.invoke(['xcrun', 'devicectl', 'device', 'copy', direction, '--device', self.identifier,
-                     '--domain-type', 'appDataContainer', '--domain-identifier', BUNDLE,
-                     '--source', str(source), '--destination', str(destination)], timeout=180)
-
-    def json_call(self, *arguments, timeout=40):
+    def json_call(self, *arguments, timeout=40, env=None):
+        if self.custom_invoke is None:
+            from device_runner import CoreDevice
+            return CoreDevice().call(*arguments, env=env)
         with tempfile.TemporaryDirectory(prefix='ft-perf-cocos-apps-') as temporary:
             result_path = Path(temporary) / 'result.json'
             self.invoke(['xcrun', 'devicectl', '--timeout', '30', '--json-output', str(result_path),
-                         *arguments], timeout=timeout)
+                         *arguments], timeout=timeout, env=env)
             document = read_json(result_path)
-            if document.get('info', {}).get('outcome') != 'success':
-                raise RunError('CoreDevice returned an unsuccessful JSON result')
-            result = document.get('result')
-            if not isinstance(result, dict):
-                raise RunError('CoreDevice returned an unsupported JSON result')
-            return result
+            if document.get('info', {}).get('outcome') != 'success' or not isinstance(document.get('result'), dict):
+                raise RunError('CoreDevice returned an unsupported or unsuccessful JSON result')
+            return document['result']
 
-    def app_installed(self):
-        apps = self.json_call('device', 'info', 'apps', '--device', self.identifier,
-                              '--bundle-id', BUNDLE).get('apps')
-        if (not isinstance(apps, list)
-                or any(not isinstance(app, dict) or app.get('bundleIdentifier') != BUNDLE for app in apps)):
-            raise RunError('Unexpected iOS app inventory; refusing a fresh-install operation')
-        return bool(apps)
+    def transfer(self, direction, source, destination):
+        self.json_call('device', 'copy', direction, '--device', self.identifier,
+                       '--domain-type', 'appDataContainer', '--domain-identifier', BUNDLE,
+                       '--source', str(source), '--destination', str(destination), timeout=180)
+
+    def current_process(self):
+        if not self.executable:
+            raise RunError('Cocos executable identity is unavailable')
+        result = self.json_call('device', 'info', 'processes', '--device', self.identifier,
+                               '--search', self.executable)
+        rows = result.get('runningProcesses')
+        if not isinstance(rows, list):
+            raise RunError('Unsupported iOS process inventory; refusing to replace a process')
+        # The server filters by executable text; any match prevents an unowned launch.
+        ids = []
+        for row in rows:
+            pid = row.get('processIdentifier') if isinstance(row, dict) else None
+            if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+                raise RunError('Unsupported iOS process identity; refusing to replace a process')
+            ids.append(str(pid))
+        return ' '.join(sorted(ids))
+
+    def require_idle(self):
+        if self.current_process():
+            raise RunError('Cocos app is already running; retain its uploader and finish the owned run first')
 
     def prepare(self, profile, gate, app, output, fresh_install=False):
+        if fresh_install:
+            raise RunError('Fresh installation cannot preserve pending SDK storage')
+        if self.prepared:
+            return
         app = Path(app)
-        try:
-            info = plistlib.loads((app / 'Info.plist').read_bytes())
-        except (OSError, ValueError) as error:
-            raise RunError('iOS execution requires a built physical-device .app') from error
+        info = plistlib.loads((app / 'Info.plist').read_bytes())
         if info.get('CFBundleIdentifier') != BUNDLE or info.get('DTPlatformName') != 'iphoneos':
             raise RunError('Expected the signed physical-device Cocos app')
-        if not (app / 'embedded.mobileprovision').is_file():
-            raise RunError('The iOS .app has no embedded provisioning profile')
+        self.executable = info.get('CFBundleExecutable')
+        if not self.executable or not (app / self.executable).is_file() or not (app / 'embedded.mobileprovision').is_file():
+            raise RunError('The iOS app is missing its executable or provisioning profile')
         self.invoke(['codesign', '--verify', '--deep', '--strict', str(app)], timeout=30)
-        if fresh_install and self.app_installed():
-            self.invoke(['xcrun', 'devicectl', 'device', 'process', 'launch', '--device', self.identifier,
-                         '--terminate-existing', BUNDLE])
-            time.sleep(1)
-            inventory = self.json_call('device', 'info', 'files', '--device', self.identifier,
-                                       '--domain-type', 'appDataContainer', '--domain-identifier', BUNDLE,
-                                       '--subdirectory', 'Documents', '--recurse')
-            device_run_ids = extract_run_ids(inventory)
-            backup = Path(output) / 'history-before-reinstall'
-            try:
-                self.transfer('from', 'Documents', backup)
-            except RunError as error:
-                raise RunError('Could not back up iOS run history; refusing to uninstall') from error
-            verify_history_backup(backup, device_run_ids)
-            self.invoke(['xcrun', 'devicectl', 'device', 'uninstall', 'app', '--device', self.identifier, BUNDLE],
-                        timeout=120)
-        self.invoke(['xcrun', 'devicectl', 'device', 'install', 'app', '--device', self.identifier, str(app)], timeout=300)
-        self.invoke(['xcrun', 'devicectl', 'device', 'process', 'launch', '--device', self.identifier,
-                     '--terminate-existing', BUNDLE])
-        time.sleep(1)
-        staged = write_staged_profile(profile, Path(output))
+        self.require_idle()
+        apps = self.json_call('device', 'info', 'apps', '--device', self.identifier, '--bundle-id', BUNDLE).get('apps')
+        if not isinstance(apps, list):
+            raise RunError('Unsupported iOS app inventory')
+        if apps:
+            require_settled_history(self)
+        self.json_call('device', 'install', 'app', '--device', self.identifier, str(app), timeout=300)
+        self.prepared = True
+
+    def stage(self, profile, gate, run_spec, output):
+        self.require_idle()
+        staged = write_staged_profile(profile, Path(output), run_spec)
         self.transfer('to', staged, IOS_ROOT + '/next-case.json')
+        # A pending marker deliberately replaces an older gate only in the active
+        # configuration slot. Historical run evidence is never touched.
+        if gate is None:
+            gate = Path(output) / 'ios-gate.json'
+            gate.write_text(json.dumps({'schema_version': 1, 'status': 'pending', 'platform': 'ios'}) + '\n')
         self.transfer('to', gate, IOS_ROOT + '/ios-gate.json')
 
     def snapshot(self):
@@ -292,7 +374,7 @@ class IOSAdapter:
     def summaries(self):
         inventory = self.json_call('device', 'info', 'files', '--device', self.identifier,
                                    '--domain-type', 'appDataContainer', '--domain-identifier', BUNDLE,
-                                   '--subdirectory', IOS_ROOT, '--recurse')
+                                   '--subdirectory', 'Documents', '--recurse')
         run_ids = extract_run_ids(inventory)
         with tempfile.TemporaryDirectory(prefix='ft-perf-cocos-summaries-') as temporary:
             for identifier in run_ids:
@@ -302,28 +384,47 @@ class IOSAdapter:
                 path = Path(temporary) / f'{identifier}.json'
                 try:
                     self.transfer('from', f'{IOS_ROOT}/{identifier}/summary.json', path)
-                    value = read_json(path, 65536)
-                except (OSError, ValueError, RunError):
+                except RuntimeError:
+                    self._summary_cache[identifier] = {'run_id': identifier, 'status': 'running'}
                     continue
-                if value.get('run_id') == identifier and value.get('status') in ('running', *TERMINAL):
-                    self._summary_cache[identifier] = value
+                value = read_json(path, 65536)
+                if value.get('run_id') != identifier or value.get('status') not in ('running', *TERMINAL):
+                    raise RunError('Existing Cocos run has invalid ownership evidence')
+                self._summary_cache[identifier] = value
         return dict(self._summary_cache)
 
+    def read_run(self, identifier):
+        with tempfile.TemporaryDirectory(prefix='ft-perf-cocos-run-') as temporary:
+            path = Path(temporary) / 'run.json'
+            self.transfer('from', f'{IOS_ROOT}/{identifier}/run.json', path)
+            return read_json(path)
+
     def launch(self, run_spec, runtime):
-        environment = {key: value for key, value in os.environ.items()
-                       if not key.startswith(('DEVICECTL_CHILD_', 'SIMCTL_CHILD_', 'FT_PERF_'))}
-        for key, value in runtime.items():
-            if key.startswith('FT_PERF_') and value:
-                environment['DEVICECTL_CHILD_' + key] = value
-        environment['DEVICECTL_CHILD_FT_PERF_LAUNCH_ID'] = run_spec['launch_id']
-        command = ['xcrun', 'devicectl', 'device', 'process', 'launch', '--device', self.identifier,
-                   '--terminate-existing', BUNDLE, '--', '--autostart']
+        self.require_idle()
+        from device_runner import launch_environment
+        environment = launch_environment({**os.environ, **runtime}, run_spec['launch_id'], False)
+        if runtime.get('FT_PERF_PROCESS_BOUNDARY'):
+            environment['DEVICECTL_CHILD_FT_PERF_PROCESS_BOUNDARY'] = runtime['FT_PERF_PROCESS_BOUNDARY']
+        command = ['device', 'process', 'launch', '--device', self.identifier, BUNDLE, '--', '--autostart']
         if run_spec['mode'] == 'full':
             command.append('--full-comparison')
         else:
             command += ['--scenario', run_spec['scenario'], '--replay', 'on' if run_spec['replay_enabled'] else 'off',
                         '--baseline-rate', str(run_spec['baseline_rate'])]
-        self.invoke(command, env=environment)
+        result = self.json_call(*command, env=environment)
+        process = result.get('process') or {}
+        pid = process.get('processIdentifier')
+        if type(pid) is not int or pid <= 0:
+            raise RunError('iOS launch did not return an owned process identifier; collect the retained run')
+        self.owned_process = str(pid)
+
+    def finish_owned(self):
+        current = self.current_process()
+        if current and (not self.owned_process or current != self.owned_process):
+            raise RunError('Cocos process ownership changed; refusing to stop it')
+        if current:
+            self.json_call('device', 'process', 'terminate', '--device', self.identifier, '--pid', current)
+        self.owned_process = None
 
     def pull(self, run_ids, output):
         temporary, destination = self.snapshot()
@@ -342,6 +443,138 @@ class IOSAdapter:
         finally:
             temporary.cleanup()
 
+
+class IOSSimulatorAdapter(IOSAdapter):
+    """Only Cocos container/launch details extend the native simulator tools."""
+    def __init__(self, identifier):
+        super().__init__(identifier)
+        self.run_root = None
+
+    def command(self, *arguments, env=None):
+        from simulator_runner import command
+        return command('xcrun', 'simctl', *arguments, env=env)
+
+    def current_process(self):
+        rows = self.command('spawn', self.identifier, 'launchctl', 'list').splitlines()
+        ids = []
+        for line in rows:
+            cells = line.split()
+            if len(cells) >= 3 and ('UIKitApplication:' + BUNDLE + '[') in cells[-1]:
+                if cells[0] != '-' and not cells[0].isdigit():
+                    raise RunError('Unsupported simulator process inventory')
+                if cells[0].isdigit():
+                    ids.append(cells[0])
+        return ' '.join(sorted(ids))
+
+    def prepare(self, profile, gate, app, output, fresh_install=False):
+        if fresh_install:
+            raise RunError('Fresh installation cannot preserve pending SDK storage')
+        if self.prepared:
+            return
+        from simulator_runner import installed_apps
+        app = Path(app)
+        info = plistlib.loads((app / 'Info.plist').read_bytes())
+        if info.get('CFBundleIdentifier') != BUNDLE or info.get('DTPlatformName') != 'iphonesimulator':
+            raise RunError('Expected a Cocos iOS simulator app')
+        executable = info.get('CFBundleExecutable')
+        if not executable or not (app / executable).is_file():
+            raise RunError('Cocos iOS simulator app is missing its executable')
+        self.require_idle()
+        if BUNDLE in installed_apps(self.identifier):
+            container = Path(self.command('get_app_container', self.identifier, BUNDLE, 'data'))
+            self.run_root = container / IOS_ROOT
+            require_settled_history(self)
+        self.command('install', self.identifier, str(app))
+        container = Path(self.command('get_app_container', self.identifier, BUNDLE, 'data'))
+        self.run_root = container / IOS_ROOT
+        self.run_root.mkdir(parents=True, exist_ok=True)
+        self.prepared = True
+
+    def stage(self, profile, gate, run_spec, output):
+        self.require_idle()
+        staged = write_staged_profile(profile, Path(output), run_spec)
+        shutil.copyfile(staged, self.run_root / 'next-case.json')
+        if gate:
+            shutil.copyfile(gate, self.run_root / 'ios-gate.json')
+        else:
+            (self.run_root / 'ios-gate.json').unlink(missing_ok=True)
+
+    def summaries(self):
+        if self.run_root is None or not self.run_root.exists():
+            return {}
+        result = {}
+        for path in self.run_root.iterdir():
+            if not path.is_dir() or not RUN_ID.fullmatch(path.name):
+                continue
+            summary = (read_json(path / 'summary.json', 65536) if (path / 'summary.json').is_file()
+                       else {'run_id': path.name, 'status': 'running'})
+            if summary.get('run_id') != path.name:
+                raise RunError('Existing Cocos run has invalid ownership evidence')
+            result[path.name] = summary
+        return result
+
+    def read_run(self, identifier):
+        return read_json(self.run_root / identifier / 'run.json')
+
+    def launch(self, run_spec, runtime):
+        self.require_idle()
+        from simulator_runner import launch_environment
+        environment = launch_environment({**os.environ, **runtime}, run_spec['launch_id'], False)
+        if runtime.get('FT_PERF_PROCESS_BOUNDARY'):
+            environment['SIMCTL_CHILD_FT_PERF_PROCESS_BOUNDARY'] = runtime['FT_PERF_PROCESS_BOUNDARY']
+        output = self.command('launch', self.identifier, BUNDLE, '--autostart',
+                              '--scenario', run_spec['scenario'],
+                              '--replay', 'on' if run_spec['replay_enabled'] else 'off',
+                              '--baseline-rate', str(run_spec['baseline_rate']), env=environment)
+        match = re.fullmatch(re.escape(BUNDLE) + r': ([1-9][0-9]*)', output)
+        if not match:
+            raise RunError('Simulator launch did not return an owned PID; collect the retained run')
+        self.owned_process = match.group(1)
+
+    def finish_owned(self):
+        current = self.current_process()
+        if current and (not self.owned_process or current != self.owned_process):
+            raise RunError('Cocos process ownership changed; refusing to stop it')
+        if current:
+            self.command('terminate', self.identifier, BUNDLE)
+        self.owned_process = None
+
+    def pull(self, run_ids, output):
+        root = Path(output) / 'runs'
+        root.mkdir(parents=True, exist_ok=True)
+        paths = []
+        for identifier in run_ids:
+            source = self.run_root / identifier
+            destination = root / identifier
+            if not (source / 'run.json').is_file() or not (source / 'summary.json').is_file():
+                raise RunError('Simulator run export is incomplete')
+            shutil.copytree(source, destination)
+            paths.append(destination)
+        return paths
+
+
+def require_settled_history(adapter):
+    from upload_settlement import require_settled_upload
+    summaries = adapter.summaries()
+    for identifier, summary in summaries.items():
+        require_settled_upload(adapter.read_run(identifier), summary)
+    return max(summaries) if summaries else None
+
+
+def require_single_virtual_device(platform, selected, *, invoke=invoke):
+    """Read-only inventory: never boot, create, stop or switch a virtual target."""
+    android = invoke(['adb', 'devices']) if shutil.which('adb') else ''
+    android_ids = [row.split()[0] for row in android.splitlines()
+                   if len(row.split()) >= 2 and row.split()[0].startswith('emulator-')
+                   and row.split()[1] in ('device', 'offline')]
+    ios = json.loads(invoke(['xcrun', 'simctl', 'list', 'devices', 'booted', '--json'])) if sys.platform == 'darwin' else {'devices': {}}
+    ios_ids = [device['udid'] for devices in ios['devices'].values() for device in devices
+               if device.get('state') == 'Booted']
+    if len(android_ids) + len(ios_ids) > 1:
+        raise RunError('More than one virtual device is active; keep one existing virtual device active before running')
+    active = android_ids if platform == 'android' else ios_ids
+    if selected not in active:
+        raise RunError('The selected existing virtual device must already be active')
 
 def read_json(path, limit=8 * 1024 * 1024):
     path = Path(path)
@@ -363,9 +596,16 @@ def validate_gate(path):
     return gate
 
 
-def write_staged_profile(profile, output):
+def write_staged_profile(profile, output, run_spec=None):
     value = copy.deepcopy(profile)
     value.pop('execution', None)
+    if run_spec is not None:
+        value['execution'] = {
+            'scenario': run_spec['scenario'], 'native_platform': run_spec['native_platform'],
+            'replay_enabled': run_spec['scenario'] != 'baseline' and run_spec['replay_enabled'],
+            'baseline_rate_per_second': run_spec['baseline_rate'],
+            **{key: run_spec[key] for key in ('matrix_case_id', 'baseline_run_id', 'replay_control_run_id', 'process_boundary')
+               if run_spec.get(key)}}
     validate(value)
     path = Path(output) / 'next-case.json'
     contents = json.dumps(value, indent=2, ensure_ascii=False) + '\n'
@@ -380,16 +620,26 @@ def profile_identity(profile):
     value.pop('execution', None)
     value.pop('configuration_only', None)
     value.pop('replay_enabled', None)
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    def canonical(item):
+        if isinstance(item, dict):
+            return {key: canonical(child) for key, child in item.items()}
+        if isinstance(item, list):
+            return [canonical(child) for child in item]
+        # The JavaScript host serializes 100% sampling as 1, whereas Python's
+        # percentage adapter produces 1.0. These are the same JSON number.
+        if type(item) is float and item.is_integer():
+            return int(item)
+        return item
+    return hashlib.sha256(json.dumps(canonical(value), sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def runtime_environment(run_spec, source):
+def runtime_environment(run_spec, source, *, allow_fixture=False):
     keys = ('FT_PERF_DATAKIT_URL', 'FT_PERF_RUM_APP_ID', 'FT_PERF_HTTP_URL', 'FT_PERF_HTTP_WORKLOAD_ID')
     result = {key: source[key] for key in keys if source.get(key)}
     for key in ('FT_PERF_HTTP_URL', 'FT_PERF_DATAKIT_URL'):
         if result.get(key) and (urlparse(result[key]).scheme not in ('http', 'https') or not urlparse(result[key]).hostname):
             raise RunError(f'{key} must be an HTTP(S) URL')
-    if not result.get('FT_PERF_HTTP_URL') or not result.get('FT_PERF_HTTP_WORKLOAD_ID'):
+    if not allow_fixture and (not result.get('FT_PERF_HTTP_URL') or not result.get('FT_PERF_HTTP_WORKLOAD_ID')):
         raise RunError('FT_PERF_HTTP_URL and FT_PERF_HTTP_WORKLOAD_ID are required')
     sdk_required = run_spec['mode'] == 'full' or run_spec['scenario'] != 'baseline'
     if sdk_required and (not result.get('FT_PERF_DATAKIT_URL') or not result.get('FT_PERF_RUM_APP_ID')):
@@ -407,7 +657,7 @@ def verify_collected(paths, run_spec):
         summary = read_json(Path(path) / 'summary.json')
         identifier = run.get('run_id')
         if (not isinstance(identifier, str) or identifier in identifiers or summary.get('run_id') != identifier
-                or summary.get('status') != 'completed'
+                or summary.get('status') not in TERMINAL
                 or run.get('host_launch_id') != run_spec['launch_id']
                 or summary.get('host_launch_id') != run_spec['launch_id']):
             raise RunError('Collected run identity or completion status is invalid')
@@ -429,6 +679,9 @@ def verify_collected(paths, run_spec):
                 or run.get('requested_config', {}).get('replay_enabled') is not expected_replay
                 or run.get('config', {}).get('rate_per_second') != expected_rate):
             raise RunError('Collected single run does not match the requested scenario')
+        for key in ('matrix_case_id', 'baseline_run_id', 'replay_control_run_id'):
+            if run.get(key) != run_spec.get(key):
+                raise RunError('Collected single run has a different comparison identity: ' + key)
         return
     cases = {}
     pattern = re.compile(r'^(full-\d+-[a-f0-9]+)-r(\d+)-(light|medium)-(baseline|sdk|replay)$')
@@ -496,15 +749,16 @@ def build_run_spec(profile, args):
     if profile.get('platform') != 'cocos':
         raise RunError('Expected a Cocos profile')
     work = profile['workload']
-    if args.full_comparison:
+    if args.mode == 'compare':
         expected = work['repetitions'] * (6 if profile['sdk_config'].get('replay') else 4)
         mode = 'full'
     else:
         expected = 1
         mode = 'single'
-    # Each phase can retain requests until the 5 s XHR timeout; the SDK drain
-    # then adds 3 s. Keep separate host/polling slack after the per-case budget.
-    per_case = work['warmup_seconds'] + work['duration_seconds'] + 5 + 5 + 3
+    # Use the native settlement collection budget, including producer shutdown
+    # and queue observation. A fixed short tail cannot establish settlement.
+    from upload_boundary import collection_budget
+    per_case = collection_budget(work)
     estimated = expected * per_case + max(0, expected - 1) * work['cooldown_seconds'] + max(60, expected * 2)
     wait = args.wait_seconds if args.wait_seconds is not None else estimated
     if not 1 <= wait <= 604800:
@@ -516,7 +770,7 @@ def build_run_spec(profile, args):
     if not 1 <= baseline_rate <= 500:
         raise RunError('baseline-rate must be 1–500')
     return {'mode': mode, 'native_platform': args.platform, 'scenario': args.scenario or 'sdk_light',
-            'replay_enabled': args.replay != 'off', 'baseline_rate': baseline_rate,
+            'replay_enabled': args.replay if type(args.replay) is bool else args.replay != 'off', 'baseline_rate': baseline_rate,
             'expected_cases': expected, 'wait_seconds': wait, 'fresh_install': args.fresh_install,
             'launch_id': str(uuid.uuid4()), 'repetitions': work['repetitions'],
             'profile_replay': bool(profile['sdk_config'].get('replay')),
@@ -525,11 +779,14 @@ def build_run_spec(profile, args):
 
 
 def run_workflow(adapter, run_spec, profile, gate, app, output, runtime,
-                 reporter, clock=time.monotonic, sleeper=time.sleep):
+                 reporter, clock=time.monotonic, sleeper=time.sleep, prepared=False):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
-    adapter.prepare(profile=profile, gate=gate, app=app, output=output,
-                    fresh_install=run_spec['fresh_install'])
+    if not prepared:
+        adapter.prepare(profile=profile, gate=gate, app=app, output=output,
+                        fresh_install=run_spec['fresh_install'])
+    if hasattr(adapter, 'stage'):
+        adapter.stage(profile, gate, run_spec, output)
     previous = set(adapter.summaries())
     adapter.launch(run_spec, runtime)
     deadline = clock() + run_spec['wait_seconds']
@@ -538,25 +795,86 @@ def run_workflow(adapter, run_spec, profile, gate, app, output, runtime,
         summaries = adapter.summaries()
         fresh = {identifier: summary for identifier, summary in summaries.items()
                  if identifier not in previous and summary.get('host_launch_id') == run_spec['launch_id']}
-        unsuccessful = [(identifier, summary.get('status')) for identifier, summary in fresh.items()
-                        if summary.get('status') in ('failed', 'stopped', 'interrupted')]
-        if unsuccessful:
-            identifier, status = unsuccessful[0]
-            raise RunError(f'Run {identifier} ended with status {status}')
-        selected = sorted(identifier for identifier, summary in fresh.items() if summary.get('status') == 'completed')
+        selected = sorted(identifier for identifier, summary in fresh.items() if summary.get('status') in TERMINAL)
         if len(selected) == run_spec['expected_cases']:
             break
         if len(selected) > run_spec['expected_cases']:
             raise RunError('More runs completed than the requested mode expected')
+        owned = getattr(adapter, 'owned_process', None)
+        if owned and hasattr(adapter, 'current_process'):
+            current = adapter.current_process()
+            if current != owned:
+                reason = 'exited' if not current else 'was replaced'
+                raise RunError(f'Owned Cocos process {reason} before terminal export; preserve storage and startup logs')
         sleeper(1)
     else:
         raise RunError(f'Run did not finish before timeout; completed {len(selected)}/{run_spec["expected_cases"]} cases')
     paths = adapter.pull(selected, output)
     verify_collected(paths, run_spec)
     report = reporter(paths, output, run_spec['mode'] == 'full')
-    return {'status': 'completed', 'mode': run_spec['mode'], 'launch_id': run_spec['launch_id'],
+    from upload_settlement import require_settled_upload
+    settled = True
+    reasons = []
+    for path in paths:
+        try:
+            require_settled_upload(read_json(path / 'run.json'), read_json(path / 'summary.json'))
+        except RuntimeError as error:
+            settled = False
+            reasons.append(str(error))
+    if settled and hasattr(adapter, 'finish_owned'):
+        adapter.finish_owned()
+    summary = read_json(paths[-1] / 'summary.json')
+    return {'status': summary['status'], 'mode': run_spec['mode'], 'launch_id': run_spec['launch_id'],
+            'workload_status': summary.get('workload_status', summary['status']),
+            'upload_completion': summary.get('upload_completion'),
+            'sdk_storage_retained': True, 'upload_settled': settled,
+            'continuation_blocked_reasons': reasons,
+            'run_dir': str(paths[0]) if len(paths) == 1 else None,
             'run_dirs': [str(path) for path in paths],
             'report': str(report) if report is not None else None}
+
+
+def collect_case(adapter, args, profile, gate, source_environment, *, prepared=True):
+    """Shared scheduler callback: collection succeeds even when delivery blocks."""
+    run_spec = build_run_spec(profile, args)
+    if run_spec['mode'] != 'single':
+        raise RunError('Host collection executes one owned process per case')
+    for field, variable in (('matrix_case_id', 'FT_PERF_MATRIX_CASE_ID'),
+                            ('baseline_run_id', 'FT_PERF_BASELINE_RUN_ID'),
+                            ('replay_control_run_id', 'FT_PERF_REPLAY_CONTROL_RUN_ID')):
+        if source_environment.get(variable):
+            run_spec[field] = source_environment[variable]
+    if gate:
+        run_spec['gate_digest'] = validate_gate(gate)['evidence_digest']
+    runtime = runtime_environment(run_spec, source_environment)
+    previous_run_id = require_settled_history(adapter)
+    boundary = {'version': 1, 'policy': 'settled_preserved_process_v1',
+                'history_settled': True, 'previous_run_id': previous_run_id,
+                'launch_id': run_spec['launch_id'], 'sdk_storage_retained': True}
+    run_spec['process_boundary'] = boundary
+    runtime['FT_PERF_PROCESS_BOUNDARY'] = json.dumps(boundary)
+    directory = args.output / run_spec['launch_id']
+    directory.mkdir(parents=True, exist_ok=False)
+    write_resolution(directory, args.resolution)
+    checkpoint = {'launch_id': run_spec['launch_id'], 'device_id': args.device,
+                  'platform': args.platform, 'framework': 'cocos', 'target': args.target,
+                  'mode': 'single', 'scenario': run_spec['scenario'],
+                  'process_boundary': boundary, 'status': 'launch_requested'}
+    (directory / 'launch.json').write_text(json.dumps(checkpoint, indent=2) + '\n')
+    try:
+        result = run_workflow(adapter, run_spec, profile, gate, args.app, directory, runtime,
+                              generate_reports, prepared=prepared)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+        checkpoint.update(status='awaiting_collection', reason=str(error), sdk_storage_retained=True)
+        (directory / 'launch.json').write_text(json.dumps(checkpoint, indent=2) + '\n')
+        raise
+    result.update(device_id=args.device, native_platform=args.platform, framework='cocos',
+                  performance_eligible=False, process_boundary=boundary)
+    (directory / 'launch.json').write_text(json.dumps({**checkpoint, **result}, indent=2) + '\n')
+    (directory / 'execution.json').write_text(json.dumps(result, indent=2) + '\n')
+    print(json.dumps(result, indent=2))
+    # The scheduler checks settlement independently after retaining this run_dir.
+    return 0
 
 
 def main(argv=None, shared=False):
@@ -574,7 +892,7 @@ def main(argv=None, shared=False):
         profile, evidence = resolve_profile(args)
         if args.mode == 'matrix':
             from plan_matrix import build_plan, write_plan
-            matrix, profiles = build_plan(profile, args.suite, platforms=(args.platform,))
+            matrix, profiles = build_plan(profile, args.suite, platforms=(args.platform,), tiers=args.tiers)
             directory = (args.output or ROOT / 'perf-results/cocos').resolve() / (
                 time.strftime('%Y%m%d-%H%M%S') + '-' + args.suite + '-' + uuid.uuid4().hex[:6])
             manifest = write_plan(directory, matrix, profiles)
@@ -582,22 +900,61 @@ def main(argv=None, shared=False):
             print(manifest)
             return 0
         run_spec = build_run_spec(profile, args)
-        if not args.device or not args.app or not args.ios_gate:
-            raise RunError('device, app and ios-gate are required to run tests')
-        app = args.app.resolve(); gate = args.ios_gate.resolve()
-        if not app.exists() or not gate.is_file():
-            raise RunError('app and ios-gate must exist')
-        gate_document = validate_gate(gate)
-        run_spec['gate_digest'] = gate_document['evidence_digest']
-        runtime = runtime_environment(run_spec, os.environ)
-        directory = (args.output or ROOT / 'perf-results/cocos').resolve() / (time.strftime('%Y%m%d-%H%M%S') + '-' + args.platform + '-' + uuid.uuid4().hex[:6])
+        if not args.device or not args.app:
+            raise RunError('device and app are required to run tests')
+        args.app = args.app.resolve()
+        if not args.app.exists():
+            raise RunError('app must exist')
+        gate = args.ios_gate.resolve() if args.ios_gate else None
+        if gate:
+            validate_gate(gate)
+        local_fixture = args.platform == 'android' or args.target == 'simulator'
+        runtime_environment(run_spec, os.environ, allow_fixture=local_fixture)
+        directory = (args.output or ROOT / 'perf-results/cocos').resolve() / (
+            time.strftime('%Y%m%d-%H%M%S') + '-' + args.platform + '-' + uuid.uuid4().hex[:6])
         write_resolution(directory, evidence)
-        adapter = AndroidAdapter(args.device, target=args.target) if args.platform == 'android' else IOSAdapter(args.device)
-        result = run_workflow(adapter, run_spec, profile, gate, app, directory, runtime, generate_reports)
-        (directory / 'execution.json').write_text(json.dumps({**result, 'native_platform': args.platform,
-            'expected_cases': run_spec['expected_cases'], 'performance_eligible': False}, indent=2) + '\n')
-        print(json.dumps(result, indent=2)); return 0
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, RunError, KeyboardInterrupt) as error:
+        args.resolution = evidence
+        args.output = directory
+        from android_runner import device_lock as android_lock, device_fixture
+        from simulator_runner import resolve_device, device_lock as simulator_lock
+        if args.platform == 'ios' and args.target == 'simulator':
+            args.device = resolve_device(args.device)
+        adapter = (AndroidAdapter(args.device, target=args.target) if args.platform == 'android' else
+                   IOSSimulatorAdapter(args.device) if args.target == 'simulator' else IOSAdapter(args.device))
+        lock = android_lock(args.device) if args.platform == 'android' else simulator_lock(args.device)
+        # Shared native locks protect the target; the extra lock serializes Cocos
+        # virtual sessions across both operating systems on this machine.
+        session_lock = android_lock('cocos-single-virtual-session') if args.target == 'simulator' else nullcontext()
+        with session_lock, lock:
+            if args.target == 'simulator':
+                require_single_virtual_device(args.platform, args.device)
+            adapter.prepare(profile, gate, args.app, directory, fresh_install=args.fresh_install)
+            if args.mode == 'compare':
+                from preserved_compare import execute_compare, cocos_cases
+                callback = lambda child, selected_profile, source_environment: collect_case(
+                    adapter, child, selected_profile, gate, source_environment)
+                if args.platform == 'android':
+                    fixture_context = lambda path: device_fixture(args.device, path)
+                elif args.target == 'simulator':
+                    fixture_context = None  # Shared loopback HTTP fixture.
+                else:
+                    fixture_context = lambda _path: nullcontext(runtime_environment(run_spec, os.environ))
+                return execute_compare(args, profile, callback,
+                                       fixture_context=fixture_context, case_factory=cocos_cases)
+            if local_fixture and not (os.environ.get('FT_PERF_HTTP_URL') and os.environ.get('FT_PERF_HTTP_WORKLOAD_ID')):
+                if args.platform == 'android':
+                    fixture = device_fixture(args.device, directory / 'http-workload.jsonl')
+                else:
+                    from http_fixture import workload_fixture
+                    fixture = workload_fixture(directory / 'http-workload.jsonl')
+            else:
+                fixture = nullcontext({})
+            with fixture as fields:
+                collect_case(adapter, args, profile, gate, {**os.environ, **fields})
+            latest = next(directory.glob('*/execution.json'))
+            result = read_json(latest)
+            return 0 if result['upload_settled'] and result['workload_status'] == 'completed' else 1
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, RuntimeError, KeyboardInterrupt) as error:
         result = {'status': 'needs_attention', 'reason': str(error), 'output': str(directory) if directory else None}
         if directory and directory.exists():
             (directory / 'execution.json').write_text(json.dumps(result, indent=2) + '\n')

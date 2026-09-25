@@ -5,6 +5,7 @@
 #import "PerfComparison.h"
 #import "RunStore.h"
 #import "SDKAdapter.h"
+#import "PerfSDKUploadMonitor.h"
 
 @interface PerfReportCoreTests : XCTestCase
 @end
@@ -233,7 +234,7 @@
 @interface PerfRunner (UploadBoundaryTests)
 - (void)finish:(NSString *)status;
 @end
-@interface SDKAdapter (UploadObserverTests)
+@interface PerfSDKUploadMonitor (UploadObserverTests)
 + (BOOL)observesUploadPath:(NSString *)path;
 - (void)observeUploadResponse:(NSHTTPURLResponse *)response data:(NSData *)data error:(NSError *)error;
 @end
@@ -294,14 +295,14 @@
     [NSFileManager.defaultManager removeItemAtURL:parent error:nil];
 }
 - (void)testUploadObserverExcludesConfigurationFetches {
-    XCTAssertFalse([SDKAdapter observesUploadPath:@"/v1/datakit/pull"]);
-    XCTAssertFalse([SDKAdapter observesUploadPath:@"/v1/env_variable"]);
+    XCTAssertFalse([PerfSDKUploadMonitor observesUploadPath:@"/v1/datakit/pull"]);
+    XCTAssertFalse([PerfSDKUploadMonitor observesUploadPath:@"/v1/env_variable"]);
     for (NSString *path in @[@"/v1/write/logging", @"/v1/write/rum", @"/v1/write/rum/replay", @"/v1/write/rum/replay_assets", @"/v1/check/rum/replay_assets"])
-        XCTAssertTrue([SDKAdapter observesUploadPath:path]);
-    XCTAssertTrue([SDKAdapter observesUploadPath:nil]);
+        XCTAssertTrue([PerfSDKUploadMonitor observesUploadPath:path]);
+    XCTAssertTrue([PerfSDKUploadMonitor observesUploadPath:nil]);
 }
 - (void)testUploadObserverSeparatesRecoveredRetriesFromDiscardedResponses {
-    SDKAdapter *adapter = [SDKAdapter new];
+    PerfSDKUploadMonitor *adapter = [PerfSDKUploadMonitor new];
     NSURL *url = [NSURL URLWithString:@"http://localhost/v1/write/logging"];
     [adapter observeUploadResponse:nil data:nil error:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorTimedOut userInfo:nil]];
     for (NSNumber *code in @[@403, @429, @503, @200]) {

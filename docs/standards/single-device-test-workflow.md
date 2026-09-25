@@ -1,8 +1,8 @@
-# Single-device native performance test design
+# Single-device native and Cocos performance test design
 
 Date: 2026-09-25
 Status: implementation design, not runtime acceptance evidence.
-Owner: shared performance runner, with native iOS and Android adapters.
+Owner: shared performance runner, with native iOS/Android adapters and Cocos hosts.
 Lifecycle: maintained, Git-tracked workflow design; implementation status remains explicit.
 
 ## User constraint and scope
@@ -10,7 +10,10 @@ Lifecycle: maintained, Git-tracked workflow design; implementation status remain
 Use one existing device for an entire platform test session. Never create, clone,
 erase, uninstall, or switch devices to get past pending SDK uploads. iOS and
 Android use their own existing device; measurements from different operating
-systems are not pooled. Execute cases serially, including repetitions.
+systems are not pooled. Execute cases serially, including repetitions. At most
+one virtual device may be running across both operating systems at a time. The
+Cocos runner checks this condition before its virtual-device session; select only
+an existing device. A process restart never authorizes creating a device.
 
 The [shared standard](performance-project-standard.md) remains authoritative, especially sections 4–6. This design
 selects a conservative queue-settlement gate for scheduling exploratory tests.
@@ -18,8 +21,8 @@ Observed empty queues do not establish backend ingestion or clean disk caches.
 
 ## Experiment
 
-The report has three scenario groups: baseline, sdk_light, sdk_medium. Each
-repetition has four cases, because baseline must match the SDK case's load.
+The native report has three scenario groups: baseline, sdk_light, sdk_medium.
+Each native repetition has four cases, because baseline must match the SDK case's load.
 
 | Order | Scenario | Producer rate | SDK state | Comparison |
 | --- | --- | --- | --- | --- |
@@ -38,6 +41,30 @@ Use 10 seconds warmup, 60 seconds measured work, up to 120 seconds drain, and 15
 seconds cooldown by default. Start validation with one repetition; retain the
 standard three repetitions for repeated experiments. These are pilot durations,
 not accuracy guarantees. Fixed baseline-first order remains a reported limitation.
+
+### Cocos case composition
+
+Cocos uses the same load levels and lifecycle, adding an explicit Replay control
+at each rate. One repetition runs the following six cases, each in a new process
+on the same existing device and installation:
+
+| Rate | Cases in order | Explicit comparisons |
+| --- | --- | --- |
+| light, default 20/s | baseline → SDK with Replay off → SDK with Replay on | SDK/off versus its baseline; Replay/on versus SDK/off |
+| medium, default 80/s | baseline → SDK with Replay off → SDK with Replay on | SDK/off versus its baseline; Replay/on versus SDK/off |
+
+Thus two rates × three configurations × three default repetitions yield 18
+Cocos cases. Requested settings and controlled workload contents must match
+within each declared pair. A Replay difference is not a native-versus-Cocos
+bridge overhead estimate. The Cocos engine executes one producer thread with
+explicit logical lanes; do not label those lanes as native producer threads.
+
+Cocos exploratory execution can proceed while iOS G1 is pending. Supplying a
+G1 file invokes validation of that file; strict acceptance registration continues
+to require its documented evidence. The run records the absence of verified
+acceptance and remains exploratory. The broader matrix suite still uses its
+explicit plan/stage/register workflow; compare execution does not imply all
+suite variants or resume/recovery paths are implemented.
 
 ## Device and process ownership
 
@@ -84,6 +111,45 @@ Record execution, measurement, delivery and verdict independently. Queue
 settlement may permit the next process but leaves delivery `unknown` without an
 ingestion receipt. Do not promise every event reached the backend merely because
 the queue is empty. Missing observations remain null with a reason.
+
+## Shared native collection
+
+Framework adapters reuse the operating-system implementation for process resources,
+SDK self-monitoring and upload settlement. Android shares `NativeResourceProbe`,
+`NativeSdkMonitor` and `NativeUploadDrain`; iOS shares `PerfSystemMetrics`,
+`PerfSDKDiagnostics` and `PerfSDKUploadMonitor`. Native app wrappers retain their
+existing entry points. Cocos owns only its bridge lifecycle and engine/scene/
+Replay capture metrics, which are additions to the same exported run.
+
+The iOS integration selects GuanceSDK `1.6.8-alpha.8` with Agent, FTSessionReplay
+and Diagnostics. Collector management and drain run on worker queues. Cocos
+starts monitoring before SDK initialization, polls status, joins producers and
+stops capture/views before native drain, then stops/exports diagnostics before
+finalizing the run. A diagnostics export is observation evidence, not a delivery
+receipt. Stopped diagnostics do not stop the business SDK uploader or delete its
+storage. An exception in the pinned queue probe ends that probe with an
+unverified boundary instead of pretending the queues are empty.
+
+Both hosts preserve `sdk_diagnostics.json`, raw `sdk-diagnostics/summary.json`
+and `events.jsonl`, and phase counter snapshots in `stress.jsonl`. Reports use
+the shared FTDiagnostics schema and name the actual collector source/version.
+Body-byte counters exclude headers, TLS/TCP and workload requests. Attribute
+bytes at completion and retain omitted records, incomplete-session flags and
+unknown counters. Do not use last-observed diagnostic backlog counters as a
+fresh queue-empty decision.
+
+The baseline instrumentation policy is OS-specific and applies to native and
+Cocos hosts alike: Android enables Diagnostics even for SDK-off; iOS skips
+Diagnostics for SDK-off and exports `status=not_required`. All SDK business
+modules remain uninitialized in a valid baseline. The iOS SDK-on delta includes
+extra diagnostics collection overhead, while Android baseline has that collector
+active. Record this distinction before interpreting costs; neither cross-OS
+absolute comparisons nor an unqualified pure-SDK cost claim follow from it.
+
+Stop a test path after five consecutive identical error signatures and preserve
+its attempts/logs. Existing operations may stop on the first failure; this bound
+does not require retrying an unchanged failure five times. Never replace the
+device or erase storage to reset the error count.
 
 ## Existing history and recovery on the same device
 
@@ -140,10 +206,11 @@ interface must be implemented and documented before advertising it as available.
 
 Required checks:
 
-- Exactly one fixed device identifier across all four cases and repetitions;
+- Exactly one fixed device identifier across all four native or six Cocos cases per repetition;
   another session cannot acquire its lock. No create/clone/erase/uninstall calls.
-- Same installation and build; four distinct process identities; SDK-off baseline
-  evidence; explicit two-pair association; unchanged raw history.
+- Same installation and build; a distinct process identity per case; SDK-off
+  baseline evidence; explicit same-load baseline and Cocos Replay-control links;
+  unchanged raw history.
 - Interrupted execution, device disconnect, missing diagnostics, rejection,
   nonempty backlog and timeout stop the sequence without starting another case.
 - Recovery works on the original device and storage, produces separate evidence,
@@ -154,7 +221,8 @@ Required checks:
 - Verify both native adapters separately on their original existing devices,
   one active device at a time. Export evidence before reporting runtime success.
 
-Current implementation status: the shared scheduler records one resolved device
+Earlier native implementation evidence (retained, not a new Cocos validation):
+the shared scheduler records one resolved device
 and one build identity, writes atomic checkpoints, validates measured cases and
 generates a platform-specific combined report. Synthetic Android tests establish
 two eligible CPU/PSS pairs. The Android host now exposes `--recover-uploads` for
@@ -176,3 +244,22 @@ sink. The successful recovery and four measurements apply only to the explicit
 uncompressed profile. Temporary validation devices were removed at the user's request;
 future validation must use the original device. No incomplete operation is
 reported as runtime acceptance.
+
+
+2026-09-25 Cocos integration update: the shared scheduler now accepts the six-case
+Cocos composition, and Cocos uses native Android/iOS monitoring and transport
+primitives. Native iOS resolves the alpha.8 Diagnostics component; its generic
+simulator application/test targets, including the Cocos bridge, compile. Host-side
+collector tests exercise the actual Diagnostics lifecycle/export and native queue
+rejection handling. Build and synthetic/unit-test results establish integration
+behavior only. Subsequent Cocos iOS ARM64 simulator validation completed a
+six-case pilot and the default 18-case campaign (three repetitions, 60/10/15-second
+measurement/warmup/cooldown). All 12 SDK-enabled cases exported Diagnostics and
+reached queue empty; six SDK-off boundaries were not required. HTML and Word
+models agree. These local synthetic-intake observations remain exploratory;
+complete backend delivery and physical acceptance are unverified. The Android
+smoke retained three light-workload observations, but its Replay queue probe
+failed and prevented the three medium cases from starting. The corrected Android
+build has not replaced that preserved uploader; its boundary remains unverified.
+The existing recovery gaps above still apply; Cocos inherits no unsupported
+recovery ability merely by sharing the collectors.

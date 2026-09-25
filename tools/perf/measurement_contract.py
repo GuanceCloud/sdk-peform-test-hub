@@ -5,8 +5,50 @@ from portable_report_core import (weighted_metrics, status_dimensions as shared_
                                   workload_validity)
 
 GENERATOR_VERSION = 'p1-v1'
+
+
+def report_identity(run):
+    """Separate OS and framework while retaining the recorded legacy discriminator."""
+    raw_platform = run.get('platform')
+    framework = run.get('framework') or ('cocos' if raw_platform == 'cocos' else 'native')
+    platform = run.get('native_platform') if raw_platform == 'cocos' else raw_platform
+    return {'platform': platform, 'framework': framework, 'raw_platform': raw_platform}
+
+
 def finite(value):
     return type(value) in (int, float) and math.isfinite(value)
+
+
+def uid_rates(rows):
+    """Derive UID deltas and rates from contiguous recorded counter intervals.
+
+    Native exports may already contain interval values. Explicit observations,
+    including missing values, retain precedence; raw rows are never changed.
+    """
+    result, previous = [], None
+    for row in sorted(rows, key=lambda r: r.get('elapsed_ms') if finite(r.get('elapsed_ms')) else -1):
+        current = dict(row)
+        dt = row.get('sample_interval_ms')
+        now, before_time = row.get('elapsed_ms'), previous.get('elapsed_ms') if previous else None
+        gap = now - before_time if finite(now) and finite(before_time) else None
+        same_case = previous is not None and all(row.get(key) == previous.get(key)
+            for key in ('run_id', 'scenario', 'case_id', 'repetition'))
+        for direction in ('rx', 'tx'):
+            key = f'network_uid_{direction}_bytes'
+            before, after = previous.get(key) if previous else None, row.get(key)
+            valid = (same_case and finite(dt) and dt > 0 and finite(gap) and gap > 0
+                     and abs(gap-dt) <= max(1e-6, dt*1e-6)
+                     and finite(before) and finite(after) and 0 <= before <= after)
+            if key + '_delta' not in row:
+                current[key + '_delta'] = after-before if valid else None
+            if key + '_per_sec' not in row:
+                current[key + '_per_sec'] = (after-before)*1000/dt if valid else None
+        if 'network_uid_total_bytes_per_sec' not in current:
+            rx, tx = current.get('network_uid_rx_bytes_per_sec'), current.get('network_uid_tx_bytes_per_sec')
+            current['network_uid_total_bytes_per_sec'] = rx+tx if finite(rx) and finite(tx) else None
+        result.append(current)
+        previous = row
+    return result
 
 
 def contract(run):

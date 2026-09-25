@@ -115,12 +115,13 @@ def build_plan(profile, suite='core', platforms=('ios', 'android'), tiers=None, 
                 case['replay_control_case_id'] = control_id
             cases.append(case)
     work = profile['workload']
-    per_run = work['warmup_seconds'] + work['duration_seconds'] + 3
+    per_run = work['warmup_seconds'] + work['duration_seconds'] + 120
     count = len(cases)
     matrix = dict(schema_version=1, platform='cocos', suite=suite, status='planned',
                   required_gate='G1_ios_native_verified', configuration_only=True,
                   performance_eligible=False, native_platforms=list(platforms), workload_tiers=list(tiers),
                   repetitions=repeats, cooldown_seconds=work['cooldown_seconds'],
+                  upload_drain_timeout_seconds=120, estimate_scope='including_maximum_native_upload_drain_per_case',
                   estimated_serial_seconds=count * per_run + max(0, count-1) * work['cooldown_seconds'],
                   estimate_excludes=['build', 'install', 'export', 'device thermal recovery', 'manual interaction', 'in-flight HTTP tails'],
                   cases=cases)

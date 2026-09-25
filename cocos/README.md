@@ -2,8 +2,34 @@
 
 The Creator 3.8.8 project is implemented using **both** official npm packages,
 `@cloudcare/cocos-sdk` and `@cloudcare/cocos-session-replay`, pinned to
-`0.1.0-alpha.7`. Initial iOS Release and Android Debug native builds passed.
-Physical-device measurements have not run: the iOS acceptance gate remains pending.
+`0.1.0-alpha.7`. Native dependency versions are independently pinned in
+[`native/sdk-versions.json`](native/sdk-versions.json). Android Release and iOS
+ARM64 simulator Release builds compile with the shared native collectors.
+Physical-device performance acceptance remains pending.
+
+The 2026-09-25 Android ARM64 functional smoke collected light baseline, SDK
+without Replay and SDK with Replay. The first two queue boundaries settled; the
+Replay queue probe failed, so the remaining three core cases were not started.
+Completed workload observations and partial reports are retained.
+
+The 2026-09-25 iOS ARM64 simulator continuation completed a six-case pilot and
+the default core campaign: 18/18 cases, three repetitions with 60-second
+measurement, 10-second warmup and 15-second cooldown. All 12 SDK-enabled cases
+exported native Diagnostics and reached a readable empty queue; the six SDK-off
+boundaries were not required. Shared HTML and Word reports use identical metrics
+and status models. This local synthetic-intake campaign is exploratory and does
+not establish physical-device performance acceptance or backend ingestion.
+
+The Replay probe has since been corrected for the pinned external `NoOpRecorder`,
+while retaining Replay storage and diagnostics checks. Cocos also joins its
+image worker before the shared native drain. Native regression tests and a new
+Android Release build pass; this build has not replaced the retained uploader,
+whose original queue boundary remains unverified.
+
+The iOS integration adapts Creator's generated AppDelegate to a single UIScene
+using `native/ios/FTPerfSceneDelegate.mm`. It starts the window and Cocos engine
+when the scene connects and forwards lifecycle callbacks to the existing bridge.
+The adapter is reproducible and leaves the installed Creator engine unchanged.
 
 ## Shared contract adoption
 
@@ -21,20 +47,45 @@ interfaces from pending native acceptance.
 # Plan without a device, app or acceptance gate.
 python3 tools/perf/run.py --platform android --framework cocos --target device \
   --profile cocos/configs/runner-android.json --mode matrix --suite full \
-  --plan-only --repetitions 1 --output perf-results/cocos/full-plan
+  --plan-only --output perf-results/cocos/android-full-plan
+python3 tools/perf/run.py --platform ios --framework cocos --target device \
+  --profile cocos/configs/runner-ios.json --mode matrix --suite full \
+  --plan-only --output perf-results/cocos/ios-full-plan
 
-# Execute only after the iOS gate is verified and runtime variables are supplied.
+# Execute exploratory cases with runtime SDK connection values supplied.
 python3 tools/perf/run.py --platform android --framework cocos --target device \
   --device "$ANDROID_SERIAL" --app /path/to/integrated.apk \
-  --ios-gate /path/to/verified-ios-gate.json --mode compare --repetitions 1
+  --mode compare --repetitions 1
 ```
 
-Single/compare execution supports physical iOS and Android targets, plus Android
-emulators with `--target simulator`. iOS simulator transport, compatibility,
-network and automatic matrix execution are unavailable and rejected before
-device operations. Planning does not bypass the gate for later execution.
+Single/compare execution supports physical and virtual Android/iOS targets.
+The iOS simulator adapter requires an existing booted simulator and a compatible
+Creator 3.8.8 ARM64 build on Apple Silicon. The runner does not create or boot
+virtual devices and refuses execution if more than one virtual device is active.
+Compatibility, network and automatic matrix execution remain unavailable and
+are rejected before device operations. `--ios-gate` is optional for exploratory
+execution; a supplied gate must be verified. An absent gate never becomes
+physical performance acceptance.
 The direct `cocos/tools/run.py` shortcut retains its physical-device default and
 legacy `--full-comparison` alias; use canonical `--mode compare` in new commands.
+
+For a native-style campaign, use the shared CLI and the version 2 profiles above.
+The full plan includes 20/s light and 80/s medium workloads, 10-second warmup,
+60-second measurement, 15-second cooldown, and three repetitions by default.
+Cocos requires one actual producer thread; its logical lanes are separate extension
+settings. Within each tier and repetition, compare the SDK and Replay configurations
+with their matched SDK-off and no-Replay controls. Keep device, build, scene,
+workload and collector settings fixed within a pair. The shared HTML and Word
+generators present the eight standard report sections and independent execution,
+measurement, delivery and verdict statuses. SDK diagnostics use the same native Android/iOS normalization in single HTML,
+matrix HTML and Word, including pending delivery and unavailable measurements.
+The full matrix is configuration-only and needs manual stage/register steps;
+`--mode compare` executes the current profile's core cases through the shared
+native scheduler. Physical Release evidence and the applicable acceptance gate
+remain required for formal performance conclusions.
+For a first-stage plan with both native-style load tiers and only the core variant,
+use `--suite core --tiers light medium`; this produces 18 cases per platform with
+the default three repetitions.
 
 CLI > selected profile > shared/project defaults. `--threads` means actual
 producer threads and must be **1**. Logical lanes and capacity remain
@@ -52,6 +103,47 @@ Shared results default to `perf-results/cocos/<invocation>/`; the direct legacy
 shortcut retains `perf-results/cocos-runs/`. Existing result locations
 and manual plan/stage/register commands remain readable.
 
+## Native monitoring reuse
+
+The operating system owns common collection; the framework owns scene execution.
+The build integration copies maintained native sources into generated Creator
+projects and includes those sources and SDK pins in the build identity.
+
+| Responsibility | Android shared owner | iOS shared owner |
+| --- | --- | --- |
+| Process CPU, memory, threads and file descriptors | `NativeResourceProbe` | `PerfSystemMetrics` |
+| SDK body-byte traffic, drops, retries and diagnostics export | `NativeSdkMonitor` | `PerfSDKDiagnostics` |
+| Real upload queues and bounded settlement | `NativeUploadDrain` | `PerfSDKUploadMonitor` |
+| Device transport / process ownership | Native Android runner | Native simulator / CoreDevice runner |
+| Comparison scheduling and continuation validation | `tools/perf/preserved_compare.py` and `upload_settlement.py` | Same |
+| Normalization, HTML and Word | `tools/perf` shared report core and SDK traffic adapter | Same |
+
+Cocos adds `Component.update` frame intervals, scene operations and the Replay
+capture observer. Frame callbacks are not GPU presentation measurements. Native
+memory definitions stay distinct (Android PSS versus iOS footprint). iOS workload
+`NSURLSessionTaskMetrics` are not available for Cocos XHR; missing traffic metrics
+remain unavailable instead of substituting payload estimates.
+
+The native diagnostics collector starts before SDK initialization. Warmup,
+measured and drain windows use native snapshots. After producers, Replay and the
+RUM view stop, the native drain observes up to 120 seconds and requires three
+consecutive empty samples without rejection/discard. Pending or unreadable queues
+retain completed workload data and block further scheduling. Diagnostics export
+does not shut down the business SDK; only the host ends its owned process after
+verified settlement. Queue emptiness never proves backend ingestion.
+
+Current finalization closes the diagnostics collector while retaining the SDK
+uploader. There is no supported external retry/export operation for that finished
+collector in an already-running binary. If its queue probe fails, preserve the
+process and storage for recovery; subsequent HTTP logs alone cannot establish
+settlement. A compatible probe must observe the retained work before a new case.
+
+Both hosts export the same `sdk_diagnostics.json` envelope and raw
+`sdk-diagnostics/` directory. HTML and Word consume the same traffic model for
+Cocos Android and iOS, including failed/pending cases. Collector instrumentation
+differs with the existing native hosts: Android baselines start diagnostics;
+iOS baselines do not. Cross-OS absolute costs are not interchangeable.
+
 ## Configuration
 
 - [Standalone profile](configs/standalone-default.json)
@@ -67,13 +159,19 @@ and manual plan/stage/register commands remain readable.
 | Image quality | low / medium / high | SDK V2 image policy and explicit limits |
 | Scenario | baseline / sdk_light / sdk_medium | SDK-off / light / medium workload |
 | Replay | on / off | Whether the recorder is initialized |
+| Common settings | Duration, warmup, cooldown, repetitions, light/medium rates, sampling interval | Shared profile fields and validation; interval is profile/UI-only |
+| Log / Trace sampling | Integer 0–100% | Converted once to the SDK's 0–1 fractions |
 
 Image quality switches replace both limits: low = 480px / 20KiB, medium = 720px /
 40KiB, high = 960px / 80KiB. These are test presets, not measured recommendations.
 Game quality and Replay quality are independent.
 
-Edit workload/module settings in a copy of `configs/standalone-default.json` and
-import it as `ft-perf/next-case.json`. The bundled default remains in
+Use **Common settings** for workload and sampling controls, or edit a copy of
+`configs/standalone-default.json` and import it as `ft-perf/next-case.json`.
+Changed UI settings clear the staged matrix identity; unchanged settings retain
+it. Repetitions and cooldown are retained in the exported configuration; automatic
+scheduling uses the profile passed to the host comparison command. The app
+executes one case per process. The bundled default remains in
 `creator3/assets/resources/perf-profile.json`; tests detect default profile drift.
 Private connection fields are supplied at runtime, excluded from metadata,
 and hidden before recorder startup until shutdown. Use synthetic data and a
@@ -124,7 +222,7 @@ Core produces 18 cases. Replay scans 4 capture FPS values × 3 image presets
 are preparation/functional checks, not accepted performance evidence.
 
 Each command prints a manifest path, case count and estimated serial duration.
-The estimate includes warmup, measurement, three-second drain and between-case
+The estimate includes warmup, measurement, the maximum 120-second drain and between-case
 cooldown; it excludes installation/export, manual interaction and thermal recovery.
 Plans remain `configuration_only`, with all cases pending. Large suites should
 only be executed after the core results are reviewed. Unsupported `battle_3d`
@@ -197,134 +295,161 @@ performance results have been registered while G1 remains pending.
 
 ## Build
 
-Requires Creator 3.8.8, Node.js, Xcode/CocoaPods for iOS, or Java 17 plus Android
-SDK/NDK/CMake for Android. Configure native build tools in Creator first.
+Requires existing Creator 3.8.8, locked npm dependencies, Node.js and platform
+build tools. The maintained entry point exports current TypeScript, installs the
+official bridge for the selected platform, reapplies native pins/shared collectors,
+and performs the native build:
 
 ```sh
-cd cocos/creator3
-npm ci
-npm run sdk:install
-/Applications/Cocos/Creator/3.8.8/CocosCreator.app/Contents/MacOS/CocosCreator \
-  --project "$PWD" --build "configPath=$PWD/build-ios.json"
+# Once, install the checked-in npm lock in cocos/creator3.
+npm ci --prefix cocos/creator3
+python3 cocos/tools/build.py --platform android --target simulator \
+  --configuration Release --offline
+python3 cocos/tools/build.py --platform ios --target simulator \
+  --configuration Release --cmake /path/to/cmake-3.22.1
 ```
 
-After each generation, integrate the test-only metrics/file bridge from the
-repository root. It does not replace the SDK's official native bridges.
+Use `--target device` for a physical target. iOS artifacts are built unsigned;
+local signing is required before physical-device installation. Android defaults
+are installed API35, build tools 35.0.0 and NDK26.1.10909125. Override these with
+`--android-compile-sdk`, `--android-build-tools` and `--android-ndk` when needed.
+`--creator`, `--node` and `--cmake` select existing executables; the builder does
+not install tools or create/start devices. Configure the Android SDK in Creator
+or through `ANDROID_HOME`.
 
-```sh
-python3 cocos/tools/integrate_native.py ios cocos/creator3/native/engine/ios
-# Use CMake 3.22.1 from your native build tool installation:
-cmake -S cocos/creator3/native/engine/ios -B cocos/creator3/build/ios/ios/proj
-cd cocos/creator3/build/ios/ios/proj
-pod install
-xcodebuild -workspace FTPerfCocos.xcworkspace -scheme FTPerfCocos-mobile \
-  -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
-  -derivedDataPath ../../DeviceData CODE_SIGNING_ALLOWED=NO IPHONEOS_DEPLOYMENT_TARGET=15.0 build
-```
+Every build writes commands, complete logs, export input hash, native pins and
+artifact identity to `perf-results/cocos/build-<timestamp>-<platform>-<target>/`.
+`--skip-export` is accepted only when a prior export from this entry point matches
+the current TypeScript/assets and configuration. Platform builds use a project
+lock because Creator shares generated project inputs. The generated official
+extension hooks are restored after export; native installation is explicitly
+scoped to the selected export root. Previous generated bridge copies are retained
+with the build evidence before regeneration.
 
-Run Pods after CMake, which rewrites the Xcode project. Select your signing team
-in Xcode for a physical device. The integration helper enables Documents sharing
-and preserves, but downgrades from error, the Enoki specialization diagnostic in
-Xcode 26.6. It does not edit the shared Creator engine or SDK packages.
-It also sets the CMake deployment target from `build-ios.json` (iOS 15.0), before
-project initialization, so engine/static libraries use the same minimum as the app.
+`integrate_native.py` remains the lower-level integration entry point for an
+existing official export. Reapply it after the official native installer, never
+before it. The maintained builder owns that sequence and reruns CocoaPods after
+CMake regenerates the Xcode project. It also applies iOS 15.0 consistently to the
+app and static libraries, and keeps the Creator Enoki diagnostic as a warning on
+newer Apple Clang versions.
 
-For Android, generate with `build-android.json`, then from the repository root:
+Use a locally signed Release build for measurements. Creator 3.8.8 and both npm
+bridge packages remain fixed. The maintained native integration step reapplies
+these dependencies after the official SDK installer generates its bridge copies:
 
-```sh
-python3 cocos/tools/integrate_native.py android cocos/creator3/native/engine/android
-cd cocos/creator3/build/android/android/proj
-./gradlew :FTPerfCocos:assembleDebug
-```
+| Native dependency | Pinned version |
+| --- | --- |
+| iOS GuanceSDK Agent / FTSessionReplay / Diagnostics | `1.6.8-alpha.8` |
+| Android ft-sdk | `1.7.6-alpha07` |
+| Android ft-session-replay | `0.1.9-alpha06` |
+| Android ft-native | `1.1.3-alpha02` |
+| Android ft-diagnostics / ft-diagnostics-api | `0.1.0-alpha01` |
 
-Use a locally signed Release build for measurements. SDK-native dependencies from
-the pinned packages include iOS GuanceSDK `1.6.8-alpha.5`, Android
-`ft-sdk:1.7.6-alpha03`, `ft-native:1.1.3`, `ft-session-replay:0.1.9-alpha03`.
+`integrate_native.py` copies the shared collectors, pins generated Gradle and local
+Pod/Swift manifests, and records native version/build identity. It leaves installed
+npm packages and the shared Creator engine intact. CocoaPods is the supported iOS
+host dependency path; matching Swift pins do not establish SPM host support.
+This bridge/native combination has compiled on both OS targets. Actual device
+measurements and backend ingestion require separate evidence.
 Keep native resolution/build logs with accepted runs. Generated projects, SDK
 bridge copies, Pods, caches and build products are ignored.
 
 ## Gate, run and export
 
-Start checks `ft-perf/ios-gate.json` in Documents (iOS) or external files (Android).
-An absent/pending gate blocks SDK initialization and run creation. Generate the
-file with the iOS evidence audit after physical-device acceptance; it combines
-artifact checks with documented human review, not device attestation.
+Start reads `ft-perf/ios-gate.json` from Documents (iOS) or external files
+(Android). A verified gate records its evidence digest. Missing or pending gates
+record `acceptance_gate: pending` and
+`execution_policy: exploratory_preserved_storage_v1`; they permit exploratory
+execution while leaving physical acceptance unverified. SDK connection fields
+and workload identity must still be valid before SDK initialization.
 
-After G1 passes, copy the verified file through iOS Files/Finder, or `adb push` to
-`Android/data/com.ft.perftest.cocos/files/ft-perf/ios-gate.json`. No bypass button
-is provided. For paired runs, export old results and reinstall before each case,
-then copy the gate again. The first run marks the installation used; subsequent
-runs report preserved caches. Relaunching does not clear SDK caches.
+The shared runner executes one case per owned process. Each case separates
+warmup, measured workload, producer shutdown and the native SDK queue-settlement
+phase. Settlement uses the same native observations and 120-second bound as the
+Android/iOS hosts. Missing counters, drops, rejected uploads and timeout stop
+continuation while preserving storage and raw evidence. A terminal partial or
+failed run is pulled and reported before the workflow stops. Completed workloads
+with pending delivery remain exploratory observations; neither queue emptiness
+nor a successful HTTP response proves backend ingestion.
 
-Start executes one workload, separating warmup, measurement and a three-second
-drain. Stop cancels all in-flight HTTP requests and waits for one-shot completion callbacks; backgrounding stops the run. The next
-launch marks unfinished runs interrupted. History shows the path; Export latest
-creates ZIP with an iOS share sheet or Android path for `adb pull`.
+### Run a core comparison through the shared scheduler
 
-### Run a full comparison in one launch
+`--mode compare` uses `tools/perf/preserved_compare.py`, the same scheduler as the
+native hosts. One repetition contains six cases: for each light/medium rate,
+SDK-off, SDK without Replay, and SDK with Replay. The normal three repetitions
+contain 18 cases. SDK and Replay comparisons retain explicit same-rate baseline
+and no-Replay control links. The old `--full-comparison` CLI spelling remains an
+alias for this host scheduler. The app UI runs individual cases; it does not
+initialize the SDK then reuse the process for another SDK-off baseline.
 
-Select **Mode: full** before Start to run every scenario for the currently loaded
-engine and Replay configuration. With Replay configured, each repetition runs
-six cases: SDK-off light, SDK-off medium, SDK light without/with Replay, and SDK
-medium without/with Replay. A valid Replay-less profile runs the four SDK-off and
-SDK-on cases instead. All SDK-off cases run before SDK initialization. The
-configured repetition count and cooldown are honored; Stop or backgrounding
-cancels the remaining queue.
+The runner installs the selected build once, keeps one device and installation,
+and starts a fresh owned process for each case. It reuses native device locks,
+Android ADB/reverse-HTTP fixture support, iOS simulator transport and the shared
+settlement validator. It refuses to replace an active unowned app process and
+terminates an owned process only after recorded settlement. The native SDK cache
+is retained throughout the campaign. No uninstall, clone, erase or device switch
+is used to obtain an empty queue.
 
-Restart the process before full mode if a prior SDK-enabled case ran. This flow
-preserves SDK caches in one installation, so it is exploratory same-process
-evidence and does not replace the fresh-install physical acceptance matrix.
-The verified iOS gate and private runtime connection values are still required.
-
-Use the same runner for a single scenario or a full comparison. Full comparison
-is a mode flag, not a separate script. The runner validates and installs the
-app, stages the profile and gate, launches it, waits for every case, pulls only
-the new run directories, and generates the report.
-
-Export the private runtime values once:
+Export private SDK connection values once:
 
 ```sh
 export FT_PERF_DATAKIT_URL='https://<test-datakit>'
 export FT_PERF_RUM_APP_ID='<platform-rum-app-id>'
+```
+
+For local SDK transport checks, use a protocol-compatible intake. The generic
+workload HTTP fixture's `{"code":200}` response does not implement Replay asset
+checks. The existing `tools/perf/transport_collector.py` supports that protocol
+when Replay is enabled, subject to the pinned platform payload format. Local
+receipts remain separate from backend ingestion and workload HTTP measurements.
+
+Android comparisons use the existing native ADB-reversed HTTP workload fixture;
+iOS simulator comparisons use the same local HTTP fixture. Physical iOS requires
+an explicitly reachable controlled workload endpoint:
+
+```sh
 export FT_PERF_HTTP_URL='https://<controlled-workload-fixture>'
 export FT_PERF_HTTP_WORKLOAD_ID='<stable-fixture-id>'
 ```
 
-Run all current-profile comparison cases on Android:
+Run Android on the selected existing device or emulator:
 
 ```sh
 python3 tools/perf/run.py \
-  --platform android --framework cocos --target device \
-  --device "$ANDROID_SERIAL" \
-  --app <path-to-integrated.apk> \
-  --ios-gate <path-to-verified-ios-gate.json> \
-  --mode compare
+  --platform android --framework cocos --target simulator \
+  --device "$ANDROID_SERIAL" --app <path-to-integrated.apk> \
+  --profile cocos/configs/runner-android.json --mode compare --repetitions 1
 ```
 
-Run the same full comparison on a signed physical-device iOS build:
+Run iOS after the other virtual device has stopped, on one existing booted
+simulator with a matching ARM64 build:
 
 ```sh
 python3 tools/perf/run.py \
-  --platform ios --framework cocos --target device \
-  --device "$IOS_DEVICE_ID" \
-  --app <path-to-signed-iphoneos.app> \
-  --ios-gate <path-to-verified-ios-gate.json> \
-  --mode compare
+  --platform ios --framework cocos --target simulator \
+  --device "$IOS_SIMULATOR_UDID" --app <path-to-iphonesimulator.app> \
+  --profile cocos/configs/runner-ios.json --mode compare --repetitions 1
 ```
 
-Use `--mode single` to run one case through this same entry point; choose it
-with `--scenario baseline|sdk_light|sdk_medium`, `--replay on|off`, and optional
-`--baseline-rate` for a baseline. Compare cases retain same-process caches and
-remain exploratory. `--fresh-install` is rejected: a verified history backup
-does not preserve pending SDK uploads, and the Cocos adapter does not yet have
-the native iOS host's queue-drain evidence. Preserve the installation and its
-upload storage until an explicit delivery-preserving isolation workflow exists.
+Use `--target device` and a signed `iphoneos` app for physical iOS. Add
+`--ios-gate <verified-ios-gate.json>` when verified acceptance evidence is
+available; exploratory runs remain ineligible for formal acceptance.
+Use `--mode single` for one case, selected by
+`--scenario baseline|sdk_light|sdk_medium`, `--replay on|off`, and an optional
+`--baseline-rate` for a baseline. Single Android/iOS simulator cases reuse the
+local workload fixture when an external workload endpoint is not supplied.
+`--fresh-install` remains rejected because retention is required even when
+queues settle.
 
-The controller reads runtime values into in-memory private fields. On Android,
-the runner transfers them through a one-use file that the native bridge deletes
-as it reads; they are not exposed as `adb` command arguments. They are not
-written into the profile or structured result metadata. The host runner writes
-its own `execution.json` beside the pulled runs and aggregate report.
+On Android, private runtime values travel through a one-use file that the native
+bridge deletes after reading. iOS uses the native launch environment helpers.
+Private values are excluded from staged profiles and structured result metadata.
+Each case writes `launch.json`, `execution.json`, `resolved-config.json`, pulled
+raw artifacts and a single report. Compare additionally writes the shared atomic
+`matrix.json` checkpoint and grouped report, including collected partial evidence.
+A timeout leaves the process and storage intact for inspection; automatic resume
+is not yet implemented. The runner stops on its first error and does not retry
+unchanged failures, keeping below the five-consecutive-identical-error limit.
 
 Structured output includes run/summary JSON, compatibility/stress JSONL, resource
 samples/summary, frame samples and Replay samples. The pinned alpha.7 observer is
@@ -397,17 +522,22 @@ xcodebuild -workspace FTPerfTestApp.xcworkspace -scheme FTPerfTestApp \
   -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
 ```
 
-The standard Creator 3.8.8 project selects x86_64 simulator libraries and excludes
-arm64. That simulator build compiles but does not install on the current Apple
-Silicon iOS simulator. Full Cocos import UI verification therefore remains pending;
-the standalone parser tests do not replace it. Shared Creator engine files have
-not been modified to switch simulator architectures.
+Creator 3.8.8 supports Apple Silicon iOS simulators through its bundled
+`native/external/ios-m1-simulator` libraries, as described in the
+[Creator preview documentation](https://docs.cocos.com/creator/3.8/manual/en/editor/preview/).
+The host integration applies `native/ios/simulator-arm64.cmake` when CMake uses
+`-DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64`. It selects the
+matching simulator libraries and removes Creator's Intel-only simulator settings.
+The resulting Release executable has been verified as Mach-O arm64. Historical
+Intel simulator outputs remain unchanged in their existing output directory.
+Full Cocos import UI verification remains pending, and standalone parser tests do
+not replace it. Shared Creator engine files have not been modified.
 
 The scenario control cycles through light baseline, SDK light, medium baseline,
-and SDK medium, showing the configured events/second. Restart the process before
-running any baseline after an SDK-enabled case. Baselines never initialize the
-SDK or Replay. Game FPS/quality and Replay capture FPS/image quality remain
-independent controls.
+and SDK medium, showing the configured samples/second. Every case owns one process.
+Use the host comparison runner to verify settlement and start the next process.
+Baselines never initialize the business SDK or Replay. Game FPS/quality and Replay
+capture FPS/image quality remain independent controls.
 
 Profiles may include `execution` with `scenario`, `replay_enabled`,
 `baseline_rate_per_second`, and optional `matrix_case_id`/`baseline_case_id`.
@@ -434,9 +564,10 @@ period and without replaying an unlimited backlog. Capacity rejection creates no
 queued sample. Each XHR owns a one-shot completion and is removed on load, error,
 timeout, abort or synchronous failure. Warmup stops admissions and drains all
 warmup requests before resetting measured counters. Measured admissions, in-flight
-tail completion and the three-second SDK drain are separate windows. Run-generation
+tail completion and the bounded native SDK drain are separate windows. Run-generation
 and scheduler identities reject stale callbacks. Stopping closes admissions,
-aborts the entire request set, waits for convergence, then shuts down the SDK.
+aborts the entire request set and waits for convergence. The business SDK remains
+alive until the host can safely terminate its owned process after queue settlement.
 
 `stress.jsonl` and `summary.json.stress` retain planned, attempted, completed,
 failed, not-started, capacity-rejected and in-flight counts. At convergence:
@@ -473,8 +604,9 @@ Missing or ambiguous slots remain N/A. Measured timelines follow the same order
 and break at run boundaries; concatenated time is not wall-clock time.
 
 CPU, native memory and network charts show run means and measured peaks.
-Android Cocos UID network rates are derived from adjacent raw counter samples
-with matching intervals; counter resets, missing samples and gaps remain N/A.
+Android Cocos UID network totals and rates use the same shared normalization of
+adjacent raw counter samples with matching intervals; counter resets, missing
+samples and gaps remain N/A.
 This is total application UID traffic, including workload and SDK traffic, not
 SDK-only traffic. iOS Cocos has no workload byte collector yet, so its network
 chart retains three explicit N/A slots. Raw run files are never rewritten.

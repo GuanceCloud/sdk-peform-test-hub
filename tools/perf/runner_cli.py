@@ -23,8 +23,10 @@ def add_android_arguments(parser):
 
 
 def add_cocos_arguments(parser):
-    parser.add_argument('--ios-gate', type=Path, help='Verified iOS acceptance evidence for either Cocos native target')
+    parser.add_argument('--ios-gate', type=Path, help='Optional verified iOS acceptance evidence; absent means exploratory Cocos execution')
     parser.add_argument('--replay', choices=('on', 'off'), help='Replay switch for a single Cocos run')
+    parser.add_argument('--tiers', nargs='+', choices=('light', 'medium'),
+                        help='Cocos matrix workload tiers; default depends on the suite')
     parser.add_argument('--wait-seconds', type=int, help='Collection deadline override; execution only')
 
 
@@ -77,6 +79,8 @@ def normalize(parser, args):
     args.mode = args.mode or legacy_mode or ('matrix' if args.suite else 'single')
     if args.suite and args.mode != 'matrix':
         parser.error('--suite requires --mode matrix')
+    if getattr(args, 'tiers', None) and args.mode != 'matrix':
+        parser.error('--tiers requires --mode matrix')
     if args.scenario and args.mode != 'single':
         parser.error('--scenario requires --mode single')
     if args.mode == 'matrix' and not args.suite:

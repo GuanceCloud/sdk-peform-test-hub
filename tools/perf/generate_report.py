@@ -9,15 +9,14 @@ import statistics
 import subprocess
 import sys
 
-from report_presentation import bars, byte_field, cards, chart_grid, document, format_bytes, status_cards, stress_charts, timelines, sdk_traffic_charts
+from report_presentation import bars, byte_field, cards, chart_grid, document, format_bytes, status_cards, stress_charts, timelines
 from report_sections import SECTIONS, assemble_sections
 from ios_perf_transport import summarize as summarize_transport
 from replay_evidence import replay_statistics, replay_table
-from sdk_traffic import (load_sdk_traffic, presentation as sdk_traffic_presentation,
-                         render_html as sdk_traffic_html, render_overview as sdk_traffic_overview)
+from sdk_traffic import traffic_record, render_report as sdk_traffic_report
 
 from measurement_contract import (GENERATOR_VERSION, contract, duration_statistics, duration_metrics,
-                                  pairing_reasons, status_dimensions, workload_validity_reasons)
+                                  pairing_reasons, report_identity, status_dimensions, workload_validity_reasons, uid_rates)
 from portable_report_core import (weighted_metrics, paired_deltas, strict_pair_prerequisites,
                                   pair_identity_reasons, pair_workload_reasons, pair_context_reasons,
                                   replay_pair_reasons, frame_timings, report_status,
@@ -142,6 +141,39 @@ def load_run(path):
     for obj, key in ((run.get('device', {}), 'simulator'), (run, 'performance_eligible')):
         if isinstance(obj, dict) and type(obj.get(key)) is int and obj[key] in (0, 1):
             obj[key] = bool(obj[key])
+    normalization_sources = []
+    # Early Cocos Android probes omitted the target kind. The owned runner
+    # records its validated device target beside the collection; use it only
+    # when the raw run, directory, process boundary and sidecar identities agree.
+    launch_path = path.parent.parent / 'launch.json'
+    device = run.get('device')
+    if (run.get('platform') == 'cocos' and run.get('native_platform') in ('android', 'ios') and isinstance(device, dict)
+            and device.get('simulator') is None and launch_path.is_file()):
+        try:
+            launch = read_json(launch_path)
+        except (OSError, ValueError):
+            launch = None
+        launch_id = run.get('host_launch_id')
+        boundary = run.get('process_boundary')
+        launch_boundary = launch.get('process_boundary') if isinstance(launch, dict) else None
+        if (isinstance(launch, dict) and isinstance(launch_id, str) and launch_id
+                and path.parent.name == 'runs' and path.parent.parent.name == launch_id
+                and path.name == run['run_id']
+                and launch.get('launch_id') == launch_id
+                and isinstance(boundary, dict) and boundary.get('launch_id') == launch_id
+                and isinstance(launch_boundary, dict) and launch_boundary.get('launch_id') == launch_id
+                and launch.get('framework') == 'cocos'
+                and launch.get('platform') == run.get('native_platform')
+                and launch.get('native_platform') == run.get('native_platform')
+                and launch.get('scenario') == run.get('scenario')
+                and launch.get('mode') == 'single'
+                and isinstance(launch.get('run_dir'), str)
+                and Path(launch['run_dir']).name == run['run_id']
+                and launch.get('target') in ('simulator', 'device')):
+            device['simulator'] = launch['target'] == 'simulator'
+            device['simulator_source'] = 'runner_verified_target'
+            device['simulator_source_artifact'] = '../../launch.json'
+            normalization_sources.append('../../launch.json')
     artifact_rows = {name: read_lines(path / (name + '.jsonl')) for name in
                      ('stress', 'resource_samples', 'frame_samples', 'replay_samples', 'compatibility', 'sdk_transport_receipts')}
     for name, rows in artifact_rows.items():
@@ -166,10 +198,10 @@ def load_run(path):
             and boundary.get('next_round_blocked') is True
             and boundary.get('status') in ('timeout', 'unverified', 'failed')):
         summary = {**summary, 'workflow_status': 'failed', 'status': 'upload_pending'}
-    if run.get('platform') == 'cocos' and run.get('native_platform') == 'android':
-        from cocos_report_presentation import uid_rates
+    if report_identity(run)['platform'] == 'android':
         artifact_rows['resource_samples'] = uid_rates(artifact_rows['resource_samples'])
-    return {'run': run, 'summary': summary, **artifact_rows}
+    return {'run': run, 'identity': report_identity(run), 'summary': summary,
+            'normalization_sources': normalization_sources, **artifact_rows}
 
 
 def comparison(current, baseline, kind='sdk_total'):
@@ -271,7 +303,7 @@ def generate(path, baseline_path=None, lang="en"):
     if run.get('run_kind') != 'compatibility' and run.get('scenario') in ('baseline', 'sdk_light', 'sdk_medium'):
         validity = {'reasons': workload_validity_reasons(run, summary, data['stress'],
                                                         data['compatibility'])[2]}
-    evidence = {'generator_version': GENERATOR_VERSION, 'measurement_contract': contract(run),
+    evidence = {'generator_version': GENERATOR_VERSION, 'identity': data['identity'], 'measurement_contract': contract(run),
                 'duration_statistics': [{'scenario': row.get('scenario'),
                                          'case_id': row.get('case_id', row.get('scenario')),
                                          'repetition': row.get('repetition'),
@@ -288,8 +320,10 @@ def generate(path, baseline_path=None, lang="en"):
     evidence['throughput_provenance'] = []
     evidence['replay_statistics'] = replay_statistics(data['replay_samples'])
     evidence['sdk_transport'] = summarize_transport(data['sdk_transport_receipts'], run['run_id'])
-    if run.get('platform') == 'android':
-        evidence['sdk_traffic'] = load_sdk_traffic(path, data['stress'])
+    traffic = traffic_record(path, run, data['stress'], evidence['status_dimensions'])
+    if traffic is not None:
+        evidence['sdk_traffic'] = traffic['model']
+        evidence['sdk_traffic_evidence'] = traffic
     proxy = read_json(path / 'sdk_proxy_traffic.json')
     if proxy is not None:
         if not isinstance(proxy, dict) or proxy.get('run_id') != run['run_id']:
@@ -401,23 +435,10 @@ def generate(path, baseline_path=None, lang="en"):
         groups['specialized'].append(cocos_scene_table([{'label': run.get('scenario'), **evidence['cocos_scene_statistics']}]))
         groups['specialized'].append(replay_table([{'label': run.get('scenario'), **evidence['replay_statistics']}]))
     groups['correctness'] += ['<h3>SDK Transport Receipts</h3>', table([evidence['sdk_transport']], [(key, key) for key in ('status', 'source', 'received_unique_count', 'duplicate_count', 'failed_response_event_count', 'by_measurement', 'scope')])]
-    if 'sdk_traffic' in evidence:
-        traffic = evidence['sdk_traffic']
-        view = sdk_traffic_presentation(traffic, lang)
-        traffic_comparison = view['comparison']
-        traffic_rows = [dict(zip(('scenario', 'uid', 'rum', 'log', 'replay'), row))
-                        for row in traffic_comparison['rows']]
-        groups['performance' if not compatibility_only else 'correctness'] += [
-            sdk_traffic_overview(traffic, lang),
-            sdk_traffic_charts(traffic, lang),
-            '<h3>' + html.escape(traffic_comparison['title']) + '</h3>',
-            '<p class="data-note">' + html.escape(traffic_comparison['note']) + '</p>',
-            table(traffic_rows, [('scenario', traffic_comparison['headers'][0]),
-                                 ('uid', traffic_comparison['headers'][1]), ('rum', traffic_comparison['headers'][2]),
-                                 ('log', traffic_comparison['headers'][3]), ('replay', traffic_comparison['headers'][4])]),
-            sdk_traffic_html(traffic, lang)]
+    if traffic is not None:
+        groups['performance' if not compatibility_only else 'correctness'].append(sdk_traffic_report(traffic, lang))
     groups['specialized'] += ['<h3 id="compatibility">Compatibility</h3>', table(data['compatibility'], [('case_id', 'Case'), ('status', 'Status'), ('reason', 'Evidence / limitation'), ('details', 'Observed values')])]
-    groups['environment'] += [table([{'name': key, 'value': run.get(key)} for key in ('device', 'environment', 'sdk_version', 'session_replay_version', 'build_type', 'performance_eligible')], [('name', 'Field'), ('value', 'Recorded value')])]
+    groups['environment'] += [table([{'name': key, 'value': run.get(key)} for key in ('device', 'environment', 'sdk_version', 'session_replay_version', 'native_sdk_versions', 'creator_version', 'build_type', 'performance_eligible')], [('name', 'Field'), ('value', 'Recorded value')])]
     groups['cases'] += ['<h3>Requested and Effective Configuration</h3>', configuration_table(run)]
     if proxy is not None:
         groups['correctness'] += ['<h3>External SDK proxy traffic</h3>',

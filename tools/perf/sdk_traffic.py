@@ -1,4 +1,4 @@
-"""Normalize Android FTDiagnostics snapshots once for HTML and Word reports.
+"""Normalize native Android/iOS FTDiagnostics for native and framework hosts.
 
 Transport completions own their entire observed body count. Rates are window
 averages, never instantaneous bandwidth. No delivery verdict is inferred.
@@ -8,6 +8,7 @@ import math
 from collections import Counter
 from html import escape
 from portable_report_core import weighted_metrics
+from measurement_contract import report_identity, uid_rates
 
 CHANNELS = ('log', 'rum', 'replay', 'other')
 
@@ -41,7 +42,7 @@ def aggregate_window(window):
             'duration_ms': duration}
 
 
-def normalize_window(label, end, start=None, duration_ms=None, error=None):
+def normalize_window(label, end, start=None, duration_ms=None, error=None, source=None):
     duration_ms = duration_ms if number(duration_ms) else None
     end = end if isinstance(end, dict) else {}
     start = start if isinstance(start, dict) else {}
@@ -80,7 +81,7 @@ def normalize_window(label, end, start=None, duration_ms=None, error=None):
             'omitted_records': end.get('omitted_records'), 'error': error or end.get('last_error'),
             'state': end.get('state', 'unavailable'), 'measurement': 'exploratory',
             'scope': 'sdk_transport_body_bytes_caller_process',
-            'source': 'FTDiagnostics schema 1 counters', 'method': 'completion_attributed_counter_difference'}
+            'source': source or 'FTDiagnostics schema 1 counters', 'method': 'completion_attributed_counter_difference'}
     result['aggregate'] = aggregate_window(result)
     return result
 
@@ -94,7 +95,9 @@ def load_sdk_traffic(run_dir, stress):
     run = json.loads(run_path.read_text()) if run_path.exists() else {}
     if envelope.get('run_id') and envelope['run_id'] != run.get('run_id'):
         envelope = {'error': 'export_run_identity_mismatch'}
-    windows = [normalize_window('whole_session', envelope.get('summary'), duration_ms=envelope.get('duration_ms'), error=envelope.get('error'))]
+    source = (str(envelope['collector_source']) + ' schema 1 counters'
+              if envelope.get('collector_source') else 'FTDiagnostics schema 1 counters')
+    windows = [normalize_window('whole_session', envelope.get('summary'), duration_ms=envelope.get('duration_ms'), error=envelope.get('error'), source=source)]
     for event in stress:
         window = event.get('sdk_traffic_window')
         if not isinstance(window, dict):
@@ -107,19 +110,42 @@ def load_sdk_traffic(run_dir, stress):
         error = None if isinstance(initial, dict) and initial.get('schema_version') == 1 and initial.get('session_id') else 'window_start_unavailable'
         if event.get('run_id', run.get('run_id')) != run.get('run_id'):
             error = 'window_run_identity_mismatch'
-        normalized = normalize_window(label, end.get('summary'), start.get('summary'), duration, error)
+        normalized = normalize_window(label, end.get('summary'), start.get('summary'), duration, error, source)
         normalized.update(phase=event.get('measurement_phase'),
                           case_id=event.get('case_id', event.get('scenario', 'unknown')),
                           repetition=event.get('repetition'))
         windows.append(normalized)
-    model = {'schema_version': 1, 'collector_version': envelope.get('collector_version'), 'windows': windows,
+    model = {'schema_version': 1, 'collector_version': envelope.get('collector_version'),
+             'collector_source': envelope.get('collector_source'), 'identity': report_identity(run),
+             'collection_status': envelope.get('status', 'observed' if envelope else 'unavailable'), 'windows': windows,
              'synthetic': run.get('synthetic') is True or run.get('evidence_kind') == 'synthetic_report_fixture'}
     sample_path = run_dir / 'resource_samples.jsonl'
     samples = [json.loads(line) for line in sample_path.read_text().splitlines() if line.strip()] if sample_path.exists() else []
+    if model['identity']['platform'] == 'android':
+        samples = uid_rates(samples)
     summary_path = run_dir / 'resource_summary.json'
     resources = json.loads(summary_path.read_text()) if summary_path.exists() else {}
     model['scenario_totals'] = scenario_totals(model, stress, samples, resources, run.get('run_id'))
     return model
+
+
+def traffic_record(run_dir, run, stress, status):
+    """One identity-safe diagnostic model for every report entry point.
+
+    A malformed optional diagnostic artifact does not discard completed workload
+    observations. It remains visibly unavailable in every presentation.
+    """
+    identity = report_identity(run)
+    if identity['platform'] not in ('android', 'ios') and not (run_dir / 'sdk_diagnostics.json').exists():
+        return None
+    record = {'run_id': run['run_id'], 'run_directory': run_dir.name,
+              'identity': identity, 'status_dimensions': status}
+    try:
+        record['model'] = load_sdk_traffic(run_dir, stress)
+    except (ValueError, OSError, TypeError, KeyError) as error:
+        record['model'] = None
+        record['unavailable_reason'] = 'SDK traffic artifact could not be normalized: ' + str(error)
+    return record
 
 
 def scenario_totals(model, stress, samples, resources, run_id):
@@ -310,6 +336,11 @@ def presentation(model, lang):
     note = tr(
         'Caller-process SDK HTTP bodies only; excludes workload requests, headers and TLS/TCP overhead. Bytes are attributed at completion; B/s is a window average, not a peak. Whole session includes setup, warmup and drain; phase windows remain separate and may include earlier in-flight uploads or cached data. Missing observations are N/A. Inspect sdk-diagnostics/events.jsonl for byte_source and byte_availability. Incomplete sessions retain observed counters but cannot establish complete traffic. Collector overhead is included. Transport success does not prove ingestion.',
         '仅统计当前进程 SDK HTTP 正文，不包含业务请求、头部和 TLS/TCP 开销。字节归入完成时刻；B/s 是窗口均值，不是峰值。整段会话包含初始化、预热和收尾；各阶段独立展示，可能包含此前在途上传或缓存数据。缺失观测显示 N/A。字节来源和可用性详见 sdk-diagnostics/events.jsonl 的 byte_source、byte_availability。不完整会话保留已观测计数，但不能证明完整流量。结果包含采集器开销。传输成功不证明服务端入库。')
+    if model.get('collector_source'):
+        note += tr(' Collector: ', ' 采集器：') + str(model['collector_source'])
+        if model.get('collector_version'):
+            note += ' ' + str(model['collector_version'])
+        note += '.'
     windows = []
     for window in model['windows']:
         rows, reasons = [], {}
@@ -351,3 +382,28 @@ def render_html(model, lang):
         output.extend('<tr>' + ''.join('<td>' + escape(cell) + '</td>' for cell in row) + '</tr>' for row in window['rows'])
         output.append('</table><p>' + escape(window['reasons']) + '</p>')
     return ''.join(output) + '</details>'
+
+
+def traffic_title(record, lang):
+    identity = record.get('identity', {})
+    native = {'android': 'Android', 'ios': 'iOS'}.get(identity.get('platform'), 'Unrecorded OS')
+    target = ('Cocos / ' if identity.get('framework') == 'cocos' else '') + native
+    return target + (' SDK 传输流量：' if lang == 'zh' else ' SDK transport traffic: ') + record['run_id']
+
+
+def render_report(record, lang):
+    """Present the same optional traffic evidence in single and matrix HTML."""
+    from report_presentation import sdk_traffic_charts, status_cards
+    output = ['<h3>' + escape(traffic_title(record, lang)) + '</h3>',
+              status_cards(record['status_dimensions'], lang)]
+    model = record['model']
+    if model is None:
+        return ''.join(output) + '<p class="data-note">' + escape(record['unavailable_reason']) + '</p>'
+    view = presentation(model, lang)['comparison']
+    output += [render_overview(model, lang), sdk_traffic_charts(model, lang),
+               '<h3>' + escape(view['title']) + '</h3>',
+               '<p class="data-note">' + escape(view['note']) + '</p>',
+               '<div class="scroll"><table><thead><tr>' + ''.join('<th>' + escape(cell) + '</th>' for cell in view['headers']) + '</tr></thead><tbody>',
+               ''.join('<tr>' + ''.join('<td>' + escape(cell) + '</td>' for cell in row) + '</tr>' for row in view['rows']),
+               '</tbody></table></div>', render_html(model, lang)]
+    return ''.join(output)

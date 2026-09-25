@@ -15,6 +15,37 @@ from test_measurement_contract import CONTRACT
 
 
 class ReportTests(unittest.TestCase):
+    def test_missing_cocos_target_uses_only_the_owned_runner_launch_sidecar(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'launch-one' / 'runs' / 'run-one'
+            path.mkdir(parents=True)
+            run = {'run_id': 'run-one', 'platform': 'cocos', 'native_platform': 'android',
+                   'scenario': 'sdk_light', 'device': {'simulator': None},
+                   'host_launch_id': 'launch-one', 'process_boundary': {'launch_id': 'launch-one'}}
+            raw = json.dumps(run)
+            (path / 'run.json').write_text(raw)
+            launch = {'launch_id': 'launch-one', 'framework': 'cocos', 'platform': 'android',
+                      'native_platform': 'android', 'target': 'simulator', 'mode': 'single',
+                      'scenario': 'sdk_light', 'process_boundary': {'launch_id': 'launch-one'},
+                      'run_dir': str(path)}
+            sidecar = path.parent.parent / 'launch.json'
+            sidecar.write_text(json.dumps(launch))
+            data = load_run(path)
+            self.assertIs(data['run']['device']['simulator'], True)
+            self.assertEqual(data['run']['device']['simulator_source'], 'runner_verified_target')
+            self.assertEqual(data['normalization_sources'], ['../../launch.json'])
+            self.assertEqual((path / 'run.json').read_text(), raw)
+            for mismatch in ({'launch_id': 'another'}, {'framework': 'native'},
+                             {'native_platform': 'ios'}, {'scenario': 'baseline'},
+                             {'process_boundary': {}}, {'run_dir': '/another/run'}, {'target': 'unknown'}):
+                sidecar.write_text(json.dumps({**launch, **mismatch}))
+                self.assertIsNone(load_run(path)['run']['device']['simulator'])
+            sidecar.write_text(json.dumps(launch))
+            run['device']['simulator'] = False
+            (path / 'run.json').write_text(json.dumps(run))
+            self.assertIs(load_run(path)['run']['device']['simulator'], False)
+            self.assertEqual(load_run(path)['normalization_sources'], [])
+
     def test_direct_android_command_defaults_to_shared_report_and_preserves_custom_path(self):
         renderer = Path(__file__).resolve().parents[2] / 'android/ft-perf-test-app/tools/perf/generate_perf_report.py'
         with tempfile.TemporaryDirectory() as temporary:

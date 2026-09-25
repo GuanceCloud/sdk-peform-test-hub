@@ -3,6 +3,10 @@
 #import <mach/mach.h>
 #import <sys/resource.h>
 #import <sys/utsname.h>
+#import "PerfSystemMetrics.h"
+#import "PerfSDKDiagnostics.h"
+
+static NSMutableDictionary<NSString *, PerfSDKDiagnostics *> *FTPerfMonitoring;
 
 @interface FTPerfHost : NSObject
 + (NSString *)invoke:(NSString *)message;
@@ -25,23 +29,40 @@
             NSDictionary *request = [NSJSONSerialization JSONObjectWithData:[message dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
             NSString *action = request[@"action"]; id data = @{};
             if ([action isEqual:@"metrics"]) {
-                struct rusage usage; BOOL cpuOK = getrusage(RUSAGE_SELF, &usage) == 0;
-                task_vm_info_data_t vm = {0}; mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
-                BOOL memoryOK = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) == KERN_SUCCESS;
                 struct utsname system; uname(&system);
 #if defined(NDEBUG)
                 NSString *buildType = @"release";
 #else
                 NSString *buildType = @"debug";
 #endif
-                data = @{@"native_platform":@"ios", @"model":[NSString stringWithUTF8String:system.machine], @"os_version":UIDevice.currentDevice.systemVersion,
+                NSMutableDictionary *metrics = [PerfSystemMetrics.processSnapshot mutableCopy];
+                [metrics addEntriesFromDictionary:@{@"native_platform":@"ios", @"model":[NSString stringWithUTF8String:system.machine], @"os_version":UIDevice.currentDevice.systemVersion,
                          @"build_type":buildType, @"build_identity":@"FT_PERF_BUILD_ID_UNRECORDED", @"display_maximum_fps":@(UIScreen.mainScreen.maximumFramesPerSecond),
-                         @"cpu_core_count":@(NSProcessInfo.processInfo.activeProcessorCount),
-                         @"cpu_process_ms":cpuOK ? @((usage.ru_utime.tv_sec+usage.ru_stime.tv_sec)*1000.0+(usage.ru_utime.tv_usec+usage.ru_stime.tv_usec)/1000.0) : NSNull.null,
-                         @"memory_phys_footprint_bytes":memoryOK ? @(vm.phys_footprint) : NSNull.null,
-                         @"memory_resident_bytes":memoryOK ? @(vm.resident_size) : NSNull.null,
+                         @"native_sdk_version":PerfSDKDiagnostics.SDKVersion, @"session_replay_version":PerfSDKDiagnostics.SDKVersion,
+                         @"native_sdk_versions":@{@"sdk":PerfSDKDiagnostics.SDKVersion, @"session_replay":PerfSDKDiagnostics.SDKVersion, @"diagnostics":PerfSDKDiagnostics.SDKVersion},
+                         @"diagnostics_version":PerfSDKDiagnostics.SDKVersion, @"native_collector_source":@"PerfSystemMetrics",
                          @"thermal_state":@(NSProcessInfo.processInfo.thermalState), @"low_power_mode":@(NSProcessInfo.processInfo.lowPowerModeEnabled),
-                         @"simulator":TARGET_OS_SIMULATOR ? @YES : @NO, @"network_process_rx_bytes":NSNull.null, @"network_process_tx_bytes":NSNull.null};
+                         @"simulator":TARGET_OS_SIMULATOR ? @YES : @NO, @"network_process_rx_bytes":NSNull.null, @"network_process_tx_bytes":NSNull.null}];
+                metrics[@"network_device_interfaces"] = PerfSystemMetrics.networkInterfaces ?: @{};
+                data = metrics;
+            } else if ([@[@"monitoring_start", @"monitoring_status", @"monitoring_drain", @"monitoring_finish"] containsObject:action]) {
+                NSString *runID = request[@"run_id"];
+                if (![self safeName:runID]) @throw [NSException exceptionWithName:@"InvalidPath" reason:@"Invalid run ID" userInfo:nil];
+                NSURL *directory = [self.root URLByAppendingPathComponent:runID isDirectory:YES];
+                BOOL isDirectory = NO;
+                if (![NSFileManager.defaultManager fileExistsAtPath:directory.path isDirectory:&isDirectory] || !isDirectory)
+                    @throw [NSException exceptionWithName:@"InvalidRun" reason:@"Monitoring requires an existing run directory" userInfo:nil];
+                if (!FTPerfMonitoring) FTPerfMonitoring = [NSMutableDictionary new];
+                PerfSDKDiagnostics *monitor = FTPerfMonitoring[runID];
+                if ([action isEqual:@"monitoring_start"] && !monitor) {
+                    if (FTPerfMonitoring.count) @throw [NSException exceptionWithName:@"InvalidRun" reason:@"A diagnostics run already owns this process; use a fresh process for the next case" userInfo:nil];
+                    monitor = [PerfSDKDiagnostics new]; FTPerfMonitoring[runID] = monitor;
+                    [monitor startWithRunID:runID directory:directory sdkEnabled:[request[@"sdk_enabled"] boolValue] completion:nil];
+                }
+                if (!monitor) @throw [NSException exceptionWithName:@"InvalidRun" reason:@"Monitoring has not started for this run" userInfo:nil];
+                if ([action isEqual:@"monitoring_drain"]) [monitor beginDrain];
+                if ([action isEqual:@"monitoring_finish"]) [monitor finishWithCompletion:nil];
+                data = monitor.status;
             } else if ([action isEqual:@"launch_options"]) {
                 NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
                 BOOL autoRun = [arguments containsObject:@"--ft-perf-autostart"] || [arguments containsObject:@"--autostart"];
