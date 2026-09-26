@@ -13,11 +13,11 @@ import re
 import sys
 
 from generate_matrix_report import THRESHOLDS, collect_inputs, conditions, summarize
-from generate_report import load_run, numeric, read_json, redact
+from generate_report import METRICS, load_run, numeric, read_json, redact
 from measurement_contract import status_dimensions
 from report_presentation import status_value, report_reason_text, stress_chart_data
 from report_sections import SECTIONS
-from sdk_traffic import presentation as sdk_traffic_presentation, traffic_title, matrix_traffic_presentation
+from sdk_traffic import presentation as sdk_traffic_presentation, traffic_title, matrix_traffic_presentation, evidence_presentation
 
 
 def tr(lang, en, zh):
@@ -90,8 +90,12 @@ METRIC_LABELS = {
 
 def metric_info(key, lang):
     base = key.removesuffix('_relative_pct').removesuffix('_delta')
-    en, zh, unit, divisor = METRIC_LABELS.get(base, (base, base, '', 1))
+    metric = base if base in METRIC_LABELS or base in METRICS else base.removesuffix('_peak')
+    shared_label, shared_unit = METRICS.get(metric, (metric, ''))
+    en, zh, unit, divisor = METRIC_LABELS.get(metric, (shared_label, shared_label, shared_unit, 1))
     label = tr(lang, en, zh)
+    if metric != base:
+        label += tr(lang, ' peak', ' 峰值')
     if key.endswith('_relative_pct'):
         return label + tr(lang, ' relative change', ' 相对变化'), '%', 1
     if key.endswith('_delta'):
@@ -694,6 +698,11 @@ def render_docx(analysis, output, lang='en'):
                                                          ('measurement', 'Measurement', '测量'),
                                                          ('delivery', 'Delivery', '上传'),
                                                          ('verdict', 'Verdict', '结论'))))
+        evidence = evidence_presentation(item, lang)
+        if evidence['notes']:
+            doc.add_heading(evidence['title'], 3)
+            for note in evidence['notes']:
+                doc.add_paragraph(text(note))
         if model is None:
             doc.add_paragraph(text(item['unavailable_reason']))
             capture('performance')

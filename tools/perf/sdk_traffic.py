@@ -139,17 +139,114 @@ def traffic_record(run_dir, run, stress, status):
     if identity['platform'] not in ('android', 'ios') and not (run_dir / 'sdk_diagnostics.json').exists():
         return None
     requested = run.get('requested_config') or {}
+    applied_rate = (run.get('config') or {}).get('rate_per_second')
+    load_rate = (applied_rate if number(applied_rate) and applied_rate > 0 else
+                 (requested.get('execution') or {}).get('baseline_rate_per_second'))
     record = {'run_id': run['run_id'], 'run_directory': run_dir.name,
               'matrix_case_id': run.get('matrix_case_id'), 'scenario': run.get('scenario'),
               'replay_enabled': requested.get('replay_enabled'),
-              'load_rate_per_second': (requested.get('execution') or {}).get('baseline_rate_per_second'),
+              'load_rate_per_second': load_rate,
               'identity': identity, 'status_dimensions': status}
     try:
         record['model'] = load_sdk_traffic(run_dir, stress)
     except (ValueError, OSError, TypeError, KeyError) as error:
         record['model'] = None
         record['unavailable_reason'] = 'SDK traffic artifact could not be normalized: ' + str(error)
+    replay_path = run_dir / 'replay_samples.jsonl'
+    if identity['framework'] == 'cocos' and record['replay_enabled'] is True and replay_path.exists():
+        from replay_evidence import capture_evidence
+        try:
+            samples = [json.loads(line) for line in replay_path.read_text().splitlines() if line.strip()]
+            if any(row.get('run_id') != run['run_id'] for row in samples):
+                raise ValueError('Replay capture run identity mismatch')
+            record['replay_capture'] = capture_evidence(samples)
+        except (ValueError, OSError, TypeError, AttributeError) as error:
+            record['replay_capture'] = {'unavailable_reason': str(error)}
+    # Keep queue settlement separate from workload and HTTP transport outcomes.
+    # Only select evidence fields; diagnostics and private configuration stay raw.
+    path = run_dir / 'upload_completion.json'
+    if path.exists():
+        try:
+            settlement = json.loads(path.read_text())
+            if settlement.get('run_id') != run['run_id']:
+                raise ValueError('upload settlement run identity mismatch')
+            record['upload_settlement'] = {key: settlement.get(key) for key in (
+                'status', 'drain_duration_ms', 'timeout_seconds', 'next_round_blocked',
+                'consecutive_empty_samples', 'required_empty_samples', 'retry_budget_resets')}
+            probe = settlement.get('queue_snapshot') or {}
+            record['upload_settlement']['queue_readable'] = probe.get('readable')
+            # These fields describe host observations, not a network error diagnosis.
+            record['upload_settlement']['probe_reason'] = probe.get('reason')
+        except (ValueError, OSError, TypeError, AttributeError) as error:
+            record['upload_settlement'] = {'unavailable_reason': str(error)}
     return record
+
+
+def evidence_presentation(record, lang):
+    """Shared, visible explanations for HTML and Word, without new status rules."""
+    def tr(en, zh):
+        return zh if lang == 'zh' else en
+    def seconds(value):
+        return f'{value / 1000:,.3f} s' if number(value) else 'N/A'
+    model = record.get('model') or {}
+    windows = model.get('windows', [])
+    notes = []
+    if windows:
+        phases = {'warmup': tr('warmup', '预热'), 'measured': tr('measured', '正式测量'),
+                  'drain': tr('drain', '排空')}
+        parts = [tr('Whole diagnostic session', '诊断全程') + ': ' + seconds(windows[0]['duration_ms'])]
+        parts.extend(str(window.get('case_id', '')) + ' / ' + phases.get(window.get('phase'), str(window.get('phase')))
+                     + ': ' + seconds(window['duration_ms']) for window in windows[1:])
+        notes.append('; '.join(parts) + '. ' + tr(
+            'The whole-session duration is not the requested measured duration. Phase snapshots may leave setup/finalization gaps; upload settlement uses its own clock boundary.',
+            '诊断全程时长不是设定的正式测量时长。阶段快照之间可能存在初始化／收尾间隔；上传排空采用独立的计时边界。'))
+    for window in windows:
+        if window.get('phase') != 'measured':
+            continue
+        replay = next((row for row in window['rows'] if row['channel'] == 'replay'), None)
+        if not replay:
+            continue
+        aggregate = aggregate_window({**window, 'rows': [replay]})
+        value = aggregate['observed_total_bytes']
+        if value is not None:
+            prefix = '≥ ' if aggregate['status'] == 'partial' else ''
+            notes.append(tr('Measured Replay HTTP bodies', '正式测量期 Replay HTTP 正文')
+                         + f' ({window.get("case_id")}): {prefix}{value:,.0f} B = {prefix}{value / 1048576:.6f} MiB; '
+                         + tr('completed attempts', '已完成请求') + ': ' + str(replay['completed_attempts']) + '. '
+                         + tr('This is observed transport body traffic, not saved-image payload or a compression ratio. It excludes headers and TLS/TCP overhead and does not establish backend ingestion.',
+                              '这是已观测的传输正文流量，不是保存的图片载荷或压缩率；不含头部和 TLS/TCP 开销，也不证明服务端入库。'))
+    settlement = record.get('upload_settlement')
+    capture = record.get('replay_capture') or {}
+    if capture.get('unavailable_reason'):
+        notes.append(tr('Replay capture evidence unavailable: ', 'Replay 截图证据不可用：') + capture['unavailable_reason'])
+    elif capture:
+        def count(value):
+            return f'{value:,.0f}' if number(value) else 'N/A'
+        notes.append(tr('Measured Replay capture', '正式测量期 Replay 截图') + ': '
+                     + tr('attempts', '尝试') + '=' + count(capture['capture_attempt_count']) + ', '
+                     + tr('saved images', '保存图片') + '=' + count(capture['image_saved_count']) + ', '
+                     + tr('approximate-static skips', '近似静态跳过') + '=' + count(capture['skip_approx_static_count']) + '; '
+                     + tr('saved-image payload', '保存图片载荷') + '=' + count(capture['replay_image_payload_bytes']) + ' B, '
+                     + tr('encoded segments', '编码分段') + '=' + count(capture['replay_segment_payload_bytes']) + ' B. '
+                     + tr('Capture skips can reduce saved-image volume. Producer payload and completion-attributed HTTP bodies have different boundaries; their ratio is not a measured compression ratio.',
+                          '截图跳过会减少保存图片量。生成载荷与按请求完成时刻归属的 HTTP 正文边界不同，两者比值不是实测压缩率。'))
+    if settlement:
+        if settlement.get('unavailable_reason'):
+            notes.append(tr('Upload settlement evidence unavailable: ', '上传排空证据不可用：') + settlement['unavailable_reason'])
+        else:
+            notes.append(tr('Upload settlement', '上传排空') + ': ' + str(settlement.get('status'))
+                         + '; ' + tr('drain elapsed', '排空耗时') + ': ' + seconds(settlement.get('drain_duration_ms'))
+                         + '; ' + tr('queue readable', '队列可读') + ': ' + str(settlement.get('queue_readable'))
+                         + '; ' + tr('next case blocked', '后续用例阻止执行') + ': ' + str(settlement.get('next_round_blocked')) + '.')
+            if settlement.get('probe_reason'):
+                notes.append(tr('Last queue probe: ', '最后一次队列探测：') + str(settlement['probe_reason']))
+            if settlement.get('queue_readable') is False:
+                notes.append(tr('An unreadable queue leaves backlog and delivery unverified. A drain timeout alone does not prove an HTTP upload failure. Preserve storage and recover queue evidence before continuing.',
+                                '队列不可读意味着积压量和交付状态未确认。排空超时本身不能证明 HTTP 上传失败。应保留存储并恢复队列证据后再继续。'))
+            elif settlement.get('status') == 'queue_empty':
+                notes.append(tr('Observed queue emptiness permits scheduling but does not confirm backend ingestion.',
+                                '已观测到队列为空可用于继续调度，但不确认服务端入库。'))
+    return {'title': tr('Observation windows and upload settlement', '观测窗口与上传排空'), 'notes': notes}
 
 
 def scenario_totals(model, stress, samples, resources, run_id):
@@ -289,6 +386,7 @@ def matrix_traffic_presentation(records, pending, lang, case_order=None):
             rows.append({'label': label(group.get('scenario') or record.get('scenario'),
                                          record.get('load_rate_per_second'), record.get('replay_enabled'), case_id),
                          'case_id': case_id, 'run_id': record['run_id'], 'state': 'observed',
+                         'upload_status': (record.get('upload_settlement') or {}).get('status'),
                          'matrix_order': case_order.get(record['run_id'], record.get('matrix_order')),
                          'metrics': group.get('metrics') or {}})
     represented_platforms = {record.get('identity', {}).get('raw_platform') or
@@ -323,7 +421,8 @@ def matrix_traffic_presentation(records, pending, lang, case_order=None):
         return (('≥ ' if metric.get('status') == 'partial' else '') + f'{value:,.2f} B') if number(value) else 'N/A'
 
     table_rows = [[row['label'].replace('\n', ' / '),
-                   tr('Pending', '待执行') if row['state'] == 'pending' else tr('Observed', '已观测'),
+                   (tr('Pending', '待执行') if row['state'] == 'pending' else tr('Observed', '已观测'))
+                   + (tr('; upload settlement: ', '；上传排空：') + str(row['upload_status']) if row.get('upload_status') else ''),
                    *(cell(row['metrics'].get(key, {})) for key, _, _ in definitions)] for row in rows]
     return {'chart': chart,
             'headers': [tr('Case', '用例'), tr('State', '状态'), 'UID', 'RUM', 'Log', 'Replay'],
@@ -506,6 +605,10 @@ def render_report(record, lang, *, include_charts=True):
     output = ['<h3 id="sdk-traffic-' + escape(record['run_id'], quote=True) + '">'
               + escape(traffic_title(record, lang)) + '</h3>',
               status_cards(record['status_dimensions'], lang)]
+    evidence = evidence_presentation(record, lang)
+    if evidence['notes']:
+        output += ['<h4>' + escape(evidence['title']) + '</h4>',
+                   *('<p class="data-note">' + escape(note) + '</p>' for note in evidence['notes'])]
     model = record['model']
     if model is None:
         return ''.join(output) + '<p class="data-note">' + escape(record['unavailable_reason']) + '</p>'

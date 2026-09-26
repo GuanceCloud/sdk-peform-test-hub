@@ -298,6 +298,16 @@ layouts and visual rendering still have the limits recorded below.
 
 ### Report entry points and remaining limits
 
+SDK traffic details in single/matrix HTML and shared Word expose the same
+diagnostic whole-session and per-phase durations, measured Replay body-byte
+subtotal, and run-identity-checked `upload_completion.json` evidence. A queue
+probe that is unreadable leaves backlog and delivery unverified; drain timeout
+alone is not evidence of an HTTP upload failure. Queue settlement does not prove
+backend ingestion. Missing settlement evidence does not alter the four normalized
+status dimensions or turn unavailable bytes into zero.
+Word resource comparisons reuse the shared metric catalog for units, including
+UID rates, collector duration, file descriptors, and observed peaks.
+
 | Entry point | Default path and model | Preserved fallback / limit |
 | --- | --- | --- |
 | `generate_report.py` | Android/iOS/Cocos raw single or linked baseline → shared `report_summary.json` and eight-section HTML | Unmarked historical Android export delegates to the direct legacy HTML command; a multi-scenario historical run retains its recorded status scope. |
@@ -357,7 +367,9 @@ records, including Cocos hosts. iOS GuanceSDK `1.6.8-alpha.8` Diagnostics uses t
 same schema-1 counters and phase-window envelope as Android FTDiagnostics;
 `collector_source` and `collector_version` retain the actual collector provenance.
 The matrix HTML renders one traffic overview chart for its planned cases; the
-Word report uses the same case projection in an overview table. A new platform
+Word report uses the same case projection in an overview table. Workload labels
+use the applied `config.rate_per_second`; the legacy baseline selector is only a
+fallback when the applied rate is absent. A new platform
 must feed raw semantic `bytes` or `B/s` values to `sdk_traffic_bar` / `bars` in
 `report_presentation.py`, not format chart units in its adapter. The shared
 renderer chooses B/KiB/MiB from the chart's observed range; exact byte counts

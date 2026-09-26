@@ -10,7 +10,7 @@ import unittest
 from zipfile import ZipFile
 from xml.etree import ElementTree as ET
 
-from sdk_traffic import load_sdk_traffic, normalize_window, presentation, comparison_charts, scenario_totals, traffic_totals_chart, uid_network_chart, traffic_record, render_report, matrix_traffic_presentation, render_matrix_report
+from sdk_traffic import load_sdk_traffic, normalize_window, presentation, comparison_charts, scenario_totals, traffic_totals_chart, uid_network_chart, traffic_record, render_report, matrix_traffic_presentation, render_matrix_report, evidence_presentation
 
 ROOT = Path(__file__).resolve().parents[2]
 RENDERERS = ROOT / 'android/ft-perf-test-app/tools/perf'
@@ -27,6 +27,22 @@ def snapshot(tx=120, rx=20, attempts=2, samples=2):
 
 
 class SdkTrafficTests(unittest.TestCase):
+    def test_replay_low_value_and_whole_session_duration_are_distinct(self):
+        end = snapshot(tx=229864, rx=2940, attempts=30, samples=30)
+        end['counters'] = {key.replace('log.', 'replay.'): value for key, value in end['counters'].items()}
+        measured = normalize_window('sdk_light / measured', end, duration_ms=60068)
+        measured.update(phase='measured', case_id='sdk_light')
+        record = {'model': {'windows': [normalize_window('whole_session', end, duration_ms=80224), measured]}}
+        notes = ' '.join(evidence_presentation(record, 'en')['notes'])
+        self.assertIn('Whole diagnostic session: 80.224 s', notes)
+        self.assertIn('sdk_light / measured: 60.068 s', notes)
+        self.assertIn('232,804 B = 0.222019 MiB', notes)
+        self.assertIn('not saved-image payload or a compression ratio', notes)
+        self.assertEqual(measured['rows'][2]['tx']['value'], 229864)
+        end['counters'].pop('replay.upload_end.response_body_bytes.samples')
+        record['model']['windows'][1] = dict(normalize_window('measured', end, duration_ms=60068), phase='measured')
+        self.assertIn('≥ 229,864 B', ' '.join(evidence_presentation(record, 'en')['notes']))
+
     def test_default_html_entry_points_retain_traffic_charts(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
