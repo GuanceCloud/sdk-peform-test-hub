@@ -294,6 +294,38 @@ approach zero. Version thresholds by device tier, case, and metric definition.
 Compare releases only for matching targets; mark conclusions inconclusive when
 measurement noise prevents a defensible decision.
 
+### Traffic report presentation contract
+
+This contract applies to Android, iOS, Cocos, and every new host that reports
+network or SDK transport traffic. Normalize each traffic fact once with a raw
+numeric value, semantic unit (`bytes` or `B/s`), phase, scope, case/run identity,
+coverage, and availability/status reason. Do not scale values or concatenate a
+display unit in the normalized model. UID/process traffic, workload traffic, and
+SDK HTTP body traffic have different scopes and must remain separate series.
+
+- Use the shared chart presentation in `tools/perf/report_presentation.py` for
+  byte-valued charts. It selects one binary display unit (B, KiB, or MiB)
+  from all observed values in that chart, with 1024-based conversion. Every
+  axis tick, bar label, and tooltip must use that same unit, including a space
+  between the number and unit. Never append the semantic word `bytes` to an
+  unscaled chart value. Exact byte counts may be shown in an adjacent table
+  with a `B` unit; presentation conversion must not change the raw value.
+- A matrix report places all planned baseline, light, and medium cases in one
+  traffic overview chart with UID, RUM, Log, and Replay series when those
+  metrics apply. Keep distinct load-specific baselines and Replay on/off cases
+  separate; never pool unmatched conditions to make three artificial values.
+  Preserve manifest order and case identity. An unexecuted case is an explicit
+  pending N/A group, and a partially observed value retains its known-subtotal
+  marker. Individual run details may follow the overview.
+- The chart and the Word overview table consume the same normalized case and
+  metric projection. Their numbers, phase, missingness, partial markers, and
+  case order must agree. Whole-session cards include warmup and drain only when
+  labeled as such; measured-phase comparison bars do not silently mix phases.
+- New platform adapters must pass shared valid, missing, partial, and pending
+  traffic fixtures through single-run and matrix HTML and Word entry points.
+  Contract tests must inspect rendered units and labels as well as the JSON
+  model, so a valid numeric model with an invalid chart still fails validation.
+
 ## 7. New Project Acceptance
 
 Provide the following checks and evidence. Record blockers where checks cannot run;
@@ -307,6 +339,8 @@ pending verification is not a pass:
   historical fixtures remain readable.
 - The same fixture produces consistent numbers, statuses, comparisons, and section
   order in HTML, Word, and in-app reports where provided.
+- Traffic fixtures render the shared matrix case order and B/KiB/MiB units in
+  HTML, with the same raw byte values and N/A/partial states in Word tables.
 - Reject mismatched baselines. Missing values stay missing, absent thresholds cannot
   pass, and coupled configuration differences are not attributed to one module.
 - Complete build/export smoke checks. Formal performance conclusions additionally

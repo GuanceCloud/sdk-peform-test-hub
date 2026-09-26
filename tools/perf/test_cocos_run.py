@@ -233,6 +233,52 @@ class CocosRunTests(unittest.TestCase):
         self.assertNotIn('ft_perf_scenario', command)
         self.assertNotIn('rum-id', [value for call in calls for value in call])
 
+    def test_private_dataway_connection_is_validated_and_staged_without_command_leaks(self):
+        args = runner.parser().parse_args(['--platform', 'android', '--scenario', 'sdk_light'])
+        run_spec = runner.build_run_spec(self.profile, args)
+        private = {'FT_PERF_DATAWAY_URL': 'https://sentinel-dataway.invalid',
+                   'FT_PERF_CLIENT_TOKEN': 'sentinel-client-token',
+                   'FT_PERF_RUM_APP_ID': 'sentinel-rum-id',
+                   'FT_PERF_HTTP_URL': 'https://fixture.test',
+                   'FT_PERF_HTTP_WORKLOAD_ID': 'fixture-v1'}
+        self.assertEqual(runner.runtime_environment(run_spec, private), private)
+        calls, staged = [], []
+        def invoke(arguments, **kwargs):
+            calls.append(arguments)
+            if 'push' in arguments:
+                staged.append(json.loads(Path(arguments[arguments.index('push') + 1]).read_text()))
+            return 'absent' if any('then echo present' in value for value in arguments) else ''
+        runner.AndroidAdapter('device-1', invoke=invoke).launch(run_spec, private)
+        self.assertEqual(staged[0]['dataway_url'], private['FT_PERF_DATAWAY_URL'])
+        self.assertEqual(staged[0]['client_token'], private['FT_PERF_CLIENT_TOKEN'])
+        self.assertNotIn('datakit_url', staged[0])
+        commands = repr(calls)
+        for value in private.values():
+            self.assertNotIn(value, commands)
+        for rejected in ({'FT_PERF_DATAKIT_URL': 'https://datakit.invalid'},
+                         {'FT_PERF_CLIENT_TOKEN': ''}, {'FT_PERF_CLIENT_TOKEN': ' '},
+                         {'FT_PERF_DATAWAY_URL': ''}):
+            with self.assertRaises(runner.RunError) as error:
+                runner.runtime_environment(run_spec, {**private, **rejected})
+            for value in private.values():
+                self.assertNotIn(value, str(error.exception))
+
+    def test_private_dataway_connection_reaches_ios_child_environment(self):
+        class FakeIOS(runner.IOSAdapter):
+            def current_process(self): return ''
+            def json_call(self, *arguments, **kwargs):
+                self.launch_call = arguments, kwargs
+                return {'process': {'processIdentifier': 1234}}
+        adapter = FakeIOS('ios-device')
+        run_spec = runner.build_run_spec(self.profile, runner.parser().parse_args(['--platform', 'ios']))
+        runtime = {'FT_PERF_DATAWAY_URL': 'https://sentinel-dataway.invalid',
+                   'FT_PERF_CLIENT_TOKEN': 'sentinel-client-token'}
+        adapter.launch(run_spec, runtime)
+        command, options = adapter.launch_call
+        self.assertEqual(options['env']['DEVICECTL_CHILD_FT_PERF_DATAWAY_URL'], runtime['FT_PERF_DATAWAY_URL'])
+        self.assertEqual(options['env']['DEVICECTL_CHILD_FT_PERF_CLIENT_TOKEN'], runtime['FT_PERF_CLIENT_TOKEN'])
+        self.assertNotIn(runtime['FT_PERF_CLIENT_TOKEN'], repr(command))
+
     def test_android_runtime_file_cleanup_is_attempted_when_upload_fails(self):
         calls = []
         def invoke(arguments, **kwargs):

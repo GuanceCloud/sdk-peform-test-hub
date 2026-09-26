@@ -302,7 +302,7 @@ layouts and visual rendering still have the limits recorded below.
 | --- | --- | --- |
 | `generate_report.py` | Android/iOS/Cocos raw single or linked baseline → shared `report_summary.json` and eight-section HTML | Unmarked historical Android export delegates to the direct legacy HTML command; a multi-scenario historical run retains its recorded status scope. |
 | Direct Android `generate_perf_report.py` | Platform-marked Android run → shared single HTML and companion model | `--legacy-layout` or unmarked input → historical HTML and `report_measurement.json`. |
-| `generate_matrix_report.py` | iOS/Cocos raw runs or manifests → shared repeated analysis, `matrix_summary.json` and eight-section HTML | No independent acceptance claim without an explicit versioned profile. |
+| `generate_matrix_report.py` | Android/iOS/Cocos raw runs or manifests → shared repeated analysis, `matrix_summary.json` and eight-section HTML | No independent acceptance claim without an explicit versioned profile. |
 | `generate_word_report.py` | Android/iOS/Cocos raw runs or manifests → the same grouped analysis in `.analysis.json` and eight-section DOCX | Pagination and medium-specific detail differ; no in-app DOCX path. |
 | Direct Android `generate_perf_word_report.py` | Platform-marked Android run → shared Word analysis | `--legacy-layout`, custom `--template`, or unmarked input → historical fixed-template calculation and its documented scenario/pending limits. |
 | `generate_ios_network_report.py` | iOS network matrix → grouped network facts, analyzed statuses, `network_summary.json` and eight-section HTML | Proxy HTTP body observations remain partial; no whole-round upload total or acceptance result. |
@@ -356,6 +356,16 @@ single-run, matrix HTML and Word entry points consume the same `sdk_traffic`
 records, including Cocos hosts. iOS GuanceSDK `1.6.8-alpha.8` Diagnostics uses the
 same schema-1 counters and phase-window envelope as Android FTDiagnostics;
 `collector_source` and `collector_version` retain the actual collector provenance.
+The matrix HTML renders one traffic overview chart for its planned cases; the
+Word report uses the same case projection in an overview table. A new platform
+must feed raw semantic `bytes` or `B/s` values to `sdk_traffic_bar` / `bars` in
+`report_presentation.py`, not format chart units in its adapter. The shared
+renderer chooses B/KiB/MiB from the chart's observed range; exact byte counts
+remain in the table. Run
+`python3 -m unittest test_report_details test_sdk_traffic test_cocos_sdk_traffic test_report_entry_parity`
+from `tools/perf` when changing traffic normalization or presentation. These
+fixtures check native Android/iOS and Cocos hosts, including missing, partial,
+and pending traffic, the rendered unit, and HTML/Word model parity.
 No proxy or workload byte count substitutes for a missing diagnostic observation.
 Reports expose normalized identity (`platform: android|ios`, `framework: cocos|native`)
 while preserving raw legacy `platform: cocos` and `native_platform` artifacts.

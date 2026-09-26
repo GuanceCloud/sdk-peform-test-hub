@@ -48,6 +48,18 @@ def write_fixture(root, identifier, scenario='baseline', rate=20, cpu_offset=0):
 
 
 class ReportDetailTests(unittest.TestCase):
+    def test_semantic_byte_units_use_binary_chart_labels(self):
+        from report_presentation import bars, chart_unit
+        series = [{'label': 'UID', 'color': '#64748b', 'values': [1348908, None]}]
+        original = copy.deepcopy(series)
+        chart = bars('Traffic', ['baseline', 'pending'], series, 'bytes', show_missing=True)
+        self.assertIn('1.29 MiB', chart)
+        self.assertIn('N/A', chart)
+        self.assertNotIn('bytes</text>', chart)
+        self.assertEqual(series, original)
+        self.assertEqual(chart_unit('bytes', [1348908]), (' MiB', 1 / 1048576))
+        self.assertEqual(chart_unit('B/s', [2048]), (' KiB/s', 1 / 1024))
+
     def test_small_memory_chart_uses_readable_units_without_changing_source(self):
         from report_presentation import timelines, bars, chart_unit, chart_number
         data = {'resource_samples': [{'phase': 'measured', 'elapsed_ms': 1000,

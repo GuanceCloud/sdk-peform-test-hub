@@ -77,7 +77,8 @@ static NSMutableDictionary<NSString *, PerfSDKDiagnostics *> *FTPerfMonitoring;
                     else if ([argument isEqual:@"--baseline-rate"] && index + 1 < arguments.count) options[@"baseline_rate"] = @([arguments[++index] integerValue]);
                 }
                 NSDictionary<NSString *, NSString *> *environment = NSProcessInfo.processInfo.environment;
-                NSDictionary<NSString *, NSString *> *fields = @{ @"FT_PERF_DATAKIT_URL":@"datakit_url", @"FT_PERF_RUM_APP_ID":@"rum_app_id",
+                NSDictionary<NSString *, NSString *> *fields = @{ @"FT_PERF_DATAKIT_URL":@"datakit_url", @"FT_PERF_DATAWAY_URL":@"dataway_url",
+                    @"FT_PERF_CLIENT_TOKEN":@"client_token", @"FT_PERF_RUM_APP_ID":@"rum_app_id",
                     @"FT_PERF_HTTP_URL":@"http_url", @"FT_PERF_HTTP_WORKLOAD_ID":@"http_workload_id", @"FT_PERF_LAUNCH_ID":@"launch_id" };
                 for (NSString *key in fields) if (environment[key]) options[fields[key]] = environment[key];
                 data = options;

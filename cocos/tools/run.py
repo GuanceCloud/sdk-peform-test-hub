@@ -223,6 +223,8 @@ class AndroidAdapter:
         self.require_idle()
         fields = {
             'datakit_url': runtime.get('FT_PERF_DATAKIT_URL'),
+            'dataway_url': runtime.get('FT_PERF_DATAWAY_URL'),
+            'client_token': runtime.get('FT_PERF_CLIENT_TOKEN'),
             'rum_app_id': runtime.get('FT_PERF_RUM_APP_ID'),
             'http_url': runtime.get('FT_PERF_HTTP_URL'),
             'http_workload_id': runtime.get('FT_PERF_HTTP_WORKLOAD_ID'),
@@ -634,16 +636,31 @@ def profile_identity(profile):
 
 
 def runtime_environment(run_spec, source, *, allow_fixture=False):
-    keys = ('FT_PERF_DATAKIT_URL', 'FT_PERF_RUM_APP_ID', 'FT_PERF_HTTP_URL', 'FT_PERF_HTTP_WORKLOAD_ID')
+    keys = ('FT_PERF_DATAKIT_URL', 'FT_PERF_DATAWAY_URL', 'FT_PERF_CLIENT_TOKEN',
+            'FT_PERF_RUM_APP_ID', 'FT_PERF_HTTP_URL', 'FT_PERF_HTTP_WORKLOAD_ID')
     result = {key: source[key] for key in keys if source.get(key)}
-    for key in ('FT_PERF_HTTP_URL', 'FT_PERF_DATAKIT_URL'):
-        if result.get(key) and (urlparse(result[key]).scheme not in ('http', 'https') or not urlparse(result[key]).hostname):
-            raise RunError(f'{key} must be an HTTP(S) URL')
+    for key in ('FT_PERF_HTTP_URL', 'FT_PERF_DATAKIT_URL', 'FT_PERF_DATAWAY_URL'):
+        if result.get(key):
+            try:
+                parsed = urlparse(result[key])
+            except ValueError:
+                raise RunError(f'{key} must be an HTTP(S) URL') from None
+            if result[key] != result[key].strip() or parsed.scheme not in ('http', 'https') or not parsed.hostname:
+                raise RunError(f'{key} must be an HTTP(S) URL')
+    datakit = bool(result.get('FT_PERF_DATAKIT_URL'))
+    dataway = bool(result.get('FT_PERF_DATAWAY_URL'))
+    token = bool(result.get('FT_PERF_CLIENT_TOKEN', '').strip())
+    if 'FT_PERF_CLIENT_TOKEN' in result and not token:
+        raise RunError('FT_PERF_CLIENT_TOKEN must not be blank')
+    if datakit and (dataway or token):
+        raise RunError('Datakit and Dataway connection inputs conflict')
+    if dataway != token:
+        raise RunError('FT_PERF_DATAWAY_URL and FT_PERF_CLIENT_TOKEN must be supplied together')
     if not allow_fixture and (not result.get('FT_PERF_HTTP_URL') or not result.get('FT_PERF_HTTP_WORKLOAD_ID')):
         raise RunError('FT_PERF_HTTP_URL and FT_PERF_HTTP_WORKLOAD_ID are required')
     sdk_required = run_spec['mode'] == 'full' or run_spec['scenario'] != 'baseline'
-    if sdk_required and (not result.get('FT_PERF_DATAKIT_URL') or not result.get('FT_PERF_RUM_APP_ID')):
-        raise RunError('FT_PERF_DATAKIT_URL and FT_PERF_RUM_APP_ID are required for SDK-enabled runs')
+    if sdk_required and (not (datakit or dataway) or not result.get('FT_PERF_RUM_APP_ID', '').strip()):
+        raise RunError('A complete SDK connection and FT_PERF_RUM_APP_ID are required for SDK-enabled runs')
     return result
 
 

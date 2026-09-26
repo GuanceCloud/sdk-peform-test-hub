@@ -8,7 +8,7 @@ import { DurationHistogram, LoadScheduler, SCHEDULER, WORKLOAD_REVISION } from '
 const sdk = withSessionReplay(baseSdk);
 type Row = Record<string, unknown>;
 type ObserverGlobal = typeof globalThis & { __FT_COCOS_REPLAY_BENCHMARK_OBSERVER__?: (event: Row) => void };
-export interface PrivateConnection { datakitUrl: string; rumAppId: string; httpUrl: string; httpWorkloadId: string }
+export interface PrivateConnection { datakitUrl: string; datawayUrl: string; clientToken: string; rumAppId: string; httpUrl: string; httpWorkloadId: string }
 export type RunStatus = 'completed' | 'stopped' | 'failed' | 'upload_pending';
 export interface RunLinks { baselineRunId?: string; replayControlRunId?: string }
 
@@ -68,8 +68,15 @@ export class PerfRun {
     if (p.execution && (p.execution.scenario !== scenario || p.execution.replay_enabled !== replayEnabled || p.execution.baseline_rate_per_second !== requestedBaselineRate))
       throw new Error('Execution controls differ from the selected matrix case');
     if (!/^https?:\/\//.test(connection.httpUrl)) throw new Error('Provide a controlled HTTP workload URL');
-    if (scenario !== 'baseline' && (!/^https?:\/\//.test(connection.datakitUrl) || !connection.rumAppId))
-      throw new Error('Provide test Datakit URL and platform RUM app ID privately');
+    if (connection.datakitUrl && (connection.datawayUrl || connection.clientToken))
+      throw new Error('Datakit and Dataway connection inputs conflict');
+    if (connection.clientToken && !connection.clientToken.trim()) throw new Error('Client token must not be blank');
+    if (!!connection.datawayUrl !== !!connection.clientToken.trim())
+      throw new Error('Dataway URL and client token must be supplied together');
+    if (connection.datakitUrl && !/^https?:\/\//.test(connection.datakitUrl)) throw new Error('Datakit URL must be HTTP(S)');
+    if (connection.datawayUrl && !/^https?:\/\//.test(connection.datawayUrl)) throw new Error('Dataway URL must be HTTP(S)');
+    if (scenario !== 'baseline' && (!(connection.datakitUrl || connection.datawayUrl) || !connection.rumAppId.trim()))
+      throw new Error('Provide an SDK connection and platform RUM app ID privately');
     this.profile = p; this.privateConnection = connection; this.scenario = scenario; this.hostLaunchID = hostLaunchID;
     this.rate = scenario === 'baseline' ? requestedBaselineRate : scenario === 'sdk_medium' ? p.workload.medium_rate_per_second : p.workload.light_rate_per_second;
     const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -99,6 +106,7 @@ export class PerfRun {
       isolation_evidence: { version: 1, launch_id: hostLaunchID ?? null,
         sdk_initialized_before_run: this.hasStartedSDK, performance_runs_in_process: this.runsInProcess },
       native_sdk_versions: device.native_sdk_versions ?? null,
+      sdk_connection_mode: scenario === 'baseline' ? 'not_initialized' : connection.datawayUrl ? 'dataway' : 'datakit',
       sdk_version: '0.1.0-alpha.7', session_replay_version: '0.1.0-alpha.7', device: identity,
       build_type: device.build_type ?? null, build_identity: device.build_identity ?? null,
       measurement_contract: { version: 1, collector_version: 'cocos-native-collectors-v3',
@@ -126,7 +134,12 @@ export class PerfRun {
       this.trafficStart = host<Row>('monitoring_status', { run_id: id }).snapshot as Row ?? null;
       if (scenario !== 'baseline') {
         this.hasStartedSDK = true;
-        sdkConfig.sdk.datakitUrl = connection.datakitUrl;
+        if (connection.datawayUrl) {
+          sdkConfig.sdk.datawayUrl = connection.datawayUrl;
+          sdkConfig.sdk.clientToken = connection.clientToken;
+        } else {
+          sdkConfig.sdk.datakitUrl = connection.datakitUrl;
+        }
         if (sdkConfig.rum) {
           if (sys.os === sys.OS.IOS) sdkConfig.rum.iosAppId = connection.rumAppId;
           else sdkConfig.rum.androidAppId = connection.rumAppId;

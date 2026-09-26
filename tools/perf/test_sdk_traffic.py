@@ -10,7 +10,7 @@ import unittest
 from zipfile import ZipFile
 from xml.etree import ElementTree as ET
 
-from sdk_traffic import load_sdk_traffic, normalize_window, presentation, comparison_charts, scenario_totals, traffic_totals_chart
+from sdk_traffic import load_sdk_traffic, normalize_window, presentation, comparison_charts, scenario_totals, traffic_totals_chart, uid_network_chart, traffic_record, render_report, matrix_traffic_presentation, render_matrix_report
 
 ROOT = Path(__file__).resolve().parents[2]
 RENDERERS = ROOT / 'android/ft-perf-test-app/tools/perf'
@@ -120,11 +120,15 @@ class SdkTrafficTests(unittest.TestCase):
                         'network_uid_rx_bytes_delta': rx, 'network_uid_tx_bytes_delta': 80} for rx in (20, None)]
             model['scenario_totals'] = scenario_totals(model, events, samples, {}, 'synthetic-traffic')
             chart = traffic_totals_chart(model, 'en')
-            self.assertEqual(chart['series'][0]['values'], [None, 100, None])
-            self.assertTrue(chart['series'][0]['partial'][1])
-            self.assertEqual(chart['series'][2]['values'][1], 100)
-            self.assertTrue(chart['series'][2]['partial'][1])
-            self.assertIsNone(chart['series'][3]['values'][1])
+            self.assertEqual(len(model['scenario_totals']), 3)  # Missing reasons remain in normalized evidence.
+            self.assertEqual(chart['labels'], ['light.r1'])
+            self.assertEqual(chart['series'][0]['values'], [100])
+            self.assertTrue(chart['series'][0]['partial'][0])
+            self.assertEqual(chart['series'][2]['values'], [100])
+            self.assertTrue(chart['series'][2]['partial'][0])
+            self.assertIsNone(chart['series'][3]['values'][0])
+            self.assertEqual(uid_network_chart(model, 'en')['labels'], chart['labels'])
+            self.assertEqual(len(presentation(model, 'en')['comparison']['rows']), 1)
 
     def test_uid_rates_preserve_missing_direction_and_summary_provenance(self):
         event = {'phase': 'complete', 'measurement_phase': 'measured',
@@ -262,6 +266,123 @@ class SdkTrafficTests(unittest.TestCase):
                                           'end': {'elapsed_realtime_ms': 2100, 'summary': snapshot(220, 40, 4, 4)}}}]
         (root / 'stress.jsonl').write_text(json.dumps(stress[0]) + '\n')
         return stress
+
+    def test_matrix_case_is_searchable_and_linkable_in_traffic_report(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stress = self.make_fixture(root)
+            run = json.loads((root / 'run.json').read_text())
+            run['matrix_case_id'] = 'light-replay-r1'
+            (root / 'run.json').write_text(json.dumps(run))
+            record = traffic_record(root, run, stress, {'execution': 'completed'})
+            for lang in ('en', 'zh'):
+                rendered = render_report(record, lang)
+                self.assertIn('<h3 id="sdk-traffic-synthetic-traffic">', rendered)
+                self.assertIn('light-replay-r1 · synthetic-traffic', rendered)
+
+    def test_matrix_traffic_shows_baseline_light_medium_and_pending_together(self):
+        records = []
+        for case_id, scenario, replay_enabled, uid, replay in (
+                ('light-baseline-r1', 'baseline', False, 1000, None),
+                ('light-sdk-r1', 'sdk_light', False, 2000, None),
+                ('light-replay-r1', 'sdk_light', True, 3000, 230),
+                ('medium-baseline-r1', 'baseline', False, 4000, None),
+                ('medium-sdk-r1', 'sdk_medium', False, 5000, None)):
+            metrics = {'uid': {'value': uid, 'status': 'complete'},
+                       'rum': {'value': None, 'status': 'unavailable'},
+                       'log': {'value': None, 'status': 'unavailable'},
+                       'replay': {'value': replay, 'status': 'complete' if replay else 'unavailable'}}
+            records.append({'run_id': case_id + '-run', 'matrix_case_id': case_id,
+                            'scenario': scenario, 'replay_enabled': replay_enabled,
+                            'load_rate_per_second': 80 if case_id.startswith('medium') else 20,
+                            'model': {'scenario_totals': [{'case_id': scenario, 'scenario': scenario,
+                                                           'metrics': metrics}]}})
+        pending = [{'matrix_case_id': 'medium-replay-r1', 'scenario': 'sdk_medium',
+                    'replay_enabled': True, 'rate': 80, 'case_status': 'pending'}]
+        view = matrix_traffic_presentation(records, pending, 'en')
+        self.assertEqual(len(view['chart']['labels']), 6)
+        self.assertEqual([series['label'] for series in view['chart']['series']], ['UID', 'RUM', 'Log', 'Replay'])
+        self.assertEqual(view['chart']['series'][0]['values'], [1000, 2000, 3000, 4000, 5000, None])
+        self.assertEqual(view['chart']['series'][3]['values'], [None, None, 230, None, None, None])
+        self.assertIn('Baseline', view['chart']['labels'][0])
+        self.assertIn('Light', view['chart']['labels'][2])
+        self.assertIn('Medium', view['chart']['labels'][5])
+        html = render_matrix_report(records, pending, 'en')
+        self.assertEqual(html.count('<svg '), 1)
+        self.assertIn('medium-replay-r1 (pending)', html)
+        self.assertIn('230.00 B', html)
+        records[0]['model']['scenario_totals'][0]['metrics']['uid']['value'] = 1348908
+        svg = render_matrix_report(records, pending, 'en').split('<svg ', 1)[1].split('</svg>', 1)[0]
+        self.assertIn(' MiB', svg)
+        self.assertNotIn('bytes', svg)
+
+    def test_matrix_traffic_presentation_contract_across_native_and_cocos_hosts(self):
+        from report_presentation import sdk_traffic_bar
+        with self.assertRaisesRegex(ValueError, 'raw bytes or B/s'):
+            sdk_traffic_bar({'title': 'Invalid traffic', 'labels': ['case'], 'unit': 'MiB',
+                             'series': [{'label': 'Replay', 'color': '#7c3aed', 'values': [1]}]})
+        for raw_platform, native_platform, framework in (
+                ('android', 'android', 'native'), ('ios', 'ios', 'native'),
+                ('cocos', 'android', 'cocos'), ('cocos', 'ios', 'cocos')):
+            with self.subTest(platform=raw_platform, native=native_platform):
+                identity = {'raw_platform': raw_platform, 'platform': native_platform,
+                            'framework': framework}
+                records = []
+                for case_id, scenario, uid, replay in (
+                        ('baseline-r1', 'baseline', 1348908, None),
+                        ('light-r1', 'sdk_light', 6795102, 232804),
+                        ('medium-r1', 'sdk_medium', 9440165, None)):
+                    metrics = {'uid': {'value': uid, 'status': 'complete'},
+                               'rum': {'value': None, 'status': 'unavailable'},
+                               'log': {'value': None, 'status': 'unavailable'},
+                               'replay': {'value': replay,
+                                          'status': 'partial' if replay is not None else 'unavailable'}}
+                    records.append({'run_id': case_id, 'matrix_case_id': case_id,
+                                    'identity': identity, 'scenario': scenario,
+                                    'model': {'scenario_totals': [{'case_id': case_id,
+                                                                   'scenario': scenario, 'metrics': metrics}]}})
+                pending = [{'matrix_case_id': 'medium-replay-r1', 'scenario': 'sdk_medium',
+                            'case_status': 'pending', 'platform': raw_platform}]
+                view = matrix_traffic_presentation(records, pending, 'en')
+                html = render_matrix_report(records, pending, 'en')
+                svg = html.split('<svg ', 1)[1].split('</svg>', 1)[0]
+                self.assertEqual(html.count('<svg '), 1)
+                self.assertIn('1.29 MiB', svg)
+                self.assertIn('≥ 0.22 MiB', svg)
+                self.assertNotIn('bytes', svg)
+                self.assertEqual(view['rows'][1][-1], '≥ 232,804.00 B')
+                self.assertEqual(view['rows'][-1][-1], 'N/A')
+                self.assertIn('medium-replay-r1 (pending)', html)
+                self.assertIn('≥ 232,804.00 B', html)
+
+    def test_matrix_traffic_keeps_interleaved_pending_manifest_order(self):
+        from generate_matrix_report import collect_inputs, summarize
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run_dir = root / 'run'
+            run_dir.mkdir()
+            stress = self.make_fixture(run_dir)
+            run = json.loads((run_dir / 'run.json').read_text())
+            run['matrix_case_id'] = 'light-observed'
+            (run_dir / 'run.json').write_text(json.dumps(run))
+            stress[0]['run_id'] = 'synthetic-traffic'
+            (run_dir / 'stress.jsonl').write_text(json.dumps(stress[0]) + '\n')
+            manifest = root / 'matrix.json'
+            manifest.write_text(json.dumps({'platform': 'android', 'cases': [
+                {'matrix_case_id': 'baseline-pending', 'scenario': 'baseline', 'status': 'pending'},
+                {'matrix_case_id': 'light-observed', 'scenario': 'sdk_light',
+                 'run_dir': 'run', 'status': 'completed'},
+                {'matrix_case_id': 'medium-pending', 'scenario': 'sdk_medium', 'status': 'pending'},
+            ]}))
+            paths, links, planned = collect_inputs([], [manifest])
+            summary = summarize(paths, links, planned_excluded=planned)
+            self.assertEqual(summary['traffic_case_order'], {'synthetic-traffic': 1})
+            self.assertNotIn('matrix_order', summary['sdk_traffic'][0])
+            view = matrix_traffic_presentation(
+                summary['sdk_traffic'], summary['pending'], 'en', summary['traffic_case_order'])
+            self.assertEqual([label.split('\n')[-1] for label in view['chart']['labels']],
+                             ['baseline-pending (pending)', 'light-observed',
+                              'medium-pending (pending)'])
 
     def test_windows_reject_missing_start_and_cross_run_export(self):
         with tempfile.TemporaryDirectory() as directory:

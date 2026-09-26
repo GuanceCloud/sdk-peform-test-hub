@@ -390,10 +390,24 @@ terminates an owned process only after recorded settlement. The native SDK cache
 is retained throughout the campaign. No uninstall, clone, erase or device switch
 is used to obtain an empty queue.
 
-Export private SDK connection values once:
+Export one private SDK connection mode and the platform RUM app ID before
+launching. Datakit mode uses `FT_PERF_DATAKIT_URL`; Dataway mode uses both
+`FT_PERF_DATAWAY_URL` and `FT_PERF_CLIENT_TOKEN`. The runner rejects mixed or
+incomplete modes before device operations. For example, Datakit mode is:
 
 ```sh
 export FT_PERF_DATAKIT_URL='https://<test-datakit>'
+export FT_PERF_RUM_APP_ID='<platform-rum-app-id>'
+```
+
+The Dataway host path is build-validated; end-to-end runtime and backend
+delivery validation remain pending.
+
+For Dataway mode, leave `FT_PERF_DATAKIT_URL` unset and supply:
+
+```sh
+export FT_PERF_DATAWAY_URL='https://<test-dataway>'
+export FT_PERF_CLIENT_TOKEN='<private-client-token>'
 export FT_PERF_RUM_APP_ID='<platform-rum-app-id>'
 ```
 
@@ -444,6 +458,7 @@ queues settle.
 On Android, private runtime values travel through a one-use file that the native
 bridge deletes after reading. iOS uses the native launch environment helpers.
 Private values are excluded from staged profiles and structured result metadata.
+Run metadata records only the nonsecret SDK connection mode.
 Each case writes `launch.json`, `execution.json`, `resolved-config.json`, pulled
 raw artifacts and a single report. Compare additionally writes the shared atomic
 `matrix.json` checkpoint and grouped report, including collected partial evidence.
@@ -708,6 +723,9 @@ Neither proves upload completion, compression ratio, retries or ingestion.
 A final `drain` sample records callbacks through the bounded shutdown wait.
 Drain image/segment totals are displayed separately and never folded into measured
 rates. This is a bounded observation, not proof that all uploads finished.
-`replay_upload_bytes` stays N/A until an actual transport collector is available.
+The Cocos capture metric `replay_upload_bytes` stays N/A; on supported Android
+runs, the separate SDK transport diagnostic reports observed Replay HTTP body
+bytes. These transport bytes exclude headers and TLS/TCP overhead and do not
+prove backend ingestion.
 Android UID traffic includes the entire application's network activity; Cocos iOS
 has no corresponding process/Replay network-byte collector yet.

@@ -18,6 +18,8 @@ interface LaunchOptions {
   auto_run?: boolean;
   mode?: string;
   datakit_url?: string;
+  dataway_url?: string;
+  client_token?: string;
   rum_app_id?: string;
   http_url?: string;
   http_workload_id?: string;
@@ -36,6 +38,8 @@ export class PerfController extends Component {
   private scene!: PerfScene;
   private runner!: PerfRun;
   private datakit!: EditBox;
+  private datawayUrl = '';
+  private clientToken = '';
   private rum!: EditBox;
   private http!: EditBox;
   private workloadID!: EditBox;
@@ -180,6 +184,8 @@ export class PerfController extends Component {
     try { options = host<LaunchOptions>('launch_options'); }
     catch { return; }
     if (typeof options.datakit_url === 'string') this.datakit.string = options.datakit_url;
+    if (typeof options.dataway_url === 'string') this.datawayUrl = options.dataway_url;
+    if (typeof options.client_token === 'string') this.clientToken = options.client_token;
     if (typeof options.rum_app_id === 'string') this.rum.string = options.rum_app_id;
     if (typeof options.http_url === 'string') this.http.string = options.http_url;
     if (typeof options.http_workload_id === 'string') this.workloadID.string = options.http_workload_id;
@@ -217,7 +223,8 @@ export class PerfController extends Component {
       const effective = this.scene.apply(this.profile, this.camera);
       for (const field of [this.datakit, this.rum, this.http, this.workloadID]) field.node.active = false;
       this.runner.start(this.profile, this.scenario, this.camera, effective, {
-        datakitUrl: this.datakit.string, rumAppId: this.rum.string, httpUrl: this.http.string, httpWorkloadId: this.workloadID.string,
+        datakitUrl: this.datakit.string, datawayUrl: this.datawayUrl, clientToken: this.clientToken,
+        rumAppId: this.rum.string, httpUrl: this.http.string, httpWorkloadId: this.workloadID.string,
       }, this.scenario !== 'baseline' && this.replayEnabled, this.baselineRate, {
         baselineRunId: this.profile.execution?.baseline_run_id,
         replayControlRunId: this.profile.execution?.replay_control_run_id,

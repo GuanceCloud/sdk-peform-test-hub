@@ -244,6 +244,9 @@ def chart_number(value, unit):
 
 def chart_unit(unit, values):
     """Choose one binary unit for the whole chart, including negative deltas."""
+    # Normalized metric units are semantic; chart labels use display units.
+    # Accept them here so a new report entry point cannot render raw "bytes".
+    unit = {'bytes': ' B', 'B/s': ' B/s'}.get(unit, unit)
     known = [abs(value) for value in values if finite(value)]
     if unit == ' MiB' and known and max(known) < 1:
         return (' KiB', 1024) if max(known) >= 1 / 1024 else (' B', 1048576)
@@ -264,6 +267,13 @@ def bars(title, labels, series, unit, note='', show_missing=False):
                                    lambda value: chart_number(value, unit), note, show_missing=show_missing)
 
 
+def sdk_traffic_bar(spec):
+    """Apply the same binary byte units to single-run and matrix traffic charts."""
+    if spec.get('unit') not in ('bytes', 'B/s'):
+        raise ValueError('SDK traffic chart values require raw bytes or B/s')
+    return bars(**spec, show_missing=True)
+
+
 def sdk_traffic_charts(model, lang, include_uid=True):
     """Keep the default and historical HTML entry points on one chart projection."""
     from sdk_traffic import traffic_totals_chart, comparison_charts, uid_network_chart
@@ -271,8 +281,7 @@ def sdk_traffic_charts(model, lang, include_uid=True):
     if include_uid:
         specs.append(uid_network_chart(model, lang))
     return '<div class="chart-grid sdk-traffic-charts">' + ''.join(
-        bars(**{**spec, 'unit': ' B/s' if spec['unit'] == 'B/s' else ' B'}, show_missing=True)
-        for spec in specs) + '</div>'
+        sdk_traffic_bar(spec) for spec in specs) + '</div>'
 
 
 # Deliberately separate memory definitions and CPU denominators.

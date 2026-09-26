@@ -17,7 +17,7 @@ from generate_report import load_run, numeric, read_json, redact
 from measurement_contract import status_dimensions
 from report_presentation import status_value, report_reason_text, stress_chart_data
 from report_sections import SECTIONS
-from sdk_traffic import presentation as sdk_traffic_presentation, traffic_title
+from sdk_traffic import presentation as sdk_traffic_presentation, traffic_title, matrix_traffic_presentation
 
 
 def tr(lang, en, zh):
@@ -269,7 +269,7 @@ def add_table(doc, headers, rows, widths):
             properties.append(borders)
             margins = OxmlElement('w:tcMar')
             for edge in ('top', 'left', 'bottom', 'right'):
-                element = OxmlElement('w:' + edge); element.set(qn('w:w'), '85'); element.set(qn('w:type'), 'dxa'); margins.append(element)
+                element = OxmlElement('w:' + edge); element.set(qn('w:w'), '65'); element.set(qn('w:type'), 'dxa'); margins.append(element)
             properties.append(margins)
             for paragraph in cell.paragraphs:
                 paragraph.paragraph_format.space_after = Pt(1)
@@ -398,8 +398,8 @@ def render_docx(analysis, output, lang='en'):
         doc.add_paragraph(tr(lang,
             'SDK traffic is retained from excluded runs as partial observation. It is not a valid performance repetition or proof of whole-round delivery.',
             '排除运行中的 SDK 流量作为部分观测证据保留，不计入有效性能重复运行，也不证明整轮上传完成。'))
-    doc.add_paragraph(tr(lang, f'{len(groups)} configuration groups · {len(analysis["runs"])} valid runs · {len(analysis.get("pending", []))} pending cases · {len(analysis["excluded"])} excluded entries',
-                         f'{len(groups)} 个配置组 · {len(analysis["runs"])} 个有效运行 · {len(analysis.get("pending", []))} 个待执行用例 · {len(analysis["excluded"])} 项排除记录'))
+    doc.add_paragraph(tr(lang, f'{len(groups)} configuration groups · {len(analysis["runs"])} runs with evidence · {len(analysis.get("pending", []))} pending cases · {len(analysis["excluded"])} excluded entries',
+                         f'{len(groups)} 个配置组 · {len(analysis["runs"])} 个有证据的运行 · {len(analysis.get("pending", []))} 个待执行用例 · {len(analysis["excluded"])} 项排除记录'))
     parent_status=analysis['report_status']
     evaluation = parent_status.get('acceptance_evaluation')
     gate = (f"{evaluation['profile_id']} · {evaluation['threshold_version']}" if evaluation else
@@ -563,8 +563,8 @@ def render_docx(analysis, output, lang='en'):
                      'replay_drain_image_payload_bytes', 'replay_drain_segment_payload_bytes', 'replay_upload_bytes']
             doc.add_heading(f'C{index} ' + tr(lang, 'Cocos and Replay measurements', 'Cocos 与 Replay 指标'), 2)
             doc.add_paragraph(tr(lang,
-                'Replay image and segment bytes are generated payload, not upload traffic. Observed rates use the measured observation window; drain bytes are separate. Actual upload bytes remain unavailable.',
-                'Replay 图片与分段字节为生成的数据量，不等于上传流量。观察速率按测量阶段观察窗口计算，结束尾段字节单独统计，实际上传字节仍不可用。'))
+                'Replay image and segment bytes are generated payload, not upload traffic. Observed rates use the measured observation window; drain bytes are separate. The Cocos capture metric replay_upload_bytes remains N/A; separate SDK transport body-byte observations appear below when available.',
+                'Replay 图片与分段字节为生成的数据量，不等于上传流量。观察速率按测量阶段观察窗口计算，结束尾段字节单独统计。Cocos 采集指标 replay_upload_bytes 仍为 N/A；如有 SDK 传输正文字节观测，会在下文单独展示。'))
             add_table(doc, headers, [metric_row(key, group['metrics'].get(key, {}), lang) for key in keys], [6.1, 2, 2.7, 5.3, 1.3])
             capture('specialized')
         doc.add_heading(f'C{index} ' + tr(lang, 'SDK-off baseline differences', 'SDK 关闭基线差异'), 2)
@@ -677,7 +677,15 @@ def render_docx(analysis, output, lang='en'):
             text(proxy.get(key)) for key in
             ('successful_http_response_count', 'failed_or_missing_response_count')))
         capture('performance')
-    for item in analysis.get('sdk_traffic', analysis.get('android_sdk_traffic', [])):
+    traffic_items = analysis.get('sdk_traffic', analysis.get('android_sdk_traffic', []))
+    traffic_matrix = matrix_traffic_presentation(
+        traffic_items, analysis.get('pending', []), lang, analysis.get('traffic_case_order'))
+    if traffic_matrix is not None:
+        doc.add_heading(traffic_matrix['chart']['title'], 2)
+        doc.add_paragraph(traffic_matrix['chart']['note'])
+        add_table(doc, traffic_matrix['headers'], traffic_matrix['rows'], [4.8, 2.2, 2.6, 2.6, 2.6, 2.6])
+        capture('performance')
+    for item in traffic_items:
         model = item['model']
         doc.add_heading(traffic_title(item, lang), 2)
         dimensions = item['status_dimensions']

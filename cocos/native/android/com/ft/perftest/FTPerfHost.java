@@ -147,7 +147,7 @@ public final class FTPerfHost {
                     } finally {
                         if (!runtimeFile.delete()) throw new IllegalStateException("Runtime fields could not be removed");
                     }
-                    for (String field : new String[]{"datakit_url", "rum_app_id", "http_url", "http_workload_id"}) {
+                    for (String field : new String[]{"datakit_url", "dataway_url", "client_token", "rum_app_id", "http_url", "http_workload_id"}) {
                         if (runtime.has(field)) data.put(field, runtime.getString(field));
                     }
                 }

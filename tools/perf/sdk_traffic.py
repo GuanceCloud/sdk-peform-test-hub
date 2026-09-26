@@ -138,7 +138,11 @@ def traffic_record(run_dir, run, stress, status):
     identity = report_identity(run)
     if identity['platform'] not in ('android', 'ios') and not (run_dir / 'sdk_diagnostics.json').exists():
         return None
+    requested = run.get('requested_config') or {}
     record = {'run_id': run['run_id'], 'run_directory': run_dir.name,
+              'matrix_case_id': run.get('matrix_case_id'), 'scenario': run.get('scenario'),
+              'replay_enabled': requested.get('replay_enabled'),
+              'load_rate_per_second': (requested.get('execution') or {}).get('baseline_rate_per_second'),
               'identity': identity, 'status_dimensions': status}
     try:
         record['model'] = load_sdk_traffic(run_dir, stress)
@@ -230,12 +234,18 @@ def scenario_totals(model, stress, samples, resources, run_id):
 
 
 def traffic_totals_chart(model, lang):
-    groups = model.get('scenario_totals', [])
+    # The normalized model keeps canonical missing scenarios with reasons, but
+    # a per-run chart should not draw cases that this run never executed.
+    groups = [group for group in model.get('scenario_totals', []) if group.get('case_id') is not None]
     preview_note = ('合成数据预览，仅验证展示，不作为性能结论。' if lang == 'zh' else 'Synthetic preview only; not performance evidence. ') if model.get('synthetic') else ''
-    return {'title': '各场景总流量对比：UID / RUM / Log / Replay' if lang == 'zh' else 'Scenario traffic totals: UID / RUM / Log / Replay',
+    if len(groups) == 1:
+        title = '本次运行流量：UID / RUM / Log / Replay' if lang == 'zh' else 'Traffic in this run: UID / RUM / Log / Replay'
+    else:
+        title = '各场景总流量对比：UID / RUM / Log / Replay' if lang == 'zh' else 'Scenario traffic totals: UID / RUM / Log / Replay'
+    return {'title': title,
             'labels': [group['label'] for group in groups], 'unit': 'bytes',
-            'note': preview_note + ('每组均为正式测量阶段的发送 + 接收。UID 是应用整体网络流量；RUM、Log、Replay 是 SDK HTTP 正文字节，统计范围不同，不能相加后与 UID 作等式对照。SDK 字节按请求完成时刻归属，采样边界也略有差异。≥ 表示仅已知部分，N/A 表示未采集或无有效观测；baseline 未观测到 SDK 字节时保留 N/A。'
-                     if lang == 'zh' else 'Measured-phase TX + RX. UID covers all application UID traffic; RUM, Log and Replay cover SDK HTTP bodies. Their scopes differ and do not form an accounting equality with UID. SDK bytes are completion-attributed and sampling boundaries can differ slightly. ≥ marks a known subtotal; N/A means uncollected or unavailable, including unobserved baseline SDK bytes.'),
+            'note': preview_note + ('仅展示本次运行实际执行的场景；每组均为正式测量阶段的发送 + 接收。UID 是应用整体网络流量；RUM、Log、Replay 是 SDK HTTP 正文字节，统计范围不同，不能相加后与 UID 作等式对照。SDK 字节按请求完成时刻归属，采样边界也略有差异。≥ 表示仅已知部分，N/A 表示实际执行场景没有有效观测；baseline 未观测到 SDK 字节时保留 N/A。'
+                     if lang == 'zh' else 'Only cases executed in this run are shown. Values are measured-phase TX + RX. UID covers all application UID traffic; RUM, Log and Replay cover SDK HTTP bodies. Their scopes differ and do not form an accounting equality with UID. SDK bytes are completion-attributed and sampling boundaries can differ slightly. ≥ marks a known subtotal; N/A means no usable observation for an executed case, including unobserved baseline SDK bytes.'),
             'series': [{'label': label, 'color': color,
                         'values': [group['metrics'][key]['value'] for group in groups],
                         'partial': [group['metrics'][key]['status'] == 'partial' for group in groups]}
@@ -243,12 +253,89 @@ def traffic_totals_chart(model, lang):
                                                  ('log', 'Log', '#059669'), ('replay', 'Replay', '#7c3aed'))]}
 
 
+def matrix_traffic_presentation(records, pending, lang, case_order=None):
+    """Put each measured matrix case on one shared four-channel comparison chart."""
+    if lang not in ('en', 'zh'):
+        raise ValueError('Language must be en or zh')
+    if not records:
+        return None
+
+    def tr(en, zh):
+        return zh if lang == 'zh' else en
+
+    case_order = case_order or {}
+
+    def label(scenario, rate, replay_enabled, case_id, status=None):
+        scenario_name = {'baseline': tr('Baseline', '基线'),
+                         'sdk_light': tr('Light', '轻负载'),
+                         'sdk_medium': tr('Medium', '中负载')}.get(scenario, str(scenario or tr('Unknown', '未知')))
+        rate_label = f'{rate:g} sample/s' if number(rate) else ''
+        replay_label = (tr('Replay on', 'Replay 开启') if replay_enabled else tr('Replay off', 'Replay 关闭')) if isinstance(replay_enabled, bool) else ''
+        lines = [scenario_name, ' · '.join(part for part in (rate_label, replay_label) if part), str(case_id)]
+        if status == 'pending':
+            lines[-1] += ' (' + tr('pending', '待执行') + ')'
+        return '\n'.join(part for part in lines if part)
+
+    rows = []
+    for record in records:
+        model = record.get('model') or {}
+        groups = [group for group in model.get('scenario_totals', []) if group.get('case_id') is not None]
+        if not groups:
+            groups = [{'scenario': record.get('scenario'), 'case_id': None, 'metrics': {}}]
+        for group in groups:
+            case_id = record.get('matrix_case_id') or group.get('case_id') or record['run_id']
+            if len(groups) > 1:
+                case_id = str(case_id) + ' · ' + str(group.get('case_id') or group.get('label'))
+            rows.append({'label': label(group.get('scenario') or record.get('scenario'),
+                                         record.get('load_rate_per_second'), record.get('replay_enabled'), case_id),
+                         'case_id': case_id, 'run_id': record['run_id'], 'state': 'observed',
+                         'matrix_order': case_order.get(record['run_id'], record.get('matrix_order')),
+                         'metrics': group.get('metrics') or {}})
+    represented_platforms = {record.get('identity', {}).get('raw_platform') or
+                             record.get('identity', {}).get('platform') for record in records}
+    for case in pending:
+        if case.get('platform') and case['platform'] not in represented_platforms:
+            continue
+        case_id = case.get('matrix_case_id')
+        if case_id is None:
+            continue
+        rows.append({'label': label(case.get('scenario'), case.get('rate'), case.get('replay_enabled'),
+                                     case_id, 'pending'), 'case_id': case_id, 'run_id': None,
+                     'state': 'pending', 'matrix_order': case.get('matrix_order'), 'metrics': {}})
+    if not rows:
+        return None
+    rows.sort(key=lambda row: row['matrix_order'] if isinstance(row['matrix_order'], int) else float('inf'))
+
+    definitions = (('uid', 'UID', '#64748b'), ('rum', 'RUM', '#0891b2'),
+                   ('log', 'Log', '#059669'), ('replay', 'Replay', '#7c3aed'))
+    chart = {'title': tr('Matrix traffic comparison: baseline / light / medium',
+                         '矩阵流量对比：基线 / 轻负载 / 中负载'),
+             'labels': [row['label'] for row in rows], 'unit': 'bytes',
+             'note': tr('Each group is one planned case. Bars use measured-phase TX + RX; the whole-session cards in run details also include warmup and drain. UID is all application traffic; RUM, Log and Replay are SDK HTTP bodies, so these scopes must not be added as an accounting equality. ≥ is a known subtotal; N/A is unavailable or pending, never zero. Pending cases have no measured values.',
+                        '每组对应一个计划用例。柱形为正式测量阶段发送 + 接收；运行明细中的整段会话卡片还包括预热和收尾。UID 是应用整体流量；RUM、Log、Replay 是 SDK HTTP 正文，口径不同，不能相加作等式核对。≥ 表示已知部分；N/A 表示不可用或待执行，不代表零。待执行用例没有测量值。'),
+             'series': [{'label': name, 'color': color,
+                         'values': [row['metrics'].get(key, {}).get('value') for row in rows],
+                         'partial': [row['metrics'].get(key, {}).get('status') == 'partial' for row in rows]}
+                        for key, name, color in definitions]}
+
+    def cell(metric):
+        value = metric.get('value')
+        return (('≥ ' if metric.get('status') == 'partial' else '') + f'{value:,.2f} B') if number(value) else 'N/A'
+
+    table_rows = [[row['label'].replace('\n', ' / '),
+                   tr('Pending', '待执行') if row['state'] == 'pending' else tr('Observed', '已观测'),
+                   *(cell(row['metrics'].get(key, {})) for key, _, _ in definitions)] for row in rows]
+    return {'chart': chart,
+            'headers': [tr('Case', '用例'), tr('State', '状态'), 'UID', 'RUM', 'Log', 'Replay'],
+            'rows': table_rows}
+
+
 def uid_network_chart(model, lang):
-    groups = model.get('scenario_totals', [])
+    groups = [group for group in model.get('scenario_totals', []) if group.get('case_id') is not None]
     return {'title': '场景 UID 网络' if lang == 'zh' else 'Scenario UID Network',
             'labels': [group['label'] for group in groups], 'unit': 'B/s',
-            'note': ('正式测量阶段的 UID 收发流速；均值按有效采样时长加权，峰值为采样区间峰值。预热不计入，缺失数据为 N/A。'
-                     if lang == 'zh' else 'Measured-phase UID TX + RX rates. Means are weighted by valid sampling duration; peaks are sampling-interval peaks. Warmup is excluded; missing observations are N/A.'),
+            'note': ('仅展示本次运行实际执行的场景。正式测量阶段的 UID 收发流速；均值按有效采样时长加权，峰值为采样区间峰值。预热不计入，缺失数据为 N/A。'
+                     if lang == 'zh' else 'Only cases executed in this run are shown. Measured-phase UID TX + RX rates. Means are weighted by valid sampling duration; peaks are sampling-interval peaks. Warmup is excluded; missing observations are N/A.'),
             'series': [{'label': label, 'color': color,
                         'values': [group.get('uid_rate', {}).get(key) for group in groups]}
                        for key, label, color in (
@@ -302,7 +389,7 @@ def aggregate_presentation(window, lang):
     prefix = '≥ ' if aggregate['status'] == 'partial' else ''
     status = {'partial': tr('Partial observation; known subtotal', '数据不完整，仅为已知部分'),
               'complete': tr('Complete byte observations', '字节观测完整'),
-              'unavailable': tr('No usable byte observations', '无有效字节观测')}[aggregate['status']]
+              'unavailable': tr('No usable SDK body-byte observations', '无有效 SDK 正文字节观测')}[aggregate['status']]
     duration = aggregate['duration_ms']
     return {'total_label': tr('SDK traffic total', 'SDK 流量总量'),
             'total': prefix + quantity(aggregate['observed_total_bytes']),
@@ -336,6 +423,9 @@ def presentation(model, lang):
     note = tr(
         'Caller-process SDK HTTP bodies only; excludes workload requests, headers and TLS/TCP overhead. Bytes are attributed at completion; B/s is a window average, not a peak. Whole session includes setup, warmup and drain; phase windows remain separate and may include earlier in-flight uploads or cached data. Missing observations are N/A. Inspect sdk-diagnostics/events.jsonl for byte_source and byte_availability. Incomplete sessions retain observed counters but cannot establish complete traffic. Collector overhead is included. Transport success does not prove ingestion.',
         '仅统计当前进程 SDK HTTP 正文，不包含业务请求、头部和 TLS/TCP 开销。字节归入完成时刻；B/s 是窗口均值，不是峰值。整段会话包含初始化、预热和收尾；各阶段独立展示，可能包含此前在途上传或缓存数据。缺失观测显示 N/A。字节来源和可用性详见 sdk-diagnostics/events.jsonl 的 byte_source、byte_availability。不完整会话保留已观测计数，但不能证明完整流量。结果包含采集器开销。传输成功不证明服务端入库。')
+    if model.get('identity', {}).get('framework') == 'cocos':
+        note += tr(' Replay here is observed SDK transport body traffic; the separate Cocos capture metric replay_upload_bytes remains N/A.',
+                   '此处 Replay 是已观测的 SDK 传输正文字节；另一项 Cocos 采集指标 replay_upload_bytes 仍为 N/A。')
     if model.get('collector_source'):
         note += tr(' Collector: ', ' 采集器：') + str(model['collector_source'])
         if model.get('collector_version'):
@@ -388,20 +478,41 @@ def traffic_title(record, lang):
     identity = record.get('identity', {})
     native = {'android': 'Android', 'ios': 'iOS'}.get(identity.get('platform'), 'Unrecorded OS')
     target = ('Cocos / ' if identity.get('framework') == 'cocos' else '') + native
-    return target + (' SDK 传输流量：' if lang == 'zh' else ' SDK transport traffic: ') + record['run_id']
+    case_id = record.get('matrix_case_id')
+    run_label = (str(case_id) + ' · ' if case_id else '') + record['run_id']
+    return target + (' SDK 传输流量：' if lang == 'zh' else ' SDK transport traffic: ') + run_label
 
 
-def render_report(record, lang):
+def render_matrix_report(records, pending, lang, case_order=None):
+    """Show all planned matrix cases together before their individual evidence."""
+    from report_presentation import sdk_traffic_bar
+    view = matrix_traffic_presentation(records, pending, lang, case_order)
+    if view is None:
+        return ''
+    chart = view['chart']
+    return ('<div id="sdk-traffic-matrix"><h3>' + escape(chart['title']) + '</h3>'
+            + '<div class="chart-grid sdk-traffic-charts">' + sdk_traffic_bar(chart) + '</div>'
+            + '<div class="scroll"><table><thead><tr>'
+            + ''.join('<th>' + escape(header) + '</th>' for header in view['headers'])
+            + '</tr></thead><tbody>'
+            + ''.join('<tr>' + ''.join('<td>' + escape(cell) + '</td>' for cell in row) + '</tr>'
+                      for row in view['rows'])
+            + '</tbody></table></div></div>')
+
+
+def render_report(record, lang, *, include_charts=True):
     """Present the same optional traffic evidence in single and matrix HTML."""
     from report_presentation import sdk_traffic_charts, status_cards
-    output = ['<h3>' + escape(traffic_title(record, lang)) + '</h3>',
+    output = ['<h3 id="sdk-traffic-' + escape(record['run_id'], quote=True) + '">'
+              + escape(traffic_title(record, lang)) + '</h3>',
               status_cards(record['status_dimensions'], lang)]
     model = record['model']
     if model is None:
         return ''.join(output) + '<p class="data-note">' + escape(record['unavailable_reason']) + '</p>'
     view = presentation(model, lang)['comparison']
-    output += [render_overview(model, lang), sdk_traffic_charts(model, lang),
-               '<h3>' + escape(view['title']) + '</h3>',
+    if include_charts:
+        output += [render_overview(model, lang), sdk_traffic_charts(model, lang)]
+    output += ['<h3>' + escape(view['title']) + '</h3>',
                '<p class="data-note">' + escape(view['note']) + '</p>',
                '<div class="scroll"><table><thead><tr>' + ''.join('<th>' + escape(cell) + '</th>' for cell in view['headers']) + '</tr></thead><tbody>',
                ''.join('<tr>' + ''.join('<td>' + escape(cell) + '</td>' for cell in row) + '</tr>' for row in view['rows']),

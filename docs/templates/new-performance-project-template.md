@@ -79,6 +79,10 @@ by default.
 - Generation entry points and formats, including platform scripts, app exports,
   previews and sample generators; known contract gaps and migration work: TODO.
 - Shared report model, generator, styles, and translations: TODO.
+- Traffic chart integration: use the shared semantic `bytes`/`B/s` projection and
+  binary-unit renderer; show planned baseline/light/medium cases together while
+  retaining distinct load baselines, Replay variants, pending N/A, and partial
+  subtotals. Record the shared HTML/Word fixture and rendered-unit check: TODO.
 - Field sources and N/A behavior for the eight required sections: TODO.
 - Specialized metric extensions: TODO.
 - Threshold version, applicable targets, and noise handling: TODO;
@@ -96,6 +100,7 @@ by default.
 | Build and export smoke checks | TODO | TODO | TODO |
 | Reports for valid/failed/unsupported/missing-data fixtures | TODO | TODO | TODO |
 | Numbers and statuses consistent across output formats | TODO | TODO | TODO |
+| Traffic matrix order, rendered binary units, N/A and partial markers across supported outputs | TODO | TODO | TODO |
 | All generation entry points covered, including previews and sample reports | TODO | TODO | TODO |
 | Invalid baseline rejection and legacy compatibility | TODO | TODO | TODO |
 | Repeated target-device measurements and isolation evidence | TODO | TODO | TODO |

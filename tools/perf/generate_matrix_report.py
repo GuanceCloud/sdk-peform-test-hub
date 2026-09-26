@@ -22,7 +22,7 @@ from ios_perf_transport import summarize as summarize_transport
 
 from report_details import cocos_scene_statistics, cocos_scene_table
 from replay_evidence import replay_statistics, replay_table
-from sdk_traffic import traffic_record, render_report as sdk_traffic_report
+from sdk_traffic import traffic_record, render_report as sdk_traffic_report, render_matrix_report as sdk_traffic_matrix_report
 from measurement_contract import (GENERATOR_VERSION, contract, duration_statistics,
                                   duration_metrics, report_identity, status_dimensions, workload_validity_reasons)
 
@@ -228,7 +228,11 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
     pending = [row for row in planned_excluded if row.get('case_status') == 'pending']
     records, excluded, groups = {}, [row for row in planned_excluded if row.get('case_status') != 'pending'], defaultdict(list)
     duplicate_ids = set()
-    for path in paths:
+    reserved_positions = {row['matrix_order'] for row in planned_excluded
+                          if isinstance(row.get('matrix_order'), int)}
+    observed_positions = (index for index in range(len(paths) + len(planned_excluded))
+                          if index not in reserved_positions)
+    for path, position in zip(paths, observed_positions):
         try:
             data = load_run(path)
             if data['run'].get('platform') not in allowed_platforms:
@@ -238,7 +242,8 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
                 duplicate_ids.add(identifier)
                 raise ValueError('Duplicate run_id is not an independent repetition')
             stats = run_statistics(data)
-            records[identifier] = {'data': data, 'path': path, 'statistics': stats}
+            records[identifier] = {'data': data, 'path': path, 'statistics': stats,
+                                   'matrix_order': position}
         except (ValueError, OSError, TypeError, KeyError) as error:
             excluded.append({'path': str(path), 'reason': str(error)})
     for identifier in duplicate_ids:
@@ -392,6 +397,8 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
             'recommendation': None, 'thresholds': thresholds,
             'report_status': parent_status, 'run_report_status': run_status,
             'groups': summaries, 'runs': run_rows, 'sdk_traffic': sdk_traffic,
+            'traffic_case_order': {identifier: record['matrix_order']
+                                   for identifier, record in records.items()},
             'pending': pending, 'excluded': excluded}
 
 
@@ -650,7 +657,7 @@ def render(summary, paths=(), lang="en"):
                        ('Strict delivery pairs', sum(g.get('strict_paired_repetitions', 0) for g in summary['groups']), 'Requires verified whole-round delivery'),
                        ('Acceptance gate', gate_value, gate_detail),
                        ('Report verdict', summary['report_status']['verdict'], ' | '.join(summary['report_status']['reasons']))]),
-                '<nav><a href="#overview">Scenario Overview</a><a href="#stress">Stress Evidence</a><a href="#resources">Resource Evidence</a><a href="#compatibility">Compatibility</a><a href="#raw">Raw Tables</a><a href="#json">Raw JSON</a></nav>']
+                '<nav><a href="#overview">Scenario Overview</a><a href="#sdk-traffic-matrix">SDK Traffic Comparison</a><a href="#stress">Stress Evidence</a><a href="#resources">Resource Evidence</a><a href="#compatibility">Compatibility</a><a href="#raw">Raw Tables</a><a href="#json">Raw JSON</a></nav>']
     if any(group['conditions'].get('evidence_kind') == 'synthetic_report_fixture' for group in summary['groups']):
         sections.insert(1, '<p class="notice">Synthetic report fixtures only. These values are not device measurements.</p>')
     if summary['pending'] and not summary['groups']:
@@ -677,7 +684,10 @@ def render(summary, paths=(), lang="en"):
                       'runs': group['valid_repetitions']} for index, group in enumerate(summary['groups'], 1)]
     sections.append('<h3 id="overview">Scenario Overview</h3>' + scenario_table(overview_rows, repeated=True))
     sections = groups['performance']
-    sections.extend(sdk_traffic_report(item, lang) for item in summary.get('sdk_traffic', []))
+    sections.append(sdk_traffic_matrix_report(summary.get('sdk_traffic', []), summary.get('pending', []),
+                                              lang, summary.get('traffic_case_order')))
+    sections.extend(sdk_traffic_report(item, lang, include_charts=False)
+                    for item in summary.get('sdk_traffic', []))
     sections.append('<h3 id="stress">Stress Evidence</h3>')
     sections += ['<h3>Per-run throughput provenance</h3>',
                  '<p class="muted">Completed sample count is the numerator when recorded. Older runs fall back to attempted workload counts and retain that limitation.</p>',
@@ -850,7 +860,10 @@ def collect_inputs(run_dirs, manifests):
                 raise ValueError(f'{manifest_path.name}: expected a case object')
             if not case.get('run_dir'):
                 planned.append({'path': str(manifest_path), 'matrix_case_id': case.get('matrix_case_id'),
+                                'matrix_order': len(paths) + len(planned),
                                 'case_status': case.get('status'),
+                                'scenario': case.get('scenario'), 'replay_enabled': case.get('replay_enabled'),
+                                'rate': case.get('rate'), 'repetition': case.get('repetition'),
                                 'platform': case.get('platform') or manifest.get('platform'),
                                 'native_platform': case.get('native_platform'),
                                 'reason': 'No run output: ' + str(case.get('matrix_case_id', 'unknown')) + ' (' + str(case.get('status', 'unknown')) + ')'})
@@ -876,7 +889,8 @@ def collect_inputs(run_dirs, manifests):
                     if raw.get('run_id') != case.get('run_id') or raw.get('matrix_case_id') != case.get('matrix_case_id'):
                         raise ValueError('Registered run identity differs from the manifest')
                 except (ValueError, OSError, TypeError) as error:
-                    planned.append({'path': str(path), 'run_id': case.get('run_id'), 'reason': str(error)})
+                    planned.append({'path': str(path), 'run_id': case.get('run_id'),
+                                    'matrix_order': len(paths) + len(planned), 'reason': str(error)})
                     continue
             paths.append(path)
             if case.get('baseline_run_id') or case.get('replay_control_run_id'):
