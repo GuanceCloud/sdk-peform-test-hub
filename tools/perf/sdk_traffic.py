@@ -406,8 +406,8 @@ def matrix_traffic_presentation(records, pending, lang, case_order=None):
 
     definitions = (('uid', 'UID', '#64748b'), ('rum', 'RUM', '#0891b2'),
                    ('log', 'Log', '#059669'), ('replay', 'Replay', '#7c3aed'))
-    chart = {'title': tr('Matrix traffic comparison: baseline / light / medium',
-                         '矩阵流量对比：基线 / 轻负载 / 中负载'),
+    chart = {'title': tr('Matrix traffic comparison: planned cases',
+                         '矩阵流量对比：本次测试用例'),
              'labels': [row['label'] for row in rows], 'unit': 'bytes',
              'note': tr('Each group is one planned case. Bars use measured-phase TX + RX; the whole-session cards in run details also include warmup and drain. UID is all application traffic; RUM, Log and Replay are SDK HTTP bodies, so these scopes must not be added as an accounting equality. ≥ is a known subtotal; N/A is unavailable or pending, never zero. Pending cases have no measured values.',
                         '每组对应一个计划用例。柱形为正式测量阶段发送 + 接收；运行明细中的整段会话卡片还包括预热和收尾。UID 是应用整体流量；RUM、Log、Replay 是 SDK HTTP 正文，口径不同，不能相加作等式核对。≥ 表示已知部分；N/A 表示不可用或待执行，不代表零。待执行用例没有测量值。'),
