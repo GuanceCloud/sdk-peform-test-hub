@@ -7,6 +7,24 @@ NOTE = ('Image and encoded segment bytes describe generated payload before trans
         'Drain payload is separate; upload bytes remain N/A without a transport collector.')
 
 
+def capture_evidence(rows):
+    """Explain Cocos observer counters without inferring recording or upload rates."""
+    measured = [row for row in rows if row.get('phase') == 'measured']
+    stats = replay_statistics(rows)
+    def count(key, sparse=False):
+        # This host emits sparse event counters only after observing diagnostics.
+        known = measured and all(row.get('availability') == 'observed' and
+            row.get('payload_scope') == 'saved_image_and_encoded_segment_before_transport' for row in measured)
+        values = [row.get(key, 0 if sparse and known else None) for row in measured]
+        return sum(values) if values and all(finite(value) and value >= 0 for value in values) else None
+    return {'phase': 'measured', 'source': 'replay_samples.jsonl',
+            'capture_attempt_count': count('capture_attempt_count'),
+            'image_saved_count': count('image_saved_count'),
+            'skip_approx_static_count': count('skip_approx_static', sparse=True),
+            **{key: stats[key] for key in ('replay_image_payload_bytes', 'replay_segment_payload_bytes',
+                                         'replay_observation_window_ms')}}
+
+
 def replay_statistics(rows):
     def total(samples, key):
         if not samples or not all(finite(r.get(key)) and r[key] >= 0 for r in samples):

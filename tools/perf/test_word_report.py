@@ -86,6 +86,23 @@ class WordReportTests(unittest.TestCase):
         self.assertEqual(result['acceptance_gate'], 'not_evaluated')
         self.assertIsNone(result['recommendation'])
 
+    def test_shared_resource_comparison_units_are_not_lost_in_word(self):
+        from generate_report import METRICS
+        from generate_word_report import metric_info
+        for lang in ('en', 'zh'):
+            for key in METRICS:
+                for suffix in ('', '_delta', '_peak_delta'):
+                    with self.subTest(lang=lang, metric=key + suffix):
+                        self.assertTrue(metric_info(key + suffix, lang)[1])
+            for key in ('network_uid_total_bytes_per_sec_delta', 'network_uid_rx_bytes_per_sec_delta',
+                        'network_uid_tx_bytes_per_sec_delta'):
+                self.assertEqual(metric_info(key, lang)[1], 'B/s')
+            self.assertEqual(metric_info('fd_count_peak_delta', lang)[1], 'count')
+            self.assertEqual(metric_info('thread_count_peak_delta', lang)[1], 'count')
+            self.assertEqual(metric_info('collector_duration_ms_delta', lang)[1], 'ms')
+            self.assertEqual(metric_info('memory_pss_kb_peak_delta', lang)[1:], ('MiB', 1024))
+            self.assertEqual(metric_info('sample_inflight_peak', lang)[1:], ('count', 1))
+
     @unittest.skipUnless(importlib.util.find_spec('docx'), 'python-docx optional Word dependency unavailable')
     def test_word_shows_shared_throughput_count_source(self):
         from docx import Document

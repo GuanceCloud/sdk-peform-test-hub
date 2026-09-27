@@ -15,11 +15,11 @@ import sys
 from report_presentation import throughput_availability, REPLAY_CAPTURE_NOTE
 from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows
 from generate_matrix_report import THRESHOLDS, collect_inputs, conditions, summarize
-from generate_report import load_run, numeric, read_json, redact
+from generate_report import METRICS, load_run, numeric, read_json, redact
 from measurement_contract import status_dimensions
 from report_presentation import status_value, report_reason_text, stress_chart_data
 from report_sections import SECTIONS
-from sdk_traffic import presentation as sdk_traffic_presentation, traffic_title, matrix_traffic_presentation
+from sdk_traffic import presentation as sdk_traffic_presentation, traffic_title, matrix_traffic_presentation, evidence_presentation
 
 
 def tr(lang, en, zh):
@@ -103,13 +103,14 @@ METRIC_LABELS = {
 
 def metric_info(key, lang):
     base = key.removesuffix('_relative_pct').removesuffix('_delta')
-    peak = base not in METRIC_LABELS and base.endswith(('_peak', '_max'))
+    peak = base not in METRIC_LABELS and base not in METRICS and base.endswith(('_peak', '_max'))
     label_base = base.removesuffix('_peak').removesuffix('_max') if peak else base
     fallback_unit = ('bytes' if label_base.endswith('_bytes') else
                      'B/s' if label_base.endswith('_bytes_per_sec') else
                      'count' if label_base.endswith('_count') else
                      'ms' if label_base.endswith('_ms') else '')
-    en, zh, unit, divisor = METRIC_LABELS.get(label_base, (label_base, label_base, fallback_unit, 1))
+    shared_label, shared_unit = METRICS.get(label_base, (label_base, fallback_unit))
+    en, zh, unit, divisor = METRIC_LABELS.get(label_base, (shared_label, shared_label, shared_unit, 1))
     if peak:
         en += ' peak'; zh += ' 峰值'
     label = tr(lang, en, zh)
@@ -723,6 +724,11 @@ def render_docx(analysis, output, lang='en'):
                                                          ('measurement', 'Measurement', '测量'),
                                                          ('delivery', 'Delivery', '上传'),
                                                          ('verdict', 'Verdict', '结论'))))
+        evidence = evidence_presentation(item, lang)
+        if evidence['notes']:
+            doc.add_heading(evidence['title'], 3)
+            for note in evidence['notes']:
+                doc.add_paragraph(text(note))
         if model is None:
             doc.add_paragraph(text(item['unavailable_reason']))
             capture('performance')
