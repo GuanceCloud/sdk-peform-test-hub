@@ -288,7 +288,7 @@ class Build:
         self.run('ios-pods', [pod, 'update', 'GuanceSDK', 'FTCocosBridge', 'FTCocosReplayBridge', '--no-repo-update'], project)
         self.run('ios-build', [xcodebuild, '-workspace', str(project / 'FTPerfCocos.xcworkspace'),
                  '-scheme', 'FTPerfCocos-mobile', '-configuration', args.configuration, '-sdk', sdk,
-                 '-destination', destination, '-derivedDataPath', str(derived),
+                 '-destination', destination, '-jobs', str(args.jobs), '-derivedDataPath', str(derived),
                  'CODE_SIGNING_ALLOWED=NO', 'IPHONEOS_DEPLOYMENT_TARGET=15.0', 'build'], project)
         self.manifest['signing'] = 'disabled; physical-device installation requires local signing'
         return derived / f'Build/Products/{args.configuration}-{sdk}/FTPerfCocos-mobile.app'
@@ -305,6 +305,7 @@ def parse_args(argv=None):
     parser.add_argument('--android-compile-sdk', type=int, default=35)
     parser.add_argument('--android-ndk', default='26.1.10909125')
     parser.add_argument('--android-build-tools', default='35.0.0')
+    parser.add_argument('--jobs', type=int, choices=range(1, 5), default=2, help='Maximum iOS build jobs (default: 2)')
     parser.add_argument('--skip-export', action='store_true', help='Reuse a matching export previously recorded by this command')
     parser.add_argument('--offline', action='store_true', help='Use only cached Gradle dependencies (Android only)')
     args = parser.parse_args(argv)

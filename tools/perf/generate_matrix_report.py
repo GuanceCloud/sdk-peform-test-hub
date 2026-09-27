@@ -12,8 +12,10 @@ from pathlib import Path
 import re
 import sys
 
+from report_presentation import throughput_availability
+from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows
 from generate_report import (METRICS, comparison, display, load_run, numeric,
-                             read_json, redact, summarize_frames, summarize_resources, table)
+                             read_json, redact, summarize_frames, summarize_resources, summarize_resource_phases, table)
 
 from report_presentation import cards, chart_grid, document, format_bytes, resource_charts, stress_charts, timelines
 from ios_report_presentation import SCENARIOS, CHARTS as IOS_CHARTS, chart as ios_chart, align_samples, grid as ios_grid, scenario_rows
@@ -108,6 +110,7 @@ def run_statistics(data):
     metric_coverage = {key: value['coverage_ms'] for key, value in resources.items()}
     metric_coverage['throughput_ratio'] = duration if numeric(duration) else None
     return {'valid': not reasons, 'reasons': reasons, 'metrics': metrics,
+            'resource_phases': summarize_resource_phases(data['resource_samples']),
             'throughput_provenance': {key: throughput[key] for key in
                                       ('count_source', 'rate_availability_reason',
                                        'ratio_availability_reason')},
@@ -294,6 +297,7 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
         row = {'run_id': identifier, 'group_id': group_id, 'metrics': stats['metrics'],
                'throughput_provenance': stats['throughput_provenance'],
                'resource_coverage_ms': stats['resource_coverage_ms'],
+               'resource_phases': stats['resource_phases'],
                'metric_coverage_ms': stats['metric_coverage_ms'],
                'pair': pair, 'replay_pair': replay_pair,
                'status_dimensions': dimensions,
@@ -666,7 +670,7 @@ def render(summary, paths=(), lang="en"):
            (group['conditions'].get('config') or {}).get('compress') is False for group in summary['groups']):
         sections.append('<p class="data-note">Android SDK intake compression is disabled in these runs. Results apply to this configuration.</p>')
     if summary['runs']:
-        sections.append('<p class="data-note">Completed workloads with pending delivery contribute to exploratory statistics. Delivery remains pending; these observations do not establish complete upload or strict isolation.</p>')
+        sections.append('<p class="data-note">Delivery status is reported separately from workload completion. Exploratory observations do not establish whole-round ingestion or strict isolation.</p>')
     if any(row.get('workflow_status') == 'failed' for row in summary['runs']):
         sections.append('<p class="notice">Measured workloads completed, but upload settlement failed for some runs. Measurements are retained as exploratory evidence; upload completion remains unverified.</p>')
     groups['environment'].append(table([
@@ -688,14 +692,15 @@ def render(summary, paths=(), lang="en"):
                                               lang, summary.get('traffic_case_order')))
     sections.extend(sdk_traffic_report(item, lang, include_charts=False)
                     for item in summary.get('sdk_traffic', []))
+    sections += ['<h3>Resource costs by phase</h3>', '<p class="muted">' + PHASE_NOTE + '</p>', table(phase_resource_rows(summary['runs']), PHASE_COLUMNS)]
     sections.append('<h3 id="stress">Stress Evidence</h3>')
     sections += ['<h3>Per-run throughput provenance</h3>',
                  '<p class="muted">Completed sample count is the numerator when recorded. Older runs fall back to attempted workload counts and retain that limitation.</p>',
-                 table([{'run_id': row['run_id'], **row['throughput_provenance']}
+                 table([{'run_id': row['run_id'], **throughput_availability(row['throughput_provenance'], row['metrics'])}
                         for row in summary['runs']],
                        [('run_id', 'Run'), ('count_source', 'Count source'),
-                        ('rate_availability_reason', 'Rate availability'),
-                        ('ratio_availability_reason', 'Ratio availability')])]
+                        ('rate_availability', 'Rate availability'),
+                        ('ratio_availability', 'Ratio availability')])]
     sections += [timing_table(overview_rows), '<h3>SDK Generated Calls</h3>', events_table(overview_rows)]
     panels = ios_scenario_panels(summary['groups'])
     cocos = cocos_panels(summary['groups'])

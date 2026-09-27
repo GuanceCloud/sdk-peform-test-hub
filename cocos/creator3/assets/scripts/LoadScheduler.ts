@@ -1,6 +1,6 @@
 /** Engine-thread admission with logical lanes; HTTP completion never gates pacing. */
-export const SCHEDULER = 'cocos_js_logical_lanes_bounded_no_extra_wait_v1';
-export const WORKLOAD_REVISION = 'cocos-async-scenes-v2';
+export const SCHEDULER = 'cocos_js_logical_lanes_bounded_frame_admission_v2';
+export const WORKLOAD_REVISION = 'cocos-async-scenes-v3';
 export class DurationHistogram {
   private buckets = new Map<number, number>();
   private count = 0;
@@ -47,14 +47,15 @@ export class LoadScheduler {
   start(beforeFirst?: () => void): void { this.started = performance.now(); this.next = this.started; beforeFirst?.(); this.tick(); }
   private tick(): void {
     if (this.ended !== undefined) return;
-    const now = performance.now();
-    if (now < this.next && now < this.started+this.duration) {
-      this.timer = setTimeout(() => this.tick(), Math.min(this.next, this.started+this.duration)-now); return;
-    }
-    if (now-this.started >= this.duration || this.slots >= Math.ceil(this.duration*this.rate/1000)) {
-      if (now-this.started >= this.duration) { this.close(); return; }
-    } else {
-      this.slots++;
+    const now = performance.now(), end = this.started + this.duration;
+    if (now >= end) { this.close(); return; }
+    const target = Math.ceil(this.duration * this.rate / 1000), period = 1000 / this.rate;
+    // Native Creator timers run on frame ticks. Admit all currently due slots,
+    // bounded to 32 per turn, instead of accidentally limiting the load to FPS.
+    // A long stall never authorizes an unbounded catch-up burst.
+    let admitted = 0;
+    while (this.slots < target && performance.now() >= this.next && performance.now() < end && admitted < 32) {
+      this.slots++; admitted++; this.next += period;
       if (this.inflight >= this.capacity) this.rejected++;
       else {
         const index = ++this.attempted;
@@ -64,15 +65,10 @@ export class LoadScheduler {
         catch { task = Promise.resolve(false); }
         Promise.resolve(task).then(ok => this.settle(ok), () => this.settle(false));
       }
-      // One admission per event-loop turn. Discard historical debt, but after a
-      // slow synchronous call schedule immediately instead of sleeping a period.
-      this.next = Math.max(this.next + 1000/this.rate, performance.now());
     }
-    this.timer = setTimeout(() => this.tick(), Math.max(0, Math.min(this.next, this.started+this.duration)-performance.now()));
-    if (this.slots >= Math.ceil(this.duration*this.rate/1000)) {
-      clearTimeout(this.timer);
-      this.timer = setTimeout(() => this.tick(), Math.max(0, this.started+this.duration-performance.now()));
-    }
+    if (admitted === 32 && this.next <= performance.now()) this.next = performance.now() + period;
+    const wake = this.slots >= target ? end : Math.min(this.next, end);
+    this.timer = setTimeout(() => this.tick(), Math.max(0, wake-performance.now()));
   }
   private settle(ok: boolean): void {
     this.inflight--; if (ok) this.completed++; else this.failed++;

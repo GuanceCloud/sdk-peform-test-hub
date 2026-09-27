@@ -6,7 +6,7 @@ function sceneHarness() {
     children = []; layer = 0;
     constructor(name) { this.name = name; }
     addChild(n) { this.children.push(n); n.parent = this; }
-    addComponent() { return {setContentSize(){},circle(){},fill(){}}; }
+    addComponent() { return {setContentSize(){},circle(){},fill(){},rect(){},moveTo(){},lineTo(){},close(){},stroke(){}}; }
     destroyAllChildren() { this.children = []; }
     removeFromParent() { this.parent.children.splice(this.parent.children.indexOf(this), 1); }
     destroy() { this.destroyed = true; }
@@ -16,8 +16,8 @@ function sceneHarness() {
   const cc = { Node, Color: class {}, director: {root: {pipeline: {}}}, game: {frameRate:60}, view: {getDesignResolutionSize: () => ({width:960,height:640})} };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(require('node:path').join(__dirname,'assets/scripts/PerfScene.ts'),'utf8'), {
     compilerOptions: {module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2019}}).outputText,
-    {exports, performance: {now:()=>0}, require: n => n==='cc' ? cc : require('./build/tests/PerfProfile')});
-  const scene = new exports.PerfScene(new Node('root'));
+    {exports, performance: {now:()=>0}, require: n => n==='cc' ? cc : require(n==='./GameSimulation' ? './build/tests/GameSimulation' : './build/tests/PerfProfile')});
+  const scene = new exports.PerfScene(Object.assign(new Node('root'),{layer:33554432}));
   const p = JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'../configs/standalone-default.json')));
   return {scene,p};
 }

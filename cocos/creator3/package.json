@@ -3,15 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "uuid": "c2151358-cbfc-45ee-af04-6fe6f860e88a",
-  "creator": {"version": "3.8.8"},
+  "creator": {
+    "version": "3.8.8"
+  },
   "scripts": {
     "sdk:install": "guance-cocos install --project . --creator 3 --replay",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "tsc -p tsconfig.tests.json && node --test profile.test.cjs runner.test.cjs controller.test.cjs scene.test.cjs scheduler.test.cjs export-validation.test.cjs"
+    "test": "tsc -p tsconfig.tests.json && node --test profile.test.cjs runner.test.cjs controller.test.cjs scene.test.cjs scheduler.test.cjs export-validation.test.cjs gameplay.test.cjs"
   },
   "dependencies": {
     "@cloudcare/cocos-sdk": "0.1.0-alpha.7",
     "@cloudcare/cocos-session-replay": "0.1.0-alpha.7"
   },
-  "devDependencies": {"typescript": "5.8.3"}
+  "devDependencies": {
+    "typescript": "5.8.3"
+  }
 }

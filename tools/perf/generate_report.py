@@ -9,6 +9,8 @@ import statistics
 import subprocess
 import sys
 
+from report_presentation import throughput_availability
+from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows
 from report_presentation import bars, byte_field, cards, chart_grid, document, format_bytes, status_cards, stress_charts, timelines
 from report_sections import SECTIONS, assemble_sections
 from ios_perf_transport import summarize as summarize_transport
@@ -93,6 +95,12 @@ def target_rate_for_event(run, event):
 
 def summarize_resources(rows):
     return weighted_metrics(rows, METRICS)
+
+
+def summarize_resource_phases(rows):
+    return {phase: summarize_resources([dict(row, phase='measured') for row in rows
+                                       if row.get('phase') == phase])
+            for phase in ('warmup', 'measured', 'drain')}
 
 
 def summarize_frames(rows):
@@ -319,6 +327,7 @@ def generate(path, baseline_path=None, lang="en"):
                                              planned_count=1, analysis_ready=True)
     evidence['throughput_provenance'] = []
     evidence['replay_statistics'] = replay_statistics(data['replay_samples'])
+    evidence['resource_phases'] = summarize_resource_phases(data['resource_samples'])
     evidence['sdk_transport'] = summarize_transport(data['sdk_transport_receipts'], run['run_id'])
     traffic = traffic_record(path, run, data['stress'], evidence['status_dimensions'])
     if traffic is not None:
@@ -334,6 +343,8 @@ def generate(path, baseline_path=None, lang="en"):
     status = summary.get('status', 'missing')
     heading = f'<h1>{display(run.get("platform", "unknown")).upper()} {"SDK Compatibility Evidence" if compatibility_only else "SDK Performance Report"}</h1>'
     groups = {key: [] for key, _, _ in SECTIONS}
+    if not compatibility_only:
+        groups['performance'] += ['<h3>Resource costs by phase</h3>', '<p class="muted">' + PHASE_NOTE + '</p>', table(phase_resource_rows([evidence]), PHASE_COLUMNS)]
     groups['summary'] += [f'<p class="muted"><span>Run</span>: <span data-no-i18n>{display(run["run_id"])}</span> · <span>Status</span>: <strong>{display(status)}</strong></p>',
                           status_cards(evidence['status_dimensions'], 'en'),
                           '<p><strong>Report verdict:</strong> <span>' + display(evidence['report_status']['verdict']) +
@@ -393,11 +404,11 @@ def generate(path, baseline_path=None, lang="en"):
         groups['performance'] += [timing_table(metrics), events_table(metrics),
             '<h4>Per-case throughput provenance</h4>',
             '<p class="muted">Completed counts are preferred. Legacy attempted-count fallback does not prove completion.</p>',
-            table(evidence['throughput_provenance'],
+            table([throughput_availability(row, row) for row in evidence['throughput_provenance']],
                   [('case_id', 'Case'), ('repetition', 'Repetition'),
                    ('count_source', 'Count source'),
-                   ('rate_availability_reason', 'Rate availability'),
-                   ('ratio_availability_reason', 'Ratio availability')]),
+                   ('rate_availability', 'Rate availability'),
+                   ('ratio_availability', 'Ratio availability')]),
             stress_charts([row['label'] for row in metrics], metrics, [row['target'] for row in metrics])]
         groups['evidence'] += ['<h3>Measurement definitions</h3>', table([contract(run)], [(key, key) for key in contract(run)]),
             table([{'timing': name, **stats} for row in complete for name, stats in duration_statistics(row, run.get('platform')).items()], [('timing', 'Timing'), ('scope', 'Scope'), ('count', 'Count'), ('quantile_method', 'Quantile method'), ('relative_error_bound', 'Relative error bound'), ('absolute_error_floor_ns', 'Absolute error floor ns'), ('availability_reason', 'Availability / provenance')]),

@@ -430,3 +430,29 @@ class SdkTrafficTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TrafficAvailabilityTests(unittest.TestCase):
+    def test_zero_completions_do_not_manufacture_zero_bytes(self):
+        window = normalize_window('measured', snapshot(), snapshot(), 1000)
+        row = window['rows'][0]
+        self.assertEqual(row['completed_attempts'], 0)
+        self.assertIsNone(row['tx']['value'])
+        self.assertIn('No completed upload', row['tx']['availability_reason'])
+
+    def test_disabled_replay_does_not_hide_unexpected_observations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'run.json').write_text(json.dumps({'run_id': 'r', 'platform': 'cocos',
+                'native_platform': 'ios', 'scenario': 'sdk_light', 'config': {'enable_session_replay': False}}))
+            end = snapshot()
+            (root / 'sdk_diagnostics.json').write_text(json.dumps({'schema_version': 1, 'run_id': 'r', 'summary': end}))
+            model = load_sdk_traffic(root, [])
+            row = model['windows'][0]['rows'][2]
+            self.assertIsNone(row['tx']['value'])
+            self.assertIn('disabled by configuration', row['tx']['availability_reason'])
+            end['counters'].update({k.replace('log.', 'replay.'): v for k, v in snapshot()['counters'].items()})
+            (root / 'sdk_diagnostics.json').write_text(json.dumps({'schema_version': 1, 'run_id': 'r', 'summary': end}))
+            row = load_sdk_traffic(root, [])['windows'][0]['rows'][2]
+            self.assertEqual(row['tx']['value'], 120)
+            self.assertIsNone(row['tx']['availability_reason'])

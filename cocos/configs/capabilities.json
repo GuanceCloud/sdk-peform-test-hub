@@ -77,7 +77,8 @@
     ],
     "frames": "Cocos_Component.update",
     "sdk_transport": "native_diagnostics_schema_1_and_optional_run_scoped_receipts",
-    "missing_metric_policy": "null_with_reason"
+    "missing_metric_policy": "null_with_reason",
+    "gameplay": "actual_move_fire_collision_round_events; baseline executes same game and HTTP without SDK"
   },
   "limitations": [
     "Physical-device performance acceptance is pending.",

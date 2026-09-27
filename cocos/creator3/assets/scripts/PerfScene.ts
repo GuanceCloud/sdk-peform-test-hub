@@ -1,10 +1,31 @@
-import { Camera, Color, director, game, Graphics, Node, UITransform, view } from 'cc';
+import { Camera, Color, director, game, Graphics, Label, Node, UITransform, view } from 'cc';
+import { GameEvent, GameSimulation } from './GameSimulation';
 import { PerfProfile, scenePresets } from './PerfProfile';
 
 /** Deterministic procedural 2D workload. 3D-specific features fail explicitly. */
 export class PerfScene {
   readonly root = new Node('PerformanceScene');
   private particles: Node[] = [];
+  private player!: Node;
+  private gameplay?: GameSimulation;
+  private pendingGameEvents: GameEvent[] = [];
+  dispatchGameEvents(): void {
+    const events = this.pendingGameEvents; this.pendingGameEvents = [];
+    for (const event of events) this.onGameEvent(event);
+  }
+  private gameEnabled = false;
+  private hud?: Label;
+  onGameEvent: (event: GameEvent) => void = () => {};
+
+  resetGameplay(): void {
+    this.pendingGameEvents = [];
+    if (this.gameEnabled) this.gameplay = new GameSimulation(Math.ceil(this.particles.length/4), this.seed, e => this.pendingGameEvents.push(e));
+  }
+  touch(y: number, fire: boolean): void {
+    this.gameplay?.command('move', y, 'touch');
+    if (fire) this.gameplay?.command('fire', y, 'touch');
+  }
+  private bolts: Node[] = [];
   private elapsed = 0;
   private seed = 1;
   private moving = true;
@@ -13,19 +34,27 @@ export class PerfScene {
   private cursor = 0;
 
   constructor(parent: Node) {
-    parent.addChild(this.root);
-    this.root.addComponent(UITransform).setContentSize(960, 300);
+    parent.addChild(this.root); this.root.layer = parent.layer;
+    this.root.addComponent(UITransform).setContentSize(880, 280);
   }
 
   apply(profile: PerfProfile, camera: Camera): Record<string, unknown> {
     if (profile.engine.scene === 'battle_3d') throw new Error('battle_3d requires the 3D scene adapter; do not label the 2D scene as 3D');
     game.frameRate = profile.engine.target_fps;
     const preset = scenePresets[profile.engine.quality];
-    this.root.destroyAllChildren(); this.particles = []; this.elapsed = 0;
+    this.root.destroyAllChildren(); this.particles = []; this.bolts = []; this.elapsed = 0;
     this.seed = profile.engine.seed; this.moving = profile.engine.scene !== 'static_ui';
     this.churn = profile.engine.scene === 'node_churn'; this.nextChurn = 1; this.cursor = 0;
+    this.gameEnabled = profile.engine.scene === 'gameplay_2d'; this.gameplay = undefined; this.hud = undefined;
+    this.createArena();
     for (let i = 0; i < preset.particles; i++) {
       this.particles.push(this.createParticle(i));
+    }
+
+    if (this.gameEnabled) {
+      const hud = this.drawable('Game status', 830, 30); hud.setPosition(0, 120);
+      this.hud = hud.addComponent(Label); this.hud.fontSize = 17; this.hud.color = new Color(224, 241, 255, 255);
+      this.resetGameplay();
     }
 
     // Camera screenScale is only honored by appropriate render pipelines. Report
@@ -42,7 +71,14 @@ export class PerfScene {
     return {
       target_fps: profile.engine.target_fps, configured_fps: Number(game.frameRate),
       actual_render_fps: null, quality: profile.engine.quality, scene: profile.engine.scene,
-      scene_workload_revision: 'procedural-2d-churn-v1',
+      scene_workload_revision: this.gameEnabled ? 'space-patrol-gameplay-v2' : 'space-patrol-2d-v2',
+      gameplay: this.gameEnabled ? { version: 2, input: 'automatic_and_touch_shared_commands', physics_step_seconds: 1/60,
+        battle_seconds: 12, results_seconds: 3, move_interval_seconds: .5, fire_interval_seconds: .25,
+        max_projectiles: 6, max_physics_seconds_per_update: .1333333333,
+        network: 'configured_rate_HTTP_actual_game_state_query_fixed_response_fixture', telemetry: 'actual_commands_collisions_rounds' } : null,
+      visual_content: 'starfield_enemy_drones_player_ship_projectiles',
+      arena_size: { width: 880, height: 280 },
+      drawable_node_count: this.root.children.length,
       churn_nodes_per_second: this.churn ? Math.max(1, Math.floor(preset.particles/10)) : 0,
       seed: profile.engine.seed, particle_count: this.particles.length,
       render_scale_requested: preset.renderScale, render_scale_effective: effectiveScale,
@@ -53,11 +89,47 @@ export class PerfScene {
     };
   }
 
+  private drawable(name: string, width: number, height: number): Node {
+    const node = new Node(name); node.layer = this.root.layer; this.root.addChild(node);
+    node.addComponent(UITransform).setContentSize(width, height);
+    return node;
+  }
+
+  private createArena(): void {
+    const arena = this.drawable('Space arena', 880, 280);
+    const sky = arena.addComponent(Graphics);
+    sky.fillColor = new Color(13, 24, 48, 255); sky.rect(-440, -140, 880, 280); sky.fill();
+    sky.strokeColor = new Color(35, 61, 89, 255); sky.lineWidth = 1;
+    for (let x = -400; x <= 400; x += 80) { sky.moveTo(x, -130); sky.lineTo(x, 130); }
+    for (let y = -100; y <= 100; y += 50) { sky.moveTo(-430, y); sky.lineTo(430, y); }
+    sky.stroke();
+    sky.fillColor = new Color(37, 74, 111, 255); sky.circle(290, 40, 65); sky.fill();
+    sky.fillColor = new Color(57, 109, 139, 255); sky.circle(275, 55, 37); sky.fill();
+    this.player = this.drawable('Player ship', 60, 40);
+    const ship = this.player.addComponent(Graphics);
+    ship.fillColor = new Color(68, 221, 234, 255);
+    ship.moveTo(28, 0); ship.lineTo(-22, 20); ship.lineTo(-12, 0); ship.lineTo(-22, -20); ship.close(); ship.fill();
+    ship.fillColor = new Color(255, 179, 71, 255);
+    ship.moveTo(-16, 9); ship.lineTo(-38, 0); ship.lineTo(-16, -9); ship.close(); ship.fill();
+    for (let i = 0; i < 6; i++) {
+      const bolt = this.drawable(`Projectile${i}`, 22, 5);
+      const graphics = bolt.addComponent(Graphics);
+      graphics.fillColor = new Color(145, 247, 181, 255); graphics.rect(-11, -2, 22, 4); graphics.fill();
+      this.bolts.push(bolt);
+    }
+  }
+
   private createParticle(i: number): Node {
-    const particle = new Node(`Particle${i}`); this.root.addChild(particle); particle.layer = this.root.layer;
-    particle.addComponent(UITransform).setContentSize(12, 12);
+    const particle = this.drawable(i % 4 === 0 ? `Enemy${i}` : `Star${i}`, 26, 22);
     const graphics = particle.addComponent(Graphics);
-    graphics.fillColor = new Color(40 + i % 100, 130, 220, 255); graphics.circle(0, 0, 4 + i % 4); graphics.fill();
+    if (i % 4 === 0) {
+      graphics.fillColor = new Color(246, 106, 114, 255);
+      graphics.moveTo(-14, 0); graphics.lineTo(0, 11); graphics.lineTo(14, 0); graphics.lineTo(0, -11); graphics.close(); graphics.fill();
+      graphics.fillColor = new Color(255, 224, 153, 255); graphics.circle(-3, 0, 3); graphics.fill();
+    } else {
+      graphics.fillColor = new Color(130 + i % 100, 185, 225, 255);
+      graphics.circle(0, 0, 1 + i % 3); graphics.fill();
+    }
     return particle;
   }
 
@@ -65,6 +137,7 @@ export class PerfScene {
     const started = performance.now();
     let mutations = 0;
     this.elapsed += this.moving ? dt : 0;
+    this.gameplay?.update(dt);
     if (this.churn && this.elapsed >= this.nextChurn) {
       // Bound churn per frame after stalls; never replay an unbounded backlog.
       mutations = Math.max(1, Math.floor(this.particles.length/10));
@@ -77,9 +150,20 @@ export class PerfScene {
     }
     for (let i = 0; i < this.particles.length; i++) {
       const phase = (i * 37 + this.seed % 997) / 97;
-      this.particles[i].setPosition(Math.sin(this.elapsed + phase) * 410, Math.cos(this.elapsed * .7 + phase * 2) * 110);
+      const x = 420 - ((i * 97 + this.seed % 997 + this.elapsed * (45 + i % 5 * 12)) % 840);
+      const enemy = this.gameplay && i % 4 === 0 ? this.gameplay.enemies[i/4] : undefined;
+      this.particles[i].setPosition(enemy ? enemy.x : x, enemy ? enemy.y : Math.sin(phase + this.elapsed * .35) * 112);
     }
-    return { update_ms: performance.now()-started, active_nodes: this.particles.length,
-      created_nodes: mutations, destroyed_nodes: mutations, transform_updates: this.particles.length };
+    if (this.player) this.player.setPosition(-310, this.gameplay ? this.gameplay.playerY : Math.sin(this.elapsed * 1.6) * 82);
+    for (let i = 0; i < this.bolts.length; i++) {
+      if (this.gameplay) {
+        const bullet = this.gameplay.bullets[i]; this.bolts[i].active = bullet.active;
+        this.bolts[i].setPosition(bullet.x, bullet.y); continue;
+      }
+      this.bolts[i].setPosition(-270 + ((this.elapsed * 240 + i * 110) % 660), Math.sin(this.elapsed * 1.6 - i * .3) * 82);
+    }
+    if (this.hud && this.gameplay) this.hud.string = `SPACE PATROL  /  ${this.gameplay.stage.toUpperCase()}  /  ROUND ${this.gameplay.round}  /  SCORE ${this.gameplay.score}  /  Drag to move · tap to fire`;
+    return { update_ms: performance.now()-started, active_nodes: this.root.children.length,
+      created_nodes: mutations, destroyed_nodes: mutations, transform_updates: this.particles.length + this.bolts.length + (this.player ? 1 : 0) };
   }
 }

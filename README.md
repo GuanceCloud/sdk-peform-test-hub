@@ -25,6 +25,33 @@ into Git. Start with [Xcode project generation](ios/README.md#xcode-project-gene
 for the source-of-truth files, regeneration commands and toolchain compatibility
 policy before changing iOS project settings.
 
+## Shared runtime environment
+
+All platform/framework runners use the root [.env.example](.env.example) template.
+Create a private copy once, then edit the connection values for the SDK under test:
+
+```sh
+# Run from the repository root. Preserve an existing local configuration.
+test -f .env.local || (umask 077; cp .env.example .env.local)
+# Edit .env.local before loading it.
+. ./.env.local
+```
+
+Run the usual `python3 tools/perf/run.py ...` command in the same shell after
+loading the file. `.env.local` is ignored by Git and is not loaded automatically.
+All assignments use `export`, so Python runners and their child processes receive
+the values. Use Dataway URL + client token, or Datakit URL; the template documents
+both choices. Set the RUM app ID for the selected SDK/application, which may differ
+between native and framework hosts.
+
+For multiple environments or SDK app IDs, keep additional ignored `.env.<name>.local`
+copies and explicitly source the intended one. Workload HTTP overrides are optional
+and separate from SDK upload settings; unset `FT_PERF_HTTP_URL` and
+`FT_PERF_HTTP_WORKLOAD_ID` when returning to runner defaults in a reused shell.
+See the [runner environment contract](tools/perf/README.md#runtime-environment)
+for variable meanings and adapter requirements. New platforms/frameworks must
+reuse this template and vocabulary.
+
 ## Documentation Model
 
 Start with the [documentation index](docs/README.md). Maintained guides are grouped

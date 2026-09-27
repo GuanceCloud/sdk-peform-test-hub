@@ -18,7 +18,7 @@ function harness(verified = true, options = {}) {
   };
   class FakeXHR {
     status = 200;
-    open() { if (options.openThrow) throw Error('synthetic open'); }
+    open(method,url) { this.method=method;this.url=url; if (options.openThrow) throw Error('synthetic open'); }
     setRequestHeader() {}
     send() {
       requests.push(this);

@@ -20,7 +20,7 @@ function harness(imported, launchOptions = {}, runnerOptions = {}) {
     static EventType = { TOUCH_END: 'touch' };
     components = new Map(); handlers = {};
     constructor(name) { this.name = name; nodes.push(this); }
-    addChild() {} setPosition() {}
+    addChild(node) { node.parent=this; } removeFromParent() { this.parent=null; } setPosition() {}
     addComponent(Type) { const component = new Type(); component.node = this; this.components.set(Type, component); return component; }
     getComponent(Type) { return this.components.get(Type); }
     on(name, action) { this.handlers[name] = action; }
@@ -183,4 +183,19 @@ test('active workload prevents editing common settings and stopping schedules no
   h.click('Stop'); h.complete('stopped');
   assert.equal(h.starts.length, 1);
   assert.match(h.controller.status.string, /restart the process/);
+});
+
+test('recorder startup detaches inactive settings and connection inputs from scene traversal',()=>{
+ const h=harness();h.click('Start');
+ assert.equal(h.controller.settingsPanel.parent,null);
+ for(const name of ['datakit','rum','http','workloadID'])assert.equal(h.controller[name].node.parent,null);
+ assert.equal(h.controller.detachedInputs.length,5);
+ h.complete();assert.equal(h.controller.detachedInputs.length,0);
+ for(const name of ['datakit','rum','http','workloadID'])assert.ok(h.controller[name].node.parent);
+});
+
+test('failed startup restores detached inputs without starting a recorder',()=>{
+ const h=harness(undefined,{}, {startError:'startup failed'});h.click('Start');
+ assert.equal(h.controller.detachedInputs.length,0);
+ assert.ok(h.controller.settingsPanel.parent);assert.ok(h.controller.datakit.node.parent);
 });

@@ -68,7 +68,8 @@ def normalize_window(label, end, start=None, duration_ms=None, error=None, sourc
             elif error:
                 reason = 'Collector error: ' + error
             elif observed is None or samples is None or samples <= 0:
-                reason = 'No valid body-byte observation'
+                reason = ('No completed upload in this window; transferred bytes are unknown' if attempts == 0
+                          else 'No valid body-byte observation')
             elif attempts is None or samples != attempts:
                 reason = 'Some completed attempts lack body-byte observations'
             value = observed if reason is None else None
@@ -115,6 +116,19 @@ def load_sdk_traffic(run_dir, stress):
                           case_id=event.get('case_id', event.get('scenario', 'unknown')),
                           repetition=event.get('repetition'))
         windows.append(normalized)
+    for window in windows:
+        for row in window['rows']:
+            for direction in ('tx', 'rx'):
+                metric = row[direction]
+                # Annotate explicit host/collector evidence without manufacturing zero bytes
+                # or discarding unexpected observations from a disabled channel.
+                if metric['value'] is not None or metric['observed_bytes'] is not None:
+                    continue
+                if envelope.get('status') == 'not_required' and run.get('scenario') == 'baseline':
+                    metric['availability_reason'] = 'SDK not initialized for this baseline'
+                elif (not window['error'] and run.get('platform') == 'cocos' and row['channel'] == 'replay'
+                      and (run.get('config') or {}).get('enable_session_replay') is False):
+                    metric['availability_reason'] = 'Replay disabled by configuration; no transport observation'
     model = {'schema_version': 1, 'collector_version': envelope.get('collector_version'),
              'collector_source': envelope.get('collector_source'), 'identity': report_identity(run),
              'collection_status': envelope.get('status', 'observed' if envelope else 'unavailable'), 'windows': windows,

@@ -115,7 +115,7 @@ def validate(config):
                                ('cooldown_seconds', 0, 120), ('repetitions', 1, 20),
                                ('light_rate_per_second', 1, 500), ('medium_rate_per_second', 1, 500)):
             number(workload[key], low, high, key, True)
-        require(config['engine']['scene'] in ('static_ui', 'moving_2d', 'node_churn', 'battle_3d'), 'invalid engine scene')
+        require(config['engine']['scene'] in ('static_ui', 'moving_2d', 'node_churn', 'gameplay_2d', 'battle_3d'), 'invalid engine scene')
         require(config['engine']['dynamic_resolution'] is False, 'adaptive resolution must be off')
         number(config['engine']['seed'], 0, 2147483647, 'seed', True)
         require(sdk['sdk']['debug'] is False, 'debug logging must remain off')

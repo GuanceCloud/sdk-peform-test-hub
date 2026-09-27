@@ -94,7 +94,7 @@ class CocosTripletTests(unittest.TestCase):
         self.assertEqual(panels[2]['identifiers'],[None,'C7',None])
         self.assertEqual(panels[3]['identifiers'],[None,'C8',None])
         spec=panel_specs(panels[0],'stress')[0]
-        self.assertEqual(spec['labels'],['baseline','sdk_light','sdk_medium'])
+        self.assertEqual(spec['labels'],['baseline\n20 samples/s','sdk_light\n20 samples/s','sdk_medium\n80 samples/s'])
         self.assertEqual(spec['series'][0]['values'],[20,20,80])
         memory=panel_specs(panels[0],'resources')[1]
         self.assertEqual(memory['series'][1]['values'],[2048/1048576]*3)
@@ -111,6 +111,27 @@ class CocosTripletTests(unittest.TestCase):
         b['conditions']['effective_config']['sdk']={'changed':True}
         panel=scenario_panels([self.group('baseline',20),a,b])[0]
         self.assertIsNone(panel['selected'][1])
+
+    def test_applied_sdk_evidence_does_not_split_triplets_but_engine_changes_do(self):
+        from cocos_report_presentation import scenario_panels, panel_specs
+        groups=[self.group('baseline',20),self.group('baseline',80),self.group('sdk_light',20),
+                self.group('sdk_medium',80),self.group('sdk_light',20,True),self.group('sdk_medium',80,True)]
+        for g in groups:
+            c=g['conditions']; initialized=c['scenario']!='baseline'
+            c['applied_config']={'schema_version':1,'engine':{'revision':'v2','target_fps':60},
+                'sdk_initialized':initialized,'evidence_level':'initialized' if initialized else 'sdk_off',
+                'sdk':{'replay':c['replay_enabled']} if initialized else {'sdk_initialized':False}}
+        original=copy.deepcopy(groups)
+        panels=scenario_panels(groups)
+        self.assertEqual([p['identifiers'] for p in panels],[['C1','C3','C4'],['C1','C5','C6']])
+        self.assertIn('game quality: medium',panels[0]['title'])
+        for p in panels:
+            self.assertNotIn('Missing or ambiguous',panel_specs(p,'stress')[4]['note'])
+        self.assertEqual(groups,original)
+        groups[-1]['conditions']['applied_config']['engine']['revision']='different'
+        panels=scenario_panels(groups)
+        self.assertEqual(len(panels),3)
+        self.assertIsNone(panels[1]['selected'][2])
 
     def test_uid_rates_are_intervals_not_lifetime_totals(self):
         from cocos_report_presentation import uid_rates

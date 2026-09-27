@@ -574,8 +574,11 @@ requested profile identity. Profile bounds are 1–32 lanes and 1–4096 in-flig
 samples. No additional SDK/native runtime dependency is introduced.
 
 An HTTP wait does not block admission of the next sample. Each event-loop turn
-admits at most one sample; slow synchronous work resumes without an extra idle
-period and without replaying an unlimited backlog. Capacity rejection creates no
+admits currently due samples, capped at 32 admissions, because native Creator
+timers are dispatched on frame ticks. This permits rates above the render FPS
+without an unbounded catch-up burst after a stall. The scheduler identity is
+`cocos_js_logical_lanes_bounded_frame_admission_v2` and the workload revision is
+`cocos-async-scenes-v3`; comparisons must not mix this revision with older pacing. Capacity rejection creates no
 queued sample. Each XHR owns a one-shot completion and is removed on load, error,
 timeout, abort or synchronous failure. Warmup stops admissions and drains all
 warmup requests before resetting measured counters. Measured admissions, in-flight
@@ -594,8 +597,8 @@ failed, not-started, capacity-rejected and in-flight counts. At convergence:
 Issued rate divides attempts by the actual production window. Completed rate
 uses successful samples divided by measurement plus in-flight tail. Legacy
 `actual_rate_per_second` remains attempts divided by that latter window.
-HTML/Word charts use successful completion when available, and explicitly label
-the legacy attempted fallback. Failed runs retain load evidence even when excluded
+HTML/Word charts use successful completion when available; the per-run count
+source identifies legacy attempted-count fallback. Failed runs retain load evidence even when excluded
 from paired performance comparisons. SDK acceptance/upload fields remain null
 without independent transport or server evidence.
 
@@ -729,3 +732,94 @@ bytes. These transport bytes exclude headers and TLS/TCP overhead and do not
 prove backend ingestion.
 Android UID traffic includes the entire application's network activity; Cocos iOS
 has no corresponding process/Replay network-byte collector yet.
+
+
+## Report diagnostics and phase coverage
+
+Shared HTML and Word report measured CPU/memory separately from warmup and drain,
+using the existing duration-weighted resource calculation and each metric's own
+coverage. Drain observations describe upload-tail cost, not server ingestion.
+Replay capture attempts, saved images, skip counts and phase outcome balance are
+shown alongside payload observations. Near-static suppression is not a performance
+drop; asynchronous completions may cross phase boundaries. Actual recording
+duration and process/workload network bytes remain unavailable where no collector
+exists. No missing bytes are replaced with zero.
+
+New Cocos runs export `workload_definition.schema_version=1`, sanitized resolved
+settings and `applied_config` at the public initialization boundary. A returned
+initialization call does not verify SDK internal state or backend acceptance.
+Historical exports retain their original metadata limitations.
+
+The maintained iOS builder accepts `--jobs 1` through `--jobs 4`, defaulting to 2.
+Reuse the existing simulator and run device scenarios sequentially.
+
+
+## Replay game scene
+
+The procedural `space-patrol-2d-v2` scene contains a dark starfield arena, a
+player ship, enemy drones and six projectiles, all on the same UI layer as the
+camera supplied to Replay. Moving scenes use deterministic seeded motion;
+`static_ui` freezes that motion. Quality still selects the existing variable
+object count, with eight additional fixed drawable nodes. Node churn replaces
+only the bounded subset of variable objects. Exports record the scene revision,
+visual content, arena size and actual drawable-node count.
+
+The changed scene is a new workload revision: do not pool its performance with
+`procedural-2d-churn-v1`. Host tests and an iOS simulator Release build verify the
+implementation. The `gameplay_2d` variant has also been checked by inspecting
+native SDK encoded Replay images from a local-collector simulator run: ship,
+enemies, starfield and score are visible and successive frames change. This
+does not establish physical-device performance or backend playback acceptance.
+A successful build or capture counter alone does not verify image content.
+
+
+## Game operation workload
+
+Use `configs/runner-ios-gameplay.json` for the `gameplay_2d` case. This is a
+scripted playable test scene, not recorded production-player behavior. Automatic
+and touch input share movement and firing commands; bounded projectile/enemy
+pools perform collision detection, update the score and alternate 12-second
+battles with 3-second results screens. Drag within the arena to move and release
+to fire; touch input pauses automatic commands for two seconds. Each measurement
+phase restarts the game model for matched baseline/SDK/Replay comparisons.
+Physics advances in bounded 1/60-second steps. SDK event dispatch occurs after
+the scene-update timing window, so synchronous SDK calls and event artifact
+writes are not included in `scene_update_ms`; frame timing still captures their
+effect on the running application.
+
+The scene emits actions from actual commands and collision/round outcomes.
+Hit and round outcomes emit logs; round transitions change RUM views. Synthetic
+stress actions, per-sample logs and artificial errors are disabled for this scene.
+The SDK-off baseline executes the same game and HTTP workload without SDK calls.
+Game operations are saved with their phase in `gameplay.jsonl`; per-phase counts
+also enter the shared stress/report model. Missing historical counts remain N/A.
+
+The configured 20/s and 80/s tiers drive HTTP state-sync workload requests carrying
+sequence numbers, the actual round, score, player position and battle/results state. The controlled fixture returns fixed 512-byte responses;
+this is a disclosed HTTP network-load approximation, not a production game
+server, authoritative server simulation, or measured production packet mix.
+SDK endpoints continue to come from the explicitly sourced private environment.
+SDK body-byte observations, generated Replay image bytes and workload traffic
+retain separate measurement scopes.
+
+```sh
+source .env.ios.local
+python3 tools/perf/run.py --platform ios --framework cocos --target simulator \
+  --device "$IOS_SIMULATOR_UDID" --app "$COCOS_IOS_APP" \
+  --profile cocos/configs/runner-ios-gameplay.json --mode compare \
+  --repetitions 1 --output perf-results/cocos/gameplay
+```
+
+The profile keeps the six baseline/SDK/Replay cases at two load tiers. Game
+operations use scene revision `space-patrol-gameplay-v2`, separate from the
+passive animation scene. Report the achieved gameplay counters and Replay
+observations instead of inferring recording success from the requested FPS.
+
+
+During recording the host detaches private connection EditBoxes and the hidden
+common-settings panel from the scene tree, then restores them after recorder
+shutdown or failed startup. In the pinned Replay adapter, inactive EditBoxes are
+still included in privacy-region discovery; merely setting `active=false` can
+mask unrelated game content. Detachment protects private values without disabling
+SDK privacy masking. Automated players call the same game commands as touch
+input but do not fabricate OS touch events or claim Replay pointer gestures.

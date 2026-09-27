@@ -12,6 +12,8 @@ from pathlib import Path
 import re
 import sys
 
+from report_presentation import throughput_availability, REPLAY_CAPTURE_NOTE
+from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows
 from generate_matrix_report import THRESHOLDS, collect_inputs, conditions, summarize
 from generate_report import load_run, numeric, read_json, redact
 from measurement_contract import status_dimensions
@@ -40,9 +42,10 @@ def number(value):
 
 
 METRIC_LABELS = {
-    'actual_rate_per_second': ('Completed workload (legacy attempted fallback)', '完成负载（旧数据回退为发起量）', 'samples/s', 1),
+    'actual_rate_per_second': ('Reported workload rate', '报告负载速率', 'samples/s', 1),
     'issued_rate_per_second': ('Issued workload', '发送负载', 'samples/s', 1),
     'completed_rate_per_second': ('Completed workload', '成功完成负载', 'samples/s', 1),
+    **{key: (en, zh, 'count', 1) for key, en, zh in [('game_move_count', 'Game moves', '游戏移动'), ('game_fire_count', 'Game shots', '游戏射击'), ('game_hit_count', 'Game hits', '游戏命中'), ('game_round_start_count', 'Rounds started', '回合开始'), ('game_round_complete_count', 'Rounds completed', '回合完成')]},
     'cocos_scene_update_mean_ms': ('Scene update mean', '场景更新平均耗时', 'ms', 1),
     'cocos_scene_update_window_p99_max_ms': ('Maximum window scene P99', '场景更新窗口 P99 最大值', 'ms', 1),
     'cocos_created_nodes': ('Nodes created', '创建节点数', 'count', 1),
@@ -68,6 +71,16 @@ METRIC_LABELS = {
     'memory_resident_bytes': ('Resident memory', '驻留内存 RSS', 'MiB', 1048576),
     'memory_pss_kb': ('Android PSS', 'Android PSS', 'MiB', 1024),
     'thread_count': ('Threads', '线程数', 'count', 1),
+    'fd_count': ('File descriptors', '文件描述符', 'count', 1),
+    'disk_sdk_database_bytes': ('SDK database and sidecars', 'SDK 数据库及附属文件', 'MiB', 1048576),
+    'disk_run_dir_bytes_growth': ('Run directory growth', '运行目录增长', 'MiB', 1048576),
+    'disk_usable_bytes_min': ('Minimum available disk', '最小可用磁盘空间', 'MiB', 1048576),
+    'replay_capture_attempt_count': ('Capture attempts', '捕获尝试', 'count', 1),
+    'replay_image_saved_count': ('Saved images', '保存图片', 'count', 1),
+    'replay_capture_skipped_count': ('Skipped captures', '跳过捕获', 'count', 1),
+    'replay_skip_approx_static_count': ('Near-static skips', '近似静态跳过', 'count', 1),
+    'replay_skip_dedupe_count': ('Duplicate image skips', '重复图片跳过', 'count', 1),
+    'replay_capture_outcome_balance': ('Capture outcome balance', '捕获结果窗口差额', 'count', 1),
     'network_process_rx_bytes': ('Process received bytes', '进程接收字节数', 'bytes', 1),
     'network_process_tx_bytes': ('Process transmitted bytes', '进程发送字节数', 'bytes', 1),
     'render_fps': ('Render loop FPS', '渲染循环 FPS', 'FPS', 1),
@@ -90,7 +103,15 @@ METRIC_LABELS = {
 
 def metric_info(key, lang):
     base = key.removesuffix('_relative_pct').removesuffix('_delta')
-    en, zh, unit, divisor = METRIC_LABELS.get(base, (base, base, '', 1))
+    peak = base not in METRIC_LABELS and base.endswith(('_peak', '_max'))
+    label_base = base.removesuffix('_peak').removesuffix('_max') if peak else base
+    fallback_unit = ('bytes' if label_base.endswith('_bytes') else
+                     'B/s' if label_base.endswith('_bytes_per_sec') else
+                     'count' if label_base.endswith('_count') else
+                     'ms' if label_base.endswith('_ms') else '')
+    en, zh, unit, divisor = METRIC_LABELS.get(label_base, (label_base, label_base, fallback_unit, 1))
+    if peak:
+        en += ' peak'; zh += ' 峰值'
     label = tr(lang, en, zh)
     if key.endswith('_relative_pct'):
         return label + tr(lang, ' relative change', ' 相对变化'), '%', 1
@@ -150,7 +171,7 @@ def reason_text(reason, lang):
         'Memory increase; inspect this native metric independently': '内存增量需要按该原生指标独立核查',
         'Android PSS increase': 'Android PSS 增量需要核查',
     }
-    return translations.get(reason, reason) if lang == 'zh' else reason
+    return translations.get(reason, report_reason_text([reason], lang)) if lang == 'zh' else reason
 
 
 def build_analysis(paths, links=None, planned=None, thresholds=None, acceptance_profile=None):
@@ -392,8 +413,8 @@ def render_docx(analysis, output, lang='en'):
                              '包含模拟器或 Debug 组；这些组仅验证功能与数据链路，不能用于真机性能结论。'))
     if analysis['runs']:
         doc.add_paragraph(tr(lang,
-            'Completed workloads with pending delivery contribute to exploratory statistics. Delivery remains pending; these observations do not establish complete upload or strict isolation.',
-            '负载已完成但上传待确认的运行可参与探索性统计。上传状态保持待确认；这些观测不证明整轮上传完成或严格隔离。'))
+            'Delivery status is reported separately from workload completion. Exploratory observations do not establish whole-round ingestion or strict isolation.',
+            '上传状态与负载完成状态分别报告。探索性观测不证明整轮入库或严格隔离。'))
     if analysis.get('sdk_traffic') and not groups:
         doc.add_paragraph(tr(lang,
             'SDK traffic is retained from excluded runs as partial observation. It is not a valid performance repetition or proof of whole-round delivery.',
@@ -435,10 +456,16 @@ def render_docx(analysis, output, lang='en'):
                         tr(lang, 'Rate availability', '速率可用性'),
                         tr(lang, 'Ratio availability', '比率可用性')], [
             [row['run_id'], row['throughput_provenance'].get('count_source'),
-             row['throughput_provenance'].get('rate_availability_reason'),
-             row['throughput_provenance'].get('ratio_availability_reason')]
+             reason_text(throughput_availability(row['throughput_provenance'], row['metrics'])['rate_availability'], lang),
+             reason_text(throughput_availability(row['throughput_provenance'], row['metrics'])['ratio_availability'], lang)]
             for row in analysis['runs']
         ], [5.8, 4.2, 3.8, 3.7])
+        doc.add_heading(tr(lang, 'Resource costs by phase', '各阶段资源开销'), 2)
+        doc.add_paragraph(reason_text(PHASE_NOTE, lang))
+        phase_rows = phase_resource_rows(analysis['runs'])
+        add_table(doc, [reason_text(label, lang) for _, label in PHASE_COLUMNS],
+                  [[reason_text(row[key], lang) if isinstance(row[key], str) else number(row[key])
+                    for key, _ in PHASE_COLUMNS] for row in phase_rows], [3.3, 1.5, 3.3, 1, 2, 2, 2.5, 1.8])
         doc.add_heading(tr(lang, 'Workload charts', '负载对比图'), 2)
         add_stress_charts(doc, groups, lang)
         capture('performance')
@@ -453,8 +480,8 @@ def render_docx(analysis, output, lang='en'):
     for en, zh in [
         ('A sample is one workload attempt, not a count of accepted, cached or uploaded SDK events. API return latency excludes HTTP waiting and does not prove ingestion.',
          '一个 sample 表示一次负载尝试，不等于 SDK 接收、缓存或上传的数据条数。API 返回耗时不含 HTTP 等待，也不证明服务端入库。'),
-        ('Only measured windows are included. Resource means are interval-weighted; frame quantiles merge raw frames per run. Repetition tables show median and min–max of per-run results. N/A means unavailable, never zero.',
-         '仅统计 measured 阶段。资源均值按采样时长加权；帧分位数在每次运行内合并原始帧计算。重复结果展示各次指标的中位数与最小至最大值。N/A 表示不可用，不代表零。'),
+        ('Core comparisons use measured windows; phase tables show warmup and drain separately. Resource means are interval-weighted; frame quantiles merge raw frames per run. Repetition tables show median and min–max of per-run results. N/A means unavailable, never zero.',
+         '核心对比使用 measured 阶段，阶段表单独展示预热和排空。资源均值按采样时长加权；帧分位数在每次运行内合并原始帧计算。重复结果展示各次指标的中位数与最小至最大值。N/A 表示不可用，不代表零。'),
         ('Match device, build, workload, sampling interval, scene, cache and thermal conditions before comparing. Keep footprint, RSS and PSS distinct; CPU deltas use percentage points.',
          '配对前须匹配设备、构建、负载、采样周期、场景、缓存与温度条件。footprint、RSS 与 PSS 分别解释；CPU 差值使用百分点。'),
         ('Render loop FPS is not display FPS. Replay observation-window saved FPS differs from recording-duration FPS; missing recording duration never falls back to workload duration.',
@@ -532,7 +559,7 @@ def render_docx(analysis, output, lang='en'):
             applied = c['applied_config']
             doc.add_paragraph(tr(lang, 'SDK configuration evidence: ', 'SDK 配置证据：')
                               + text(applied.get('evidence_level')))
-            settings = applied.get('FTSDKConfig') or {}
+            settings = applied.get('FTSDKConfig') or applied.get('sdk') or {}
             add_table(doc, [tr(lang, 'SDK setting', 'SDK 设置'), tr(lang, 'API argument', 'API 参数')],
                       [[key, text(value)] for key, value in sorted(settings.items())], [7, 10])
         definition = c.get('workload_definition')
@@ -557,11 +584,13 @@ def render_docx(analysis, output, lang='en'):
         add_table(doc, headers, [metric_row(key, group['metrics'].get(key, {}), lang) for key in keys], [6.1, 2, 2.7, 5.3, 1.3])
         capture('performance')
         if c['platform'] == 'cocos':
-            keys = ['cocos_scene_update_mean_ms', 'cocos_scene_update_window_p99_max_ms',
+            keys = ['game_move_count', 'game_fire_count', 'game_hit_count', 'game_round_start_count', 'game_round_complete_count', 'replay_capture_attempt_count', 'replay_image_saved_count', 'replay_capture_skipped_count',
+                    'replay_skip_approx_static_count', 'replay_skip_dedupe_count', 'replay_capture_outcome_balance', 'cocos_scene_update_mean_ms', 'cocos_scene_update_window_p99_max_ms',
                      'cocos_created_nodes', 'cocos_destroyed_nodes', 'cocos_transform_updates', 'cocos_active_nodes_peak', 'replay_saved_fps', 'replay_observed_saved_fps', 'replay_image_mib_per_min',
                      'replay_image_payload_bytes', 'replay_segment_payload_bytes', 'replay_generated_observed_mib_per_min',
                      'replay_drain_image_payload_bytes', 'replay_drain_segment_payload_bytes', 'replay_upload_bytes']
             doc.add_heading(f'C{index} ' + tr(lang, 'Cocos and Replay measurements', 'Cocos 与 Replay 指标'), 2)
+            doc.add_paragraph(reason_text(REPLAY_CAPTURE_NOTE, lang))
             doc.add_paragraph(tr(lang,
                 'Replay image and segment bytes are generated payload, not upload traffic. Observed rates use the measured observation window; drain bytes are separate. The Cocos capture metric replay_upload_bytes remains N/A; separate SDK transport body-byte observations appear below when available.',
                 'Replay 图片与分段字节为生成的数据量，不等于上传流量。观察速率按测量阶段观察窗口计算，结束尾段字节单独统计。Cocos 采集指标 replay_upload_bytes 仍为 N/A；如有 SDK 传输正文字节观测，会在下文单独展示。'))

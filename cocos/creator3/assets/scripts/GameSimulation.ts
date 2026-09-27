@@ -1,0 +1,66 @@
+/** Bounded deterministic game logic shared by automated and touch input. */
+export type GameEvent = { type: 'move' | 'fire' | 'hit' | 'round_start' | 'round_complete';
+  source: 'automatic' | 'touch' | 'simulation'; round: number; score: number; player_y?: number; stage?: string; time_ms: number };
+export class GameSimulation {
+  readonly enemies: { x: number; y: number }[];
+  readonly bullets = Array.from({length: 6}, () => ({ x: 0, y: 0, active: false }));
+  playerY = 0; score = 0; round = 1; stage: 'battle' | 'results' = 'battle';
+  private accumulator = 0;
+  private elapsed = 0; private stageTime = 0; private nextMove = 0; private nextFire = 0;
+  private manualUntil = 0; private started = false;
+  constructor(count: number, private readonly seed: number, private readonly emit: (event: GameEvent) => void) {
+    this.enemies = Array.from({length: count}, (_, i) => ({ x: 100 + (i * 61 + seed % 97) % 300, y: (i % 5 - 2) * 42 }));
+  }
+  private event(type: GameEvent['type'], source: GameEvent['source']): void {
+    this.emit({type, source, round: this.round, score: this.score, player_y: this.playerY, stage: this.stage, time_ms: Math.round(this.elapsed * 1000)});
+  }
+  command(type: 'move' | 'fire', y: number, source: 'automatic' | 'touch'): void {
+    if (this.stage !== 'battle') return;
+    if (source === 'touch') this.manualUntil = this.elapsed + 2;
+    if (type === 'move') { this.playerY = Math.max(-105, Math.min(105, y)); this.event('move', source); }
+    else {
+      const bullet = this.bullets.find(b => !b.active);
+      if (!bullet) return;
+      Object.assign(bullet, {x: -280, y: this.playerY, active: true}); this.event('fire', source);
+    }
+  }
+  update(dt: number): void {
+    if (!Number.isFinite(dt) || dt <= 0) return;
+    // Bound physics work after backgrounding or stalls; no unbounded catch-up.
+    this.accumulator += Math.min(dt, 8/60);
+    for (let steps = 0; steps < 8 && this.accumulator + 1e-9 >= 1/60; steps++) {
+      this.step(1/60); this.accumulator = Math.max(0, this.accumulator - 1/60);
+    }
+  }
+  private step(dt: number): void {
+    if (!this.started) { this.started = true; this.event('round_start', 'simulation'); }
+    this.elapsed += dt; this.stageTime += dt;
+    if (this.stage === 'results') {
+      if (this.stageTime >= 3) {
+        this.round++; this.stage = 'battle'; this.stageTime = 0;
+        this.enemies.forEach((e, i) => { e.x = 100 + (i * 61 + this.seed % 97) % 300; });
+        this.event('round_start', 'simulation');
+      }
+      return;
+    }
+    if (this.stageTime >= 12) {
+      this.stage = 'results'; this.stageTime = 0;
+      this.bullets.forEach(b => { b.active = false; }); this.event('round_complete', 'simulation'); return;
+    }
+    if (this.elapsed >= this.nextMove && this.elapsed >= this.manualUntil) {
+      const target = this.enemies.reduce((a,b) => a.x < b.x ? a : b);
+      this.command('move', target.y, 'automatic'); this.nextMove = this.elapsed + .5;
+    }
+    if (this.elapsed >= this.nextFire && this.elapsed >= this.manualUntil) {
+      this.command('fire', this.playerY, 'automatic'); this.nextFire = this.elapsed + .25;
+    }
+    for (const enemy of this.enemies) { enemy.x -= 26 * dt; if (enemy.x < -230) enemy.x = 410; }
+    for (const bullet of this.bullets) {
+      if (!bullet.active) continue;
+      const previous = bullet.x; bullet.x += 500 * dt;
+      const hit = this.enemies.find(e => e.x >= previous - 16 && e.x <= bullet.x + 16 && Math.abs(e.y - bullet.y) < 18);
+      if (hit) { bullet.active = false; hit.x = 410; this.score += 100; this.event('hit', 'simulation'); }
+      else if (bullet.x > 425) bullet.active = false;
+    }
+  }
+}

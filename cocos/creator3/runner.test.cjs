@@ -212,3 +212,32 @@ test('Replay payload windows retain zeros, unknown bytes and drain separately', 
   assert.equal(rows.at(-1).upload_bytes,null);
   assert.equal(rows.at(-1).recorded_duration_ms,null);
 });
+
+
+test('versioned workload matches same-rate baseline and applied metadata stays sanitized', () => {
+  const baseline = harness(); baseline.start('baseline', 80);
+  const enabled = harness(); enabled.start('sdk_medium');
+  assert.deepEqual(baseline.files['run.json'].workload_definition, enabled.files['run.json'].workload_definition);
+  assert.equal(enabled.files['run.json'].workload_definition.schema_version, 1);
+  assert.equal(enabled.files['run.json'].workload_definition.admission_limit_per_turn, 32);
+  assert.equal(baseline.files['run.json'].applied_config.sdk_initialized, false);
+  assert.equal(enabled.files['run.json'].applied_config.evidence_level, 'public_initialization_returned');
+  assert.equal(enabled.files['run.json'].applied_config.runtime_verified, false);
+  assert.equal(JSON.stringify(enabled.files['run.json']).includes('private-test'), false);
+  assert.equal(JSON.stringify(enabled.files['run.json']).includes('fixture.invalid'), false);
+});
+
+test('gameplay telemetry follows operations while baseline keeps identical HTTP without SDK calls', async () => {
+ for (const scenario of ['baseline','sdk_light']) {
+  const h=harness(true,{httpDelay:1});h.profile.engine.scene='gameplay_2d';h.profile.workload.warmup_seconds=0;
+  h.start(scenario);
+  await h.advance(10);
+  for(const type of ['move','fire','hit','round_complete']) h.runner.gameEvent({type,source:'automatic',round:1,score:100,time_ms:1});
+  const rows=h.files['gameplay.jsonl'];assert.equal(rows.length,4);
+  assert.equal(h.runner.counters.game_hit_count,1);
+  assert.equal(h.runner.counters.rum_action_count,scenario==='baseline'?0:4);
+  assert.equal(h.runner.counters.log_count,scenario==='baseline'?0:2);
+  assert.equal(h.runner.counters.rum_error_count,0);
+  await h.advance(100);assert.ok(h.requests.some(r=>r.url.includes('game_op=state_sync') && r.url.includes('score=100')));
+ }
+});

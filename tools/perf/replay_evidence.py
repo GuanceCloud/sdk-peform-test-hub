@@ -1,5 +1,6 @@
 """Replay producer payload evidence; never substitutes payload size for upload bytes."""
 from measurement_contract import finite
+from report_presentation import REPLAY_CAPTURE_NOTE
 
 NOTE = ('Image and encoded segment bytes describe generated payload before transport, not upload traffic. '
         'Observed MiB/min uses the measured observation window, not recording duration. '
@@ -14,6 +15,16 @@ def replay_statistics(rows):
 
     measured = [r for r in rows if r.get('phase') == 'measured']
     drain = [r for r in rows if r.get('phase') == 'drain']
+    def observed_counter(key):
+        # Sparse counters mean zero only when the observer explicitly covered every window.
+        if not measured or not all(r.get('availability') == 'observed' for r in measured):
+            return None
+        values = [r.get(key, 0) for r in measured]
+        return sum(values) if all(finite(v) and v >= 0 for v in values) else None
+    attempts = observed_counter('capture_attempt_count')
+    skip_keys = {key for r in measured for key in r if key.startswith('skip_')}
+    skips = [observed_counter(key) for key in skip_keys]
+    skipped = (sum(skips) if all(v is not None for v in skips) and attempts is not None else None)
     saved = total(measured, 'image_saved_count')
     image = total(measured, 'image_payload_bytes')
     segment = total(measured, 'segment_payload_bytes')
@@ -25,6 +36,13 @@ def replay_statistics(rows):
         return value * 60000 / window / 1048576 if value is not None and valid_window else None
     payload = image + segment if image is not None and segment is not None else None
     return {
+        'replay_capture_attempt_count': attempts,
+        'replay_image_saved_count': saved,
+        'replay_capture_skipped_count': skipped,
+        'replay_skip_approx_static_count': observed_counter('skip_approx_static'),
+        'replay_skip_dedupe_count': observed_counter('skip_dedupe'),
+        'replay_capture_outcome_balance': attempts - saved - skipped
+            if all(v is not None for v in (attempts, saved, skipped)) else None,
         'replay_saved_fps': saved * 1000 / duration if saved is not None and duration else None,
         'replay_observed_saved_fps': saved * 1000 / window if saved is not None and valid_window else None,
         'replay_image_mib_per_min': image * 60000 / duration / 1048576 if image is not None and duration else None,
@@ -53,4 +71,12 @@ COLUMNS = [('label', 'Scenario / load'),
 
 def replay_table(rows):
     from report_details import grid
-    return '<h3>Replay Payload and Upload Evidence</h3><p class="muted">' + NOTE + '</p>' + grid(rows, COLUMNS)
+    capture_columns = [('label', 'Scenario / load'), ('replay_capture_attempt_count', 'Capture attempts', 1),
+                       ('replay_image_saved_count', 'Saved images', 1),
+                       ('replay_capture_skipped_count', 'Skipped captures', 1),
+                       ('replay_skip_approx_static_count', 'Near-static skips', 1),
+                       ('replay_skip_dedupe_count', 'Duplicate image skips', 1),
+                       ('replay_capture_outcome_balance', 'Capture outcome balance', 1)]
+    return ('<h3>Replay capture outcomes</h3><p class="muted">' + REPLAY_CAPTURE_NOTE + '</p>'
+            + grid(rows, capture_columns)
+            + '<h3>Replay Payload and Upload Evidence</h3><p class="muted">' + NOTE + '</p>' + grid(rows, COLUMNS))

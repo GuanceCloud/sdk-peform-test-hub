@@ -2,7 +2,9 @@
 import html
 from measurement_contract import finite, duration_metrics, duration_statistics
 
-EVENT_FIELDS = ('log_count', 'rum_action_count', 'rum_resource_count', 'rum_error_count',
+GAME_FIELDS = ('game_move_count', 'game_fire_count', 'game_hit_count', 'game_round_start_count', 'game_round_complete_count')
+
+EVENT_FIELDS = GAME_FIELDS + ('log_count', 'rum_action_count', 'rum_resource_count', 'rum_error_count',
                 'http_success_count', 'http_failure_count', 'http_response_body_bytes',
                 'uploaded_count', 'accepted_count',
                 'sample_target_count', 'sample_attempted_count', 'sample_completed_count', 'sample_failed_count', 'sample_not_started_count', 'sample_backpressure_count', 'sample_inflight_count', 'sample_inflight_peak', 'max_inflight_samples', 'issued_rate_per_second', 'completed_rate_per_second', 'production_duration_ms', 'inflight_tail_duration_ms')
@@ -90,7 +92,7 @@ def scenario_table(rows, repeated=False):
              if repeated else 'Single-run duration-weighted means and observed peaks; measured phase only.')
     return '<p class="muted">' + label + '</p>' + grid(enriched, [
         ('label', 'Scenario / load'), ('runs', 'Runs', 1), ('target', 'Target sample/s', 1),
-        ('actual_rate_per_second', 'Completed sample/s (legacy attempted fallback)', 1), ('throughput_ratio', 'Actual / target %', .01),
+        ('actual_rate_per_second', 'Reported workload sample/s', 1), ('throughput_ratio', 'Actual / target %', .01),
         ('cpu_process_pct_total', 'CPU mean % / all cores', 1), ('cpu_process_pct_total_max', 'CPU peak % / all cores', 1),
         ('memory_metric', 'Memory metric'), ('memory_mean_mib', 'Memory mean MiB', 1), ('memory_peak_mib', 'Memory peak MiB', 1),
         ('thread_count', 'Threads mean', 1), ('thread_count_max', 'Threads peak', 1),
@@ -110,7 +112,10 @@ def events_table(rows):
         ('label', 'Scenario / load'), ('sample_count', 'Samples', 1),
         ('sample_target_count', 'Planned', 1), ('sample_attempted_count', 'Issued', 1), ('sample_completed_count', 'Completed', 1), ('sample_failed_count', 'Failed', 1), ('sample_not_started_count', 'Not started', 1), ('sample_backpressure_count', 'Capacity rejected', 1), ('sample_inflight_count', 'In flight', 1), ('sample_inflight_peak', 'Peak in flight', 1), ('max_inflight_samples', 'In-flight limit', 1), ('issued_rate_per_second', 'Issued sample/s', 1), ('completed_rate_per_second', 'Completed sample/s', 1), ('production_duration_ms', 'Production ms', 1), ('inflight_tail_duration_ms', 'In-flight tail ms', 1),
         ('log_count', 'Log', 1),
-        ('rum_action_count', 'RUM action', 1), ('rum_resource_count', 'RUM resource', 1), ('rum_error_count', 'RUM error', 1)])
+        ('rum_action_count', 'RUM action', 1), ('rum_resource_count', 'RUM resource', 1), ('rum_error_count', 'RUM error', 1)]
+        + ([(key, label, 1) for key, label in zip(GAME_FIELDS, ['Game moves', 'Game shots', 'Game hits', 'Rounds started', 'Rounds completed'])]
+           if any(any(row.get(k) is not None for k in GAME_FIELDS) for row in rows) else []))
+
 
 
 def disk_table(rows):
@@ -165,3 +170,29 @@ COCOS_SCENE_COLUMNS = [('label', 'Scenario / load'), ('cocos_active_nodes_peak',
 def cocos_scene_table(rows):
     return ('<h3>Cocos Scene Evidence</h3><p class="muted">Actual engine-thread scene operations. Scene update excludes rendering and SDK calls. Maximum window P99 is not a pooled run P99. Missing observations are N/A.</p>'
             + grid(rows, COCOS_SCENE_COLUMNS))
+
+
+PHASE_NOTE = ('Resource means and peaks are computed separately for each recorded phase. '
+              'Drain is upload-tail observation, not measured workload or proof of ingestion. '
+              'Coverage is metric-specific; missing intervals are not zero.')
+PHASE_COLUMNS = [('run_id', 'Run'), ('phase', 'Phase'), ('metric', 'Metric'),
+                 ('unit', 'Unit'), ('avg', 'Weighted mean'), ('max', 'Peak'),
+                 ('coverage_ms', 'Coverage ms'), ('sample_count', 'Samples')]
+
+
+def phase_resource_rows(runs):
+    definitions = [('cpu_process_pct_total', 'Process CPU / all active cores', '%', 1),
+                   ('memory_phys_footprint_bytes', 'Physical footprint', 'MiB', 1048576),
+                   ('memory_pss_kb', 'Android PSS', 'MiB', 1024)]
+    result = []
+    for run in runs:
+        for phase, metrics in run.get('resource_phases', {}).items():
+            for key, label, unit, scale in definitions:
+                metric = metrics.get(key, {})
+                if key != 'cpu_process_pct_total' and not metric.get('sample_count'):
+                    continue
+                result.append({'run_id': run['run_id'], 'phase': phase, 'metric': label,
+                               'unit': unit, 'avg': metric.get('avg') / scale if finite(metric.get('avg')) else None,
+                               'max': metric.get('max') / scale if finite(metric.get('max')) else None,
+                               'coverage_ms': metric.get('coverage_ms'), 'sample_count': metric.get('sample_count')})
+    return result

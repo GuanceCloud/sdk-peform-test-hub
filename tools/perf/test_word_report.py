@@ -228,7 +228,7 @@ class WordReportTests(unittest.TestCase):
         self.assertIn('C1 Device and versions', paragraphs)
         self.assertIn('C1 Case and configuration', paragraphs)
         self.assertIn('≥ 140.00 B', paragraphs)
-        self.assertIn('Completed workloads with pending delivery contribute to exploratory statistics', paragraphs)
+        self.assertIn('Delivery status is reported separately from workload completion', paragraphs)
         self.assertIn('Delivery: pending', paragraphs)
         table_text = '\n'.join(cell.text for table in document.tables for row in table.rows for cell in row.cells)
         self.assertIn('Android PSS', table_text)
@@ -237,7 +237,7 @@ class WordReportTests(unittest.TestCase):
         render_docx(analysis, chinese, 'zh')
         chinese_text = '\n'.join(p.text for p in Document(chinese).paragraphs)
         self.assertIn('Android SDK 传输流量：pending-android', chinese_text)
-        self.assertIn('整轮上传', chinese_text)
+        self.assertIn('整轮入库', chinese_text)
 
         # A stopped workload with pending delivery remains excluded and readable.
         (path / 'summary.json').write_text(json.dumps({

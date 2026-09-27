@@ -13,11 +13,15 @@ def scenario_panels(groups):
         c = group['conditions']
         if c.get('platform') != 'cocos':
             continue
-        key = {k: v for k, v in c.items() if k not in ('scenario', 'config', 'effective_config', 'replay_enabled')}
+        key = {k: v for k, v in c.items() if k not in ('scenario', 'config', 'effective_config', 'applied_config', 'replay_enabled')}
         key['config'] = {k: v for k, v in (c.get('config') or {}).items()
                          if k not in ('rate_per_second', 'enable_session_replay')}
         # SDK-off has no applied SDK settings; retain the applied engine settings.
         key['effective_engine'] = (c.get('effective_config') or {}).get('engine')
+        # Public SDK initialization evidence intentionally differs across SDK-off,
+        # SDK-on and Replay-on. Keep the independently applied engine identity;
+        # never drop it together with the SDK configuration envelope.
+        key['applied_engine'] = (c.get('applied_config') or {}).get('engine')
         cohorts[json.dumps(key, sort_keys=True)].append((f'C{index}', group))
     panels = []
     for members in cohorts.values():
@@ -44,7 +48,7 @@ def scenario_panels(groups):
                 identifiers.append(identifier); selected.append(group)
             c = members[0][1]['conditions']; engine = c.get('requested_engine') or {}
             title = (f"{c.get('native_platform', '?')} · {(c.get('device') or {}).get('model', '?')} · {engine.get('scene', '?')} · "
-                     f"{engine.get('target_fps', '?')} FPS · {engine.get('quality', '?')} · "
+                     f"{engine.get('target_fps', '?')} FPS · game quality: {engine.get('quality', '?')} · "
                      f"Replay { {True:'on', False:'off'}.get(state, 'unrecorded') }")
             panels.append(dict(title=title, selected=selected, identifiers=identifiers, replay_enabled=state))
     return panels
@@ -91,6 +95,8 @@ def panel_specs(panel, section):
     missing = [name for name, group in zip(SCENARIOS, panel['selected']) if group is None]
     for spec in specs:
         spec['context'] = panel['title']
+        spec['labels'] = [f'{name}\n{rate} samples/s' if rate is not None else name
+                          for name, rate in zip(SCENARIOS, targets)]
         if missing:
             spec['note'] += ' Missing or ambiguous matching runs: ' + ', '.join(missing) + '.'
         if spec['title'] == 'SDK Call Group Tail Duration':

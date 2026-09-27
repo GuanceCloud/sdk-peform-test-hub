@@ -105,6 +105,12 @@ Do not reinterpret threads as tasks or per-thread rates, or silently reduce them
   to UI-launched runs and must not affect CLI runs.
 - Supply credentials and private endpoints through runtime environment variables
   or secure input. Exclude them from shareable profiles, reports, and logs.
+  For shell-launched runs, reuse the root [.env.example](../../.env.example)
+  and the [shared runtime environment contract](../../tools/perf/README.md#runtime-environment).
+  Keep real values in ignored `.env.local` or `.env.<name>.local` copies and source
+  the selected file explicitly; export all runtime assignments. New adapters must
+  map the same `FT_PERF_*` connection names to their SDKs, document unsupported
+  inputs, and extend the shared template when introducing common connection fields.
 - Put native SDK settings under `extensions.<platform_or_framework_or_sdk_name>`;
   extensions must not override common keys. For a native API using fractional
   sampling, explicitly map `sampleRate=1` to 100% and record the sampling population

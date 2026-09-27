@@ -55,10 +55,25 @@ class Fixture(BaseHTTPRequestHandler):
             self.reply(413, b'{}')
             return
         data = self.rfile.read(length)
+        replay_check = urlsplit(self.path).path == '/v1/check/rum/replay_assets'
+        response = b'{"code":200}'
+        if replay_check:
+            try:
+                payload = json.loads(data)
+                files = payload.get('files') if isinstance(payload, dict) else None
+                if not isinstance(files, list) or not files or any(not isinstance(item, str) or not item for item in files):
+                    raise ValueError('expected nonempty resource identifiers')
+            except (ValueError, UnicodeDecodeError):
+                self.reply(400, b'{"error":"invalid resource check"}')
+                return
+            # This collector retains no assets. Request every actual image upload;
+            # never claim a resource exists merely to make the SDK queue drain.
+            response = json.dumps({'code': 200, 'content': {item: False for item in files}}).encode()
         self.record({'kind': 'sdk_upload_transport', 'request_body_bytes': len(data),
                      'content_encoding': self.headers.get('Content-Encoding', 'identity'),
+                     'replay_operation': 'check' if replay_check else ('asset_upload' if urlsplit(self.path).path == '/v1/write/rum/replay_assets' else 'other'),
                      'http_status': 200, 'scope': 'local test collector receipt; backend ingestion unverified'})
-        self.reply(200, b'{"code":200}')
+        self.reply(200, response)
 
 
 @contextmanager

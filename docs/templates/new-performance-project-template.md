@@ -49,6 +49,10 @@ Cover every common parameter in Section 3 of the standard, then list extensions.
 - Sample contents, API call counts, payload, seed, scheduler: TODO.
 - Extension namespaces, necessary deviations, and reasons: TODO.
 - Credential injection and export sanitization: TODO.
+- Shared environment adoption: TODO; reuse root [.env.example](../../.env.example)
+  with an explicitly sourced, ignored `.env.local` or `.env.<name>.local` copy.
+  Document mappings for the shared `FT_PERF_*` connection variables, SDK-specific
+  RUM app identity, required workload fixture inputs, and unsupported settings.
 
 ## 4. Initial Cases
 
@@ -96,6 +100,7 @@ by default.
 | Check | Status (pass/fail/blocked/not_applicable) | Command / fixture / evidence | Blocker or inapplicability reason |
 | --- | --- | --- | --- |
 | Common parameters, precedence, conversions, unknown-field rejection | TODO | TODO | TODO |
+| Shared environment template, exported connection mappings, and credential sanitization | TODO | TODO | TODO |
 | Capabilities and unsupported combinations checked before launch | TODO | TODO | TODO |
 | Build and export smoke checks | TODO | TODO | TODO |
 | Reports for valid/failed/unsupported/missing-data fixtures | TODO | TODO | TODO |

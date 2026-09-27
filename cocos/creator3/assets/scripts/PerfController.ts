@@ -1,4 +1,4 @@
-import { _decorator, Camera, Canvas, Color, Component, EditBox, Game, game, JsonAsset, Label, Layers, Node, resources, sys, UITransform, view, ResolutionPolicy } from 'cc';
+import { _decorator, Camera, Canvas, Color, Component, EditBox, EventTouch, Game, game, JsonAsset, Label, Layers, Node, resources, sys, UITransform, Vec3, view, ResolutionPolicy } from 'cc';
 import { PerfProfile, Quality, Scenario, setReplayQuality, validateProfile } from './PerfProfile';
 import { PerfRun, RunStatus } from './PerfRun';
 import { PerfScene } from './PerfScene';
@@ -54,6 +54,18 @@ export class PerfController extends Component {
   private commonFields: Partial<Record<SettingKey, EditBox>> = {};
   private processUsed = false;
   private hostLaunchID?: string;
+  private gamePhase = 'idle';
+  private detachedInputs: {node: Node; parent: Node}[] = [];
+
+  private detachCaptureInputs(): void {
+    for (const node of [this.settingsPanel, this.datakit.node, this.rum.node, this.http.node, this.workloadID.node]) {
+      if (node.parent) { this.detachedInputs.push({node, parent: node.parent}); node.removeFromParent(); }
+    }
+  }
+  private restoreCaptureInputs(): void {
+    for (const {node, parent} of this.detachedInputs) parent.addChild(node);
+    this.detachedInputs = [];
+  }
 
   onLoad(): void {
     view.setDesignResolutionSize(960, 1280, ResolutionPolicy.SHOW_ALL);
@@ -72,7 +84,15 @@ export class PerfController extends Component {
     this.mainPanel = new Node('Run controls'); this.canvas.addChild(this.mainPanel);
     this.mainPanel.layer = Layers.Enum.UI_2D; this.mainPanel.addComponent(UITransform).setContentSize(960, 1280);
     this.uiParent = this.mainPanel;
-    this.scene = new PerfScene(this.mainPanel); this.scene.root.setPosition(0, 140); this.scene.root.layer = Layers.Enum.UI_2D;
+    this.scene = new PerfScene(this.mainPanel); this.scene.root.setPosition(0, 110); this.scene.root.layer = Layers.Enum.UI_2D;
+    this.scene.onGameEvent = event => this.runner.gameEvent(event);
+    const touch = (event: EventTouch, fire: boolean) => {
+      const at = event.getUILocation();
+      const local = this.scene.root.getComponent(UITransform)!.convertToNodeSpaceAR(new Vec3(at.x, at.y, 0));
+      this.scene.touch(local.y, fire);
+    };
+    this.scene.root.on(Node.EventType.TOUCH_MOVE, (e: EventTouch) => touch(e, false));
+    this.scene.root.on(Node.EventType.TOUCH_END, (e: EventTouch) => touch(e, true));
     this.configLabels.push(this.cycle('Scenario: baseline', -240, 435, () => {
       if (!this.profile) return 'Loading…';
       this.scenarioIndex = (this.scenarioIndex + 1) % 4;
@@ -103,6 +123,12 @@ export class PerfController extends Component {
     this.rum = this.field('RUM app ID', -140, ''); this.rum.inputFlag = EditBox.InputFlag.PASSWORD;
     this.http = this.field('Workload URL', -220, 'https://example.com/');
     this.workloadID = this.field('Fixture ID', -300, '');
+    this.cycle('Scene: switch gameplay / moving / static', 0, -355, () => {
+      if (!this.profile) return 'Loading…';
+      const scenes: PerfProfile['engine']['scene'][] = ['gameplay_2d', 'moving_2d', 'static_ui', 'node_churn'];
+      this.profile.engine.scene = scenes[(scenes.indexOf(this.profile.engine.scene)+1)%scenes.length];
+      this.scene.apply(this.profile, this.camera); return `Scene: ${this.profile.engine.scene}`;
+    }, false, 850, true);
     this.cycle('Start', -280, -415, () => { this.startSelected(); return 'Start'; }, false, 250);
     this.cycle('Stop', 0, -415, () => { this.stopAll(); return 'Stop'; }, true, 250);
     this.cycle('History / path', 280, -415, () => {
@@ -134,7 +160,11 @@ export class PerfController extends Component {
   private background(): void { this.stopAll(); }
   onDestroy(): void { game.off(Game.EVENT_HIDE, this.background, this); this.stopAll(); }
   update(dt: number): void {
-    const engine = this.scene?.update(dt); this.runner?.update(dt, engine);
+    const phase = this.runner?.gameplayPhase ?? 'idle';
+    if (phase !== this.gamePhase) { this.gamePhase = phase; this.scene?.resetGameplay(); }
+    const engine = this.scene?.update(dt);
+    // SDK telemetry and artifact I/O are outside the measured scene update.
+    this.scene?.dispatchGameEvents(); this.runner?.update(dt, engine);
     // Replay sees the scene camera. Keep runtime connection fields outside its
     // captured content for every scenario, including matching SDK-off baselines.
     for (const field of [this.datakit, this.rum, this.http, this.workloadID]) {
@@ -209,6 +239,7 @@ export class PerfController extends Component {
   }
   private startSelected(): void { this.startRun(); }
   private runCompleted(status: RunStatus, runID?: string): void {
+    this.restoreCaptureInputs();
     this.hostLaunchID = undefined;
     this.status.string = `${status} · ${runID ?? 'run'} · restart the process for another case`;
   }
@@ -222,6 +253,7 @@ export class PerfController extends Component {
     try {
       const effective = this.scene.apply(this.profile, this.camera);
       for (const field of [this.datakit, this.rum, this.http, this.workloadID]) field.node.active = false;
+      this.detachCaptureInputs();
       this.runner.start(this.profile, this.scenario, this.camera, effective, {
         datakitUrl: this.datakit.string, datawayUrl: this.datawayUrl, clientToken: this.clientToken,
         rumAppId: this.rum.string, httpUrl: this.http.string, httpWorkloadId: this.workloadID.string,
@@ -231,7 +263,7 @@ export class PerfController extends Component {
       }, this.hostLaunchID);
       this.processUsed = true;
       return true;
-    } catch (error) { this.showError(error); this.hostLaunchID = undefined; return false; }
+    } catch (error) { this.restoreCaptureInputs(); this.showError(error); this.hostLaunchID = undefined; return false; }
   }
   private buildSettings(): void {
     this.settingsPanel = new Node('Common settings panel'); this.canvas.addChild(this.settingsPanel);

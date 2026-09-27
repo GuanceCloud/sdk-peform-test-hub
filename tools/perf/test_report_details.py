@@ -193,3 +193,68 @@ class ReportDetailTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ReportImprovementTests(unittest.TestCase):
+    def test_gameplay_counters_remain_missing_for_history_and_render_real_counts(self):
+        from report_details import extra_metrics, events_table, GAME_FIELDS
+        missing = extra_metrics({}, {}, [], 'cocos')
+        self.assertTrue(all(missing[key] is None for key in GAME_FIELDS))
+        event = dict(zip(GAME_FIELDS, [96, 188, 172, 4, 4]))
+        metrics = extra_metrics(event, {}, [], 'cocos')
+        self.assertEqual({key: metrics[key] for key in GAME_FIELDS}, event)
+        html = events_table([{'label': 'gameplay', **metrics}])
+        for label in ['Game moves', 'Game shots', 'Game hits', 'Rounds completed']:
+            self.assertIn(label, html)
+        self.assertIn('172.00', html)
+        self.assertIn('Planned', events_table([{'label':'historical'}]))
+
+    def test_availability_distinguishes_zero_missing_and_reason(self):
+        from report_presentation import throughput_availability
+        self.assertEqual(throughput_availability({}, {'actual_rate_per_second': 0})['rate_availability'], 'Available')
+        self.assertEqual(throughput_availability({}, {})['rate_availability'], 'Unverified')
+        self.assertEqual(throughput_availability({'rate_availability_reason': 'No duration'}, {})['rate_availability'], 'No duration')
+
+    def test_phase_resources_use_independent_weighted_windows(self):
+        from generate_report import summarize_resource_phases
+        rows = [{'phase': 'measured', 'sample_interval_ms': 1000, 'cpu_process_pct_total': 10},
+                {'phase': 'drain', 'sample_interval_ms': 1000, 'cpu_process_pct_total': 20},
+                {'phase': 'drain', 'sample_interval_ms': 3000, 'cpu_process_pct_total': 40},
+                {'phase': 'drain', 'sample_interval_ms': 1000, 'cpu_process_pct_total': None}]
+        result = summarize_resource_phases(rows)
+        self.assertEqual(result['measured']['cpu_process_pct_total']['avg'], 10)
+        self.assertEqual(result['drain']['cpu_process_pct_total']['avg'], 35)
+        self.assertEqual(result['drain']['cpu_process_pct_total']['coverage_ms'], 4000)
+        self.assertIsNone(result['warmup']['cpu_process_pct_total']['avg'])
+        self.assertEqual(rows[1]['phase'], 'drain')
+
+    def test_replay_sparse_skip_counts_require_observer_coverage(self):
+        from replay_evidence import replay_statistics
+        rows = [{'phase': 'measured', 'availability': 'observed', 'capture_attempt_count': 1,
+                 'image_saved_count': 1, 'observation_window_ms': 1000},
+                {'phase': 'measured', 'availability': 'observed', 'capture_attempt_count': 1,
+                 'image_saved_count': 0, 'skip_approx_static': 1, 'observation_window_ms': 1000}]
+        result = replay_statistics(rows)
+        self.assertEqual(result['replay_capture_attempt_count'], 2)
+        self.assertEqual(result['replay_skip_approx_static_count'], 1)
+        self.assertEqual(result['replay_capture_outcome_balance'], 0)
+        self.assertEqual(result['replay_observed_saved_fps'], .5)
+        self.assertIsNone(result['replay_saved_fps'])
+        rows[1]['availability'] = 'unavailable'
+        self.assertIsNone(replay_statistics(rows)['replay_capture_skipped_count'])
+
+    def test_word_delta_units_and_peak_units(self):
+        from generate_word_report import metric_info
+        self.assertEqual(metric_info('disk_sdk_database_bytes_delta', 'en')[1:], ('MiB', 1048576))
+        self.assertEqual(metric_info('thread_count_peak_delta', 'en')[1], 'count')
+        self.assertEqual(metric_info('cocos_active_nodes_peak', 'en')[1], 'count')
+        self.assertEqual(metric_info('memory_phys_footprint_bytes_peak_delta', 'en')[1], 'MiB')
+
+
+class WordAvailabilityLocalizationTests(unittest.TestCase):
+    def test_availability_and_phase_notes_share_html_translations(self):
+        from generate_word_report import reason_text
+        from report_details import PHASE_NOTE
+        self.assertEqual(reason_text('Available', 'zh'), '可用')
+        self.assertIn('排空', reason_text(PHASE_NOTE, 'zh'))
+        self.assertEqual(reason_text('unrecognized evidence', 'zh'), 'unrecognized evidence')

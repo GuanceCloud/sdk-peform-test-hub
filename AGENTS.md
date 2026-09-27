@@ -31,6 +31,12 @@ empty directories or relocate working entry points solely to match a diagram.
 
 ### Tools and Configuration
 
+- Root `.env.example` is the maintained, credential-free runtime environment
+  template for all current and future platforms/frameworks. Store real values in
+  ignored `.env.local` or `.env.<name>.local` copies and source the selected file
+  explicitly before running tools. Export every assigned runtime variable. Reuse
+  the common `FT_PERF_*` names and document new mappings in the shared runner
+  README; do not depend on a `.tmp/` environment file for maintained workflows.
 - Put code in `tools/` only when it has an ongoing project role and a documented
   invocation or maintained caller. One-time migrations, probes and report mockup
   generators belong in `.tmp/<task>/`; reusable tests are persistent assets.

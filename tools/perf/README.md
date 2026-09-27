@@ -8,7 +8,49 @@ python3 tools/perf/run.py --platform ios --framework native \
   --mode matrix --suite core --plan-only --repetitions 1 --duration-seconds 60
 ```
 
+## Runtime environment
+
+Use the repository-root [.env.example](../../.env.example) and
+[setup instructions](../../README.md#shared-runtime-environment) for every platform
+and framework. Source an ignored local copy in the same shell before invoking
+the shared runner or a platform shortcut; no runner automatically discovers env
+files. Environment files contain connection settings, while maintained project
+`configs/` profiles contain workload and SDK behavior settings.
+
+| Variable | Meaning |
+| --- | --- |
+| `FT_PERF_DATAWAY_URL` | SDK Dataway upload endpoint; requires client token |
+| `FT_PERF_CLIENT_TOKEN` | Client token for the selected Dataway endpoint |
+| `FT_PERF_DATAKIT_URL` | Alternative SDK Datakit endpoint; do not combine with Dataway or client token |
+| `FT_PERF_RUM_APP_ID` | RUM application ID for the SDK/application being tested |
+| `FT_PERF_HTTP_URL` | Workload HTTP fixture endpoint, separate from SDK upload |
+| `FT_PERF_HTTP_WORKLOAD_ID` | Controlled workload fixture identity; supplying it does not verify the fixture |
+
+Cocos SDK-enabled execution requires a complete connection and RUM app ID.
+Commands requiring an external workload fixture also require both HTTP variables;
+supported runners may provide a built-in fixture. Native offline defaults and
+existing adapter validation remain unchanged. Loading the template alone does not
+establish runnable credentials or device acceptance.
+
+New adapters must consume these same names, document their SDK mappings and
+unsupported settings, and keep private values out of shareable profiles and
+diagnostic output. Extend the shared template for new common connection settings;
+do not create a separate platform-specific environment vocabulary.
+
 ## Common argument contract
+
+For an explicitly local SDK transport diagnostic, run
+`python3 tools/perf/http_fixture.py --port 18767 --output <ignored-result-directory>/receipts.jsonl`
+and supply `FT_PERF_DATAKIT_URL=http://127.0.0.1:18767` with a test RUM app ID;
+unset Dataway URL and token variables in that process. This opt-in collector
+does not replace the configured real endpoint in normal runs. Replay resource
+checks return `content` mappings with every requested image marked absent, so
+the SDK sends the image bodies before retiring its batches. Receipts retain
+operation/count/byte metadata only, not images or resource identifiers. HTTP
+receipt and queue drainage establish local transport behavior, not backend
+ingestion or playable server-side Replay. Stop the collector after the uploader
+settles. Validate its protocol with
+`python3 -m unittest discover -s tools/perf -p test_http_fixture.py`.
 
 | Argument | Meaning |
 | --- | --- |
@@ -428,3 +470,26 @@ compatible build after the prior App process has exited. It exports separate
 recovery evidence and retains SDK storage. Active-uploader attachment and automatic
 comparison checkpoint resume are not implemented. See [Android automation](../../android/README.md#adb-automation)
 for commands and current validation limitations.
+
+
+### Phase and capture diagnostics
+
+Shared single-run HTML, matrix HTML and Word now retain `resource_phases` for
+warmup, measured work and drain. Each phase uses the same interval-weighted
+resource calculation; the tables expose per-metric sample counts and coverage.
+Only measured values enter core performance comparisons. Missing tail samples
+remain unavailable, and tail observations do not establish ingestion.
+
+Cocos Replay summaries retain observer-covered attempts, saved images, skipped
+captures, near-static/duplicate skips and the outcome balance within the measured
+window. The balance can include callbacks across phase boundaries and is not a
+failure count. Recording-duration metrics still require recording-duration data.
+Throughput availability is derived from both the value and its unavailable reason;
+its count-source column retains legacy attempted-count provenance. SDK traffic
+keeps absent byte samples unknown while identifying explicit not-required/disabled
+configuration and observed zero-completion windows separately.
+
+Regenerate historical matrices into a new ignored output directory with the
+existing HTML/Word commands; do not rewrite the original runs to add newer host
+metadata. HTML and Word companion analysis must agree on phase/capture values,
+missingness, pairing and report status.

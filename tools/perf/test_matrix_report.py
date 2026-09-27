@@ -463,7 +463,7 @@ class MatrixReportTests(unittest.TestCase):
         self.assertEqual(result, original)
         calls = {call.args[0]: call for call in chart.call_args_list}
         cpu = calls['Scenario CPU']
-        self.assertEqual(cpu.args[1], ['baseline', 'sdk_light', 'sdk_medium'])
+        self.assertEqual(cpu.args[1], ['baseline\n20 samples/s', 'sdk_light\n20 samples/s', 'sdk_medium\n80 samples/s'])
         self.assertEqual(cpu.args[2][0]['values'], [10, 4, None])
         delta = calls['Process CPU / all active cores delta vs baseline']
         self.assertEqual(delta.args[2][0]['values'], [-6, None])

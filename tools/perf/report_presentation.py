@@ -178,6 +178,20 @@ def document(title, sections, lang='en', language_switch=True):
             + '<script type="text/javascript">' + script + '</script></body></html>')
 
 
+REPLAY_CAPTURE_NOTE = ('Capture attempts, saved images and skip reasons refer to the measured observation window. '
+                       'Near-static skips are not performance drops. Outcomes may cross phase boundaries; '
+                       'the outcome balance is not a failure count. Recording duration remains unknown unless collected.')
+
+
+def throughput_availability(provenance, metrics):
+    """A null unavailability reason is not itself an unavailable metric."""
+    result = dict(provenance)
+    for label, metric in [('rate', 'actual_rate_per_second'), ('ratio', 'throughput_ratio')]:
+        result[label + '_availability'] = (provenance.get(label + '_availability_reason') or
+                                          ('Available' if finite(metrics.get(metric)) else 'Unverified'))
+    return result
+
+
 def cards(items):
     return '<div class="metric-grid">' + ''.join(metric_card(*item) for item in items) + '</div>'
 

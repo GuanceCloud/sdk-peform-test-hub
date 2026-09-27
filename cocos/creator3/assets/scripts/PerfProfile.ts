@@ -24,7 +24,7 @@ export interface PerfProfile {
   workload: { duration_seconds: number; light_rate_per_second: number; medium_rate_per_second: number;
     thread_count: number; producer_count?: number; max_inflight_samples?: number; warmup_seconds: number; cooldown_seconds: number; repetitions: number; allow_destructive: boolean };
   measurement: { sample_interval_ms: number };
-  engine: { target_fps: number; quality: Quality; scene: 'static_ui' | 'moving_2d' | 'node_churn' | 'battle_3d'; seed: number; dynamic_resolution: boolean };
+  engine: { target_fps: number; quality: Quality; scene: 'static_ui' | 'moving_2d' | 'node_churn' | 'gameplay_2d' | 'battle_3d'; seed: number; dynamic_resolution: boolean };
   sdk_config: FTCocosReplayConfig;
   execution?: PerfExecution;
 }
@@ -69,7 +69,7 @@ export function validateProfile(value: unknown): PerfProfile {
   integer(p.measurement.sample_interval_ms, 1000, 5000, 'sample_interval_ms');
   if (![30, 60, 90, 120].includes(p.engine.target_fps)) throw new Error('Unsupported render FPS');
   if (!Object.hasOwnProperty.call(scenePresets, p.engine.quality)) throw new Error('Unknown game quality');
-  if (!['static_ui', 'moving_2d', 'node_churn', 'battle_3d'].includes(p.engine.scene)) throw new Error('Unknown scene');
+  if (!['static_ui', 'moving_2d', 'node_churn', 'gameplay_2d', 'battle_3d'].includes(p.engine.scene)) throw new Error('Unknown scene');
   if (p.engine.dynamic_resolution !== false) throw new Error('Adaptive resolution must be off');
   if (p.execution !== undefined) {
     const e = p.execution;
