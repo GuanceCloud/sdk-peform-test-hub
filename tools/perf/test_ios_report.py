@@ -179,7 +179,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
         self.assertNotIn('private-url-value', text)
         self.assertEqual(re.findall(r'<h4>(.*?)</h4>', text),
                          [chart['title'] for section in ('stress', 'resources', 'timelines', 'overhead') for chart in CHARTS[section]])
-        self.assertEqual(text.count("viewBox='0 0 1040"), 16)
+        self.assertEqual(text.count("viewBox='0 0 640"), 16)
         self.assertIn('File descriptor counts are N/A', text)
 
     def test_negative_deltas_and_missing_values_keep_their_meaning(self):

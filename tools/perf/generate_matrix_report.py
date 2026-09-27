@@ -15,7 +15,7 @@ import sys
 from generate_report import (METRICS, comparison, display, load_run, numeric,
                              read_json, redact, summarize_frames, summarize_resources, table)
 
-from report_presentation import cards, document, format_bytes, resource_charts, stress_charts, timelines
+from report_presentation import cards, chart_grid, document, format_bytes, resource_charts, stress_charts, timelines
 from ios_report_presentation import SCENARIOS, CHARTS as IOS_CHARTS, chart as ios_chart, align_samples, grid as ios_grid, scenario_rows
 from cocos_report_presentation import scenario_panels as cocos_panels, panel_specs, render_specs, timeline_grid
 from ios_perf_transport import summarize as summarize_transport
@@ -516,7 +516,7 @@ def ios_network_observations(groups):
             'note': 'Per-configuration medians of measured-phase duration-weighted rates. Includes workload HTTP headers and encoded bodies; excludes SDK uploads and socket/TLS overhead.'}
     return ('<h3>Observed Workload HTTP Network</h3>'
             '<p class="data-note">Observations remain visible without eligible baseline pairs. Different rates or configurations are not isolated SDK overhead; missing measurements remain N/A. Configuration IDs refer to the exact groups above.</p>'
-            + ''.join(ios_chart(spec, rows[start:start + 8]) for start in range(0, len(rows), 8))
+            + chart_grid(ios_chart(spec, rows[start:start + 3]) for start in range(0, len(rows), 3))
             + table(rows, [('chart_id', 'Configuration'), ('tx_kib_s', 'Workload TX KiB/s'), ('rx_kib_s', 'Workload RX KiB/s')]))
 
 

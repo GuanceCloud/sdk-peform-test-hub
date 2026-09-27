@@ -223,6 +223,14 @@ unavailability message when all paired metrics are missing. The comparison secti
 retains a separate table of observed resource values; it does not relabel those
 values as SDK overhead or bypass baseline eligibility.
 
+HTML charts use two equal columns on viewports wider than 1000 px, including
+Cocos comparisons and SDK traffic panels. Narrow screens use one column; an
+unpaired chart keeps its half-width slot on desktop. Compact SVG canvases keep
+axis labels legible, and dense plots scroll within their cards. The complete
+matrix traffic overview retains full width to preserve all planned cases in one
+chart. Print layouts also use two columns. These are presentation changes only;
+regenerate HTML from retained inputs to update existing reports.
+
 The current Android and iOS/Cocos single-run HTML, iOS/Cocos matrix HTML, and
 iOS App comparison HTML and native `PerfReport` preview renderer use the eight-section order in
 `report_assets/sections.json` (`report_sections.py` loads the same catalog).

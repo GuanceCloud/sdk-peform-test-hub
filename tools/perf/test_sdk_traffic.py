@@ -69,7 +69,7 @@ class SdkTrafficTests(unittest.TestCase):
                         rendered = (root / 'report.html').read_text()
                         title = traffic_totals_chart(model, lang)['title']
                         chart = re.search(r'<div class="chart-card">\s*<h4>' + re.escape(title)
-                                          + r'</h4>.*?</svg>.*?</div>', rendered, re.S)
+                                          + r'</h4>.*?</svg>.*?<div class="legend">.*?</div>', rendered, re.S)
                         self.assertIsNotNone(chart, 'Default report lost the four-series SVG chart')
                         chart = chart.group()
                         self.assertEqual(chart.count('<rect '), 9)

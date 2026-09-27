@@ -72,9 +72,11 @@ static NSString *Chart(NSDictionary *spec, NSArray *rows, BOOL timeline) {
     }
     if (low==high) high=low+1;
     double padding=(high-low)*.08; high+=padding; if (low<0) low-=padding;
-    double left=timeline ? 72 : 76, top=timeline ? 34 : 38, width=1040-left-24, height=timeline ? 222 : 214;
+    double canvasWidth=timeline ? 640 : MAX(640,rows.count*190);
+    double left=timeline ? 72 : 76, top=timeline ? 34 : 38, width=canvasWidth-left-24, height=timeline ? 222 : 214;
     double (^ypos)(double)=^double(double value){ return top+height-(value-low)/(high-low)*height; };
-    NSMutableString *html=[NSMutableString stringWithFormat:@"<div class='chart-card'><h4>%@</h4><svg viewBox='0 0 1040 %d' role='img' aria-label='%@'>",Escape(title),timeline ? 300 : 330,Escape(title)];
+    NSString *plotStyle=canvasWidth>640 ? [NSString stringWithFormat:@" style='min-width:%.0fpx'",canvasWidth] : @"";
+    NSMutableString *html=[NSMutableString stringWithFormat:@"<div class='chart-card'><h4>%@</h4><svg viewBox='0 0 %.0f %d' role='img' aria-label='%@'%@>",Escape(title),canvasWidth,timeline ? 300 : 330,Escape(title),plotStyle];
     if (timeline) {
         NSMutableSet *seen=[NSMutableSet new];
         for (NSDictionary *row in rows) {
@@ -86,9 +88,9 @@ static NSString *Chart(NSDictionary *spec, NSArray *rows, BOOL timeline) {
     }
     for (int tick=0;tick<5;tick++) {
         double value=low+(high-low)*tick/4,y=ypos(value);
-        [html appendFormat:@"<line x1='%.1f' y1='%.1f' x2='1016' y2='%.1f' stroke='#edf0f3'/><text x='%.1f' y='%.1f' text-anchor='end' font-size='11' fill='#5f6368'>%@</text>",left,y,y,left-8,y+4,Escape(Axis(value,unit))];
+        [html appendFormat:@"<line x1='%.1f' y1='%.1f' x2='%.1f' y2='%.1f' stroke='#edf0f3'/><text x='%.1f' y='%.1f' text-anchor='end' font-size='11' fill='#5f6368'>%@</text>",left,y,canvasWidth-24,y,left-8,y+4,Escape(Axis(value,unit))];
     }
-    [html appendFormat:@"<line x1='%.1f' y1='%.1f' x2='1016' y2='%.1f' stroke='#c9ced6'/><line x1='%.1f' y1='%.1f' x2='%.1f' y2='%.1f' stroke='#c9ced6'/>",left,ypos(0),ypos(0),left,top,left,top+height];
+    [html appendFormat:@"<line x1='%.1f' y1='%.1f' x2='%.1f' y2='%.1f' stroke='#c9ced6'/><line x1='%.1f' y1='%.1f' x2='%.1f' y2='%.1f' stroke='#c9ced6'/>",left,ypos(0),canvasWidth-24,ypos(0),left,top,left,top+height];
     BOOL showValues = [spec[@"show_values"] boolValue];
     double gap = showValues ? 14 : 6;
     double slot=width/MAX(1,rows.count), barWidth=MAX(5,MIN(showValues ? 40 : 30,(slot-18)/MAX(1,series.count)-gap));

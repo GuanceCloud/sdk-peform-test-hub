@@ -88,7 +88,7 @@ def build_time_series_chart(title, rows, series, y_formatter, include_zero=True)
     if not all_points:
         return ""
 
-    width = 1040
+    width = 640
     height = 300
     left = 72
     right = 24
@@ -185,7 +185,10 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_mi
                     f'<p class="chart-note">{html.escape(note)}</p></div>')
         return ""
 
-    width = max(1040, len(labels) * (300 if len(prepared) >= 4 else 190)) if show_missing else 1040
+    # Compact charts fit a half-width card. Dense groups retain enough room for
+    # labels and scroll only the plot, leaving its heading and legend visible.
+    slot_width = (300 if len(prepared) >= 4 else 190) if show_missing else 160
+    width = max(640, len(labels) * slot_width)
     height = 330
     left = 76
     right = 24
@@ -208,8 +211,9 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_mi
     parts = [
         '<div class="chart-card">',
         f'<h4>{html.escape(title)}</h4>',
+        '<div class="chart-plot">',
         f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(title)}"'
-        + (f' style="min-width:{width}px"' if show_missing else '') + '>',
+        + (f' style="min-width:{width}px"' if width > 640 else '') + '>',
     ]
     for i in range(5):
         value = y_min + (y_max - y_min) * i / 4
@@ -260,7 +264,7 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_mi
             parts.append(svg_text(x + bar_width / 2, y - 7 if value >= 0 else y + height_px + 12,
                                   caption, size=11 if show_missing else 9, anchor="middle"))
 
-    parts.append("</svg>")
+    parts.append("</svg></div>")
     parts.append('<div class="legend">')
     for item in prepared:
         parts.append(

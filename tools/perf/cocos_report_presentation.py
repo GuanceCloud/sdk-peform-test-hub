@@ -186,11 +186,11 @@ def render_specs(specs):
         if not rendered:
             # Android's primitive omits empty series; explicit placeholder SVGs
             # retain the labels and N/A without fabricating zero measurements.
-            labels = ''.join(f'<text x="{170+i*330}" y="95" text-anchor="middle">{html.escape(missing[i])}</text>'
-                             f'<text x="{170+i*330}" y="150" text-anchor="middle">{html.escape(label)}</text>'
+            labels = ''.join(f'<text x="{110+i*210}" y="95" text-anchor="middle">{html.escape(missing[i])}</text>'
+                             f'<text x="{110+i*210}" y="150" text-anchor="middle">{html.escape(label)}</text>'
                              for i,label in enumerate(spec['labels']))
             rendered = (f'<div class="chart-card"><h4>{html.escape(spec["title"])}</h4>'
-                        f'<svg viewBox="0 0 1040 190" role="img" aria-label="{html.escape(spec["title"])}">{labels}</svg>'
+                        f'<svg viewBox="0 0 640 190" role="img" aria-label="{html.escape(spec["title"])}">{labels}</svg>'
                         f'<p class="chart-note">{html.escape(spec["note"])}</p></div>')
         if context:
             rendered = rendered.replace('</h4>', '</h4><p class="chart-context muted">'+html.escape(context)+'</p>', 1)

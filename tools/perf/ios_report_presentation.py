@@ -30,11 +30,14 @@ def chart(spec, rows, timeline=False):
     if low < 0:
         low -= padding
     left, top, height = (72, 34, 222) if timeline else (76, 38, 214)
-    width = 1040 - left - 24
+    canvas_width = 640 if timeline else max(640, len(rows) * 190)
+    width = canvas_width - left - 24
     max_time = max([1] + [r['segment_end_ms'] for r in rows if finite(r.get('segment_end_ms'))])
     ypos = lambda value: top + height - (value - low) / (high - low) * height
     out = [f'<div class="chart-card"><h4>{esc(spec["title"])}</h4>',
-           f'<svg viewBox="0 0 1040 {300 if timeline else 330}" role="img" aria-label="{esc(spec["title"])}">']
+           '<div class="chart-plot">',
+           f'<svg viewBox="0 0 {canvas_width} {300 if timeline else 330}" role="img" aria-label="{esc(spec["title"])}"'
+           + (f' style="min-width:{canvas_width}px"' if canvas_width > 640 else '') + '>']
     if timeline:
         seen = set()
         for row in rows:
@@ -50,9 +53,9 @@ def chart(spec, rows, timeline=False):
     for tick in range(5):
         value = low + (high - low) * tick / 4
         y = ypos(value)
-        out += [f'<line x1="{left}" y1="{y:.1f}" x2="1016" y2="{y:.1f}" stroke="#edf0f3"/>',
+        out += [f'<line x1="{left}" y1="{y:.1f}" x2="{canvas_width - 24}" y2="{y:.1f}" stroke="#edf0f3"/>',
                 f'<text x="{left - 8}" y="{y + 4:.1f}" text-anchor="end" font-size="11" fill="#5f6368">{esc(axis(value, unit))}</text>']
-    out += [f'<line x1="{left}" y1="{ypos(0):.1f}" x2="1016" y2="{ypos(0):.1f}" stroke="#c9ced6"/>',
+    out += [f'<line x1="{left}" y1="{ypos(0):.1f}" x2="{canvas_width - 24}" y2="{ypos(0):.1f}" stroke="#c9ced6"/>',
             f'<line x1="{left}" y1="{top}" x2="{left}" y2="{top + height}" stroke="#c9ced6"/>']
     slot = width / max(1, len(rows))
     bar_width = max(5, min(30, (slot - 18) / len(series) - 6))
@@ -88,7 +91,7 @@ def chart(spec, rows, timeline=False):
     else:
         for i, row in enumerate(rows):
             out.append(f'<text x="{left + slot * (i+.5):.1f}" y="{top + height + 27}" text-anchor="middle" font-size="10" fill="#3c4043">{esc(row["chart_id"])}</text>')
-    out.append('</svg><div class="legend">')
+    out.append('</svg></div><div class="legend">')
     for item in series:
         valid = [row[item['key']] for row in rows if finite(row.get(item['key']))]
         value = (' ' + axis(valid[-1] * item['scale'], unit) if timeline else '') if valid else ' N/A'

@@ -9,7 +9,7 @@ from generate_matrix_report import summarize
 from generate_report import load_run, table
 from ios_report_presentation import chart
 from measurement_contract import status_dimensions
-from report_presentation import document, status_value
+from report_presentation import chart_grid, document, status_value
 from report_sections import assemble_sections
 
 
@@ -218,14 +218,17 @@ def generate(matrix_path, output, lang='zh'):
                                                        '下载重算结果与来源文件 SHA-256') + '</a></p>',
         ],
     }
+    charts = []
     for rate in sorted({row['rate'] for row in rows}):
         selected = [row for row in rows if row['rate'] == rate]
-        groups['performance'].append(chart({'title': t(f'Matched load {rate} requests/s · business traffic',
+        charts.append(chart({'title': t(f'Matched load {rate} requests/s · business traffic',
                                                        f'同负载 {rate} 次/秒 · 业务请求流量'), 'unit': ' B/s',
                                             'series': [{'key': 'tx', 'label': t('Business TX', '业务请求 TX'), 'scale': 1, 'color': '#b45309'},
                                                        {'key': 'rx', 'label': t('Business RX', '业务请求 RX'), 'scale': 1, 'color': '#0f766e'}],
                                             'note': t('Independent URLSession request metrics; excludes SDK upload requests.',
                                                       '独立请求的 URLSession 指标；不含 SDK 自身上传请求。')}, selected))
+    if charts:
+        groups['performance'].append(chart_grid(charts))
     output.mkdir(parents=True, exist_ok=True)
     (output / 'network_summary.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
     report = output / 'network_report.html'
