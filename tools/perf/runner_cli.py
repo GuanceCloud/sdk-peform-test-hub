@@ -7,7 +7,7 @@ import argparse
 from pathlib import Path
 from profile_contract import WORKLOAD_OPTIONS, WORKLOAD_RANGES, WORKLOAD_DEFAULTS, SAMPLING_RANGES
 
-MODES = ('single', 'compare', 'matrix', 'compatibility', 'network')
+MODES = ('single', 'compare', 'matrix', 'compatibility', 'network', 'recover-uploads')
 
 
 def add_ios_arguments(parser):
@@ -62,6 +62,11 @@ def add_common_arguments(parser, default_platform=None, default_framework='nativ
                         help='Back up history and reinstall before launch; matrix mode does this per case')
     parser.add_argument('--plan-only', action='store_true', help='Generate a matrix plan without device access')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--run-id', help='Original run ID for upload-only recovery')
+    for option in ('soft', 'step', 'hard', 'sample', 'empty'):
+        suffix = 'samples' if option == 'empty' else 'seconds'
+        parser.add_argument(f'--upload-{option}-{suffix}', type=int,
+                            help=f'Upload drain {option} {suffix.replace("_", " ")} override')
     legacy = parser.add_mutually_exclusive_group()
     legacy.add_argument('--full-comparison', action='store_true', help=argparse.SUPPRESS)
     legacy.add_argument('--compatibility', action='store_true', help=argparse.SUPPRESS)
@@ -77,6 +82,18 @@ def normalize(parser, args):
     if legacy_mode and args.mode and legacy_mode != args.mode:
         parser.error('Legacy mode flag conflicts with --mode')
     args.mode = args.mode or legacy_mode or ('matrix' if args.suite else 'single')
+    if getattr(args, 'recover_uploads', False):
+        if args.mode != 'single':
+            parser.error('--recover-uploads conflicts with --mode')
+        args.mode = 'recover-uploads'
+    if args.mode == 'recover-uploads':
+        if not args.run_id:
+            parser.error('--mode recover-uploads requires --run-id')
+        if args.scenario or args.suite or args.fresh_install or args.plan_only:
+            parser.error('Upload recovery cannot select a new workload, suite or installation')
+        args.recover_uploads = True
+    elif args.run_id:
+        parser.error('--run-id requires --mode recover-uploads')
     if args.suite and args.mode != 'matrix':
         parser.error('--suite requires --mode matrix')
     if getattr(args, 'tiers', None) and args.mode != 'matrix':
@@ -94,6 +111,10 @@ def normalize(parser, args):
     if args.mode in ('compatibility', 'network') and any(getattr(args, key) is not None for key in
             ('seconds', 'warmup_seconds', 'light_rate', 'medium_rate', 'threads')):
         parser.error('Workload duration/rate/thread overrides apply only to performance modes')
+    if args.mode == 'recover-uploads' and any(getattr(args, key) is not None for key in
+            ('seconds', 'warmup_seconds', 'cooldown', 'repetitions', 'light_rate',
+             'medium_rate', 'threads', 'log_sample_rate', 'trace_sample_rate')):
+        parser.error('Upload recovery uses the original run configuration')
     if args.baseline_rate is None:
         args.baseline_rate = WORKLOAD_DEFAULTS['baseline_rate_per_second']
     args.full_comparison = args.mode == 'compare'

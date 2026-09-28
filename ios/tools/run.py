@@ -7,6 +7,8 @@ import os
 import subprocess
 import sys
 import uuid
+import json
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/perf'))
@@ -15,6 +17,118 @@ from profile_contract import resolve_profile, validate_capability, write_resolut
 
 SUITES = ('core', 'modules', 'sampling', 'storage', 'privacy')
 DEFAULT_SIMULATOR_APP = ROOT / 'ios/FTPerfTestApp/build/DerivedData/Build/Products/Release-iphonesimulator/FTPerfTestApp.app'
+
+
+def recover_uploads(args):
+    from drain_policy import resolve
+    from upload_settlement import require_settled_upload, read_recovery_attempts
+    if args.app or args.profile or args.fresh_install or args.resume or args.preflight:
+        raise ValueError('Upload recovery cannot install an app or replace its original profile')
+    if not args.device or not args.run_id or '/' in args.run_id or '..' in args.run_id:
+        raise ValueError('Upload recovery requires an original run ID and device')
+    policy = resolve(overrides={key: getattr(args, 'upload_' + option + '_' + suffix)
+        for option, suffix, key in (('soft', 'seconds', 'soft_seconds'), ('step', 'seconds', 'step_seconds'),
+            ('hard', 'seconds', 'hard_seconds'), ('sample', 'seconds', 'sample_seconds'),
+            ('empty', 'samples', 'empty_samples'))})
+    if args.target == 'simulator':
+        from simulator_runner import command, device_lock, BUNDLE
+        container = Path(command('xcrun', 'simctl', 'get_app_container', args.device, BUNDLE, 'data'))
+        run_directory = container / 'Library/Application Support/ft-perf' / args.run_id
+        processes = command('xcrun', 'simctl', 'spawn', args.device, 'launchctl', 'list')
+        matches = [line.split()[0] for line in processes.splitlines()
+                   if 'UIKitApplication:' + BUNDLE + '[' in line and line.split()[0].isdigit()]
+        if len(matches) != 1:
+            raise RuntimeError('Original uploader is not running; cold recovery is unsupported')
+        process_id = matches[0]
+        run = json.loads((run_directory / 'run.json').read_text())
+        summary = json.loads((run_directory / 'summary.json').read_text())
+    else:
+        from device_runner import CoreDevice, BUNDLE
+        core = CoreDevice()
+        processes = core.call('device', 'info', 'processes', '--device', args.device, '--search', 'FTPerfTestApp')
+        rows = processes.get('runningProcesses')
+        if not isinstance(rows, list) or len(rows) != 1 or type(rows[0].get('processIdentifier')) is not int:
+            raise RuntimeError('Original uploader is not running; cold recovery is unsupported')
+        process_id = str(rows[0]['processIdentifier'])
+        with __import__('tempfile').TemporaryDirectory(prefix='ft-perf-ios-recovery-read-') as temporary:
+            base = Path(temporary)
+            core.transfer('from', args.device, f'Library/Application Support/ft-perf/{args.run_id}/run.json', base / 'run.json')
+            core.transfer('from', args.device, f'Library/Application Support/ft-perf/{args.run_id}/summary.json', base / 'summary.json')
+            run = json.loads((base / 'run.json').read_text())
+            summary = json.loads((base / 'summary.json').read_text())
+    if run.get('run_id') != args.run_id or summary.get('run_id') != args.run_id or summary.get('workload_status') != 'completed':
+        raise RuntimeError('Original run identity or workload completion is unverified')
+    attempt = str(uuid.uuid4())
+    request = {'run_id': args.run_id, 'attempt_id': attempt, 'upload_drain': policy}
+    if args.target == 'simulator':
+        (run_directory / 'upload-recovery-request.json').write_text(json.dumps(request))
+    else:
+        with __import__('tempfile').TemporaryDirectory(prefix='ft-perf-ios-recovery-request-') as temporary:
+            local = Path(temporary) / 'request.json'
+            local.write_text(json.dumps(request))
+            core.transfer('to', args.device, local, f'Library/Application Support/ft-perf/{args.run_id}/upload-recovery-request.json')
+    deadline = time.monotonic() + policy['hard_seconds'] + 60
+    row = None
+    while time.monotonic() < deadline:
+        if args.target == 'simulator':
+            path = run_directory / 'upload-recovery.jsonl'
+            raw = path.read_text() if path.is_file() else ''
+        else:
+            with __import__('tempfile').TemporaryDirectory(prefix='ft-perf-ios-recovery-poll-') as temporary:
+                path = Path(temporary) / 'attempts.jsonl'
+                try:
+                    core.transfer('from', args.device, f'Library/Application Support/ft-perf/{args.run_id}/upload-recovery.jsonl', path)
+                    raw = path.read_text()
+                except RuntimeError:
+                    raw = ''
+        for line in raw.splitlines():
+            try:
+                candidate = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if candidate.get('attempt_id') == attempt:
+                row = candidate
+        if row:
+            break
+        time.sleep(2)
+    if row is None:
+        raise RuntimeError('Recovery observation timed out; original uploader and storage remain in place')
+    output = (args.output or ROOT / 'perf-results/ios' / ('upload-recovery-' + attempt)).resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    destination = output / args.run_id
+    if args.target == 'simulator':
+        import shutil
+        shutil.copytree(run_directory, destination)
+    else:
+        core.transfer('from', args.device, f'Library/Application Support/ft-perf/{args.run_id}', destination)
+    try:
+        attempts = [item for item in read_recovery_attempts(destination)
+                    if item.get('attempt_id') == attempt]
+        if row.get('status') != 'completed':
+            raise RuntimeError('Current upload recovery attempt did not settle')
+        require_settled_upload(run, summary, attempts)
+        settled = True
+    except RuntimeError:
+        settled = False
+    if settled:
+        if args.target == 'simulator':
+            current = command('xcrun', 'simctl', 'spawn', args.device, 'launchctl', 'list')
+            live = [line.split()[0] for line in current.splitlines()
+                    if 'UIKitApplication:' + BUNDLE + '[' in line and line.split()[0].isdigit()]
+            if live and live != [process_id]:
+                raise RuntimeError('Uploader process changed during recovery; refusing to stop it')
+            if live:
+                command('xcrun', 'simctl', 'terminate', args.device, BUNDLE)
+        else:
+            current = core.call('device', 'info', 'processes', '--device', args.device, '--search', 'FTPerfTestApp')
+            live = [str(row.get('processIdentifier')) for row in current.get('runningProcesses', [])]
+            if live and live != [process_id]:
+                raise RuntimeError('Uploader process changed during recovery; refusing to stop it')
+            if live:
+                core.call('device', 'process', 'terminate', '--device', args.device, '--pid', process_id)
+    print(json.dumps({'run_id': args.run_id, 'attempt_id': attempt, 'status': row.get('status'),
+                      'settled': settled, 'evidence': str(destination)}, indent=2))
+    return 0 if settled else 1
 
 
 def parser():
@@ -43,6 +157,10 @@ def executor(args):
 
 
 def validate_operation(p, args):
+    if args.mode == 'recover-uploads':
+        if args.wait_seconds is not None and args.wait_seconds < 1:
+            p.error('--wait-seconds must be positive')
+        return
     if args.wait_seconds is not None and (args.target != 'device' or args.plan_only
                                          or args.preflight or not 1 <= args.wait_seconds <= 7200):
         p.error('--wait-seconds requires physical execution/recovery and a value of 1–7200')
@@ -84,11 +202,21 @@ def main(argv=None):
         p.error('Native iOS suites: ' + ', '.join(SUITES))
     validate_operation(p, args)
     try:
+        if args.mode == 'recover-uploads':
+            return recover_uploads(args)
         validate_capability(args)
         if args.resume or args.preflight:
             # Recovery reads original checkpoints; never resolve a replacement profile.
             return executor(args)(args, None)
         profile, evidence = resolve_profile(args)
+        for key, value in args.upload_drain.items():
+            if key != 'version':
+                os.environ['FT_PERF_UPLOAD_' + key.upper()] = str(value)
+        if args.wait_seconds is not None and args.mode in ('single', 'compare', 'matrix'):
+            from upload_boundary import collection_budget
+            cases = 1 if args.mode == 'single' else profile['workload']['repetitions'] * 2
+            if args.wait_seconds < collection_budget(profile['workload'], cases, args.upload_drain):
+                p.error('--wait-seconds is shorter than the configured upload drain and export budget')
         if not args.plan_only:
             from profile_contract import validate_native_connection
             validate_native_connection(profile, os.environ)

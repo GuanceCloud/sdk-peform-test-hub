@@ -64,18 +64,19 @@ same run and is excluded from measured-phase performance statistics.
 separate boundaries. Unknown pending/acknowledged event counts remain null.
 
 Performance cases observe **queue drain** as partial delivery evidence. After
-stopping producers and native Replay recording, the host waits up to 120 seconds
+stopping producers and native Replay recording, the host uses a 120-second soft
+window with 30-second progress extensions and a 300-second hard limit
 for zero SDK database records, zero nonempty Replay segment/resource upload files,
 and zero observed SDK HTTP requests in flight, across three one-second polls.
 Empty database files/directories and Replay resource-ID metadata are not pending
 uploads. Queue inspection is pinned to SDK 1.6.8-alpha.8 internals and runs during
 the drain phase. The host synchronizes the RUM/logger producers and flushes the
 in-memory log batch before checking the database. Three readable empty samples
-with no discarded/rejected batches end the run as `completed`; the version 3
+with no discarded/rejected batches end the run as `completed`; the version 4
 upload boundary records `queue_empty` and `next_round_blocked=false`.
 `delivery_status=unknown` explicitly preserves the lack of server-ingestion
 confirmation. Storage is retained and the next exploratory single case may start
-in a fresh process. Discarded batches or a 120-second timeout end as `failed`, retain
+in a fresh process. Discarded batches or a configured timeout end as `failed`, retain
 `workload_status` separately, preserve the uploader/storage and block continuation.
 Transient failures remain counted; successful retries may settle once their
 retained data drains. The boundary distinguishes `failed`, `timeout`, and
@@ -91,6 +92,11 @@ headers, request bodies and URL query strings are not recorded. A 400 is loss
 evidence; an empty queue after a discard cannot authorize continuation.
 `upload-drain.jsonl` records the queue observations. Old `unverified` results are
 not retroactively treated as drained.
+
+`--mode recover-uploads --run-id <original-run-id>` requests another queue
+observation from the original running process. It writes append-only recovery
+evidence and leaves the original summary intact. A process that has exited is
+blocked from cold recovery until retained-queue compatibility is proven.
 
 **Full comparison** is defined as a host matrix because iOS cannot safely undo
 SDK hooks or restart its own process. Each repetition pairs baseline 20/s → SDK

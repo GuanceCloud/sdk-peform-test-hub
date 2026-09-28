@@ -22,4 +22,7 @@ final class SdkTrafficMonitor {
     JSONObject finish(RunStore store) throws Exception {
         return monitor.finish(store.getRunId(), store.getRunDir());
     }
+    JSONObject finishTo(String runId, java.io.File directory) throws Exception {
+        return monitor.finish(runId, directory);
+    }
 }

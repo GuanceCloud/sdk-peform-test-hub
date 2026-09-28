@@ -36,6 +36,14 @@ public class MainActivity extends Activity {
     private FrameLayout replayScene;
     private View replayMarker;
     private boolean resumed;
+    private final Runnable recoveryPoll = new Runnable() {
+        @Override public void run() {
+            if (resumed) {
+                if (runner != null) runner.pollUploadRecovery();
+                mainHandler.postDelayed(this, 1000);
+            }
+        }
+    };
     private final Choreographer.FrameCallback replayAnimation = new Choreographer.FrameCallback() {
         @Override
         public void doFrame(long frameTimeNanos) {
@@ -75,12 +83,14 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        mainHandler.post(recoveryPoll);
         startReplayAnimation();
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        mainHandler.removeCallbacks(recoveryPoll);
         Choreographer.getInstance().removeFrameCallback(replayAnimation);
         super.onPause();
     }

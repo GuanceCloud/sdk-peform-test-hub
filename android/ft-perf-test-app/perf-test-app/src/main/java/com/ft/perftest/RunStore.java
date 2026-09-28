@@ -47,7 +47,7 @@ class RunStore {
 
     private static final String LAST_ROUND = "ft-perf-last-round.json";
 
-    private static JSONObject readState(File file) throws IOException {
+    static JSONObject readState(File file) throws IOException {
         try (FileInputStream input = new FileInputStream(file)) {
             java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
             byte[] buffer = new byte[4096]; int count;

@@ -55,6 +55,7 @@ export class PerfController extends Component {
   private processUsed = false;
   private hostLaunchID?: string;
   private gamePhase = 'idle';
+  private lastRecoveryPoll = 0;
   private detachedInputs: {node: Node; parent: Node}[] = [];
 
   private detachCaptureInputs(): void {
@@ -160,6 +161,10 @@ export class PerfController extends Component {
   private background(): void { this.stopAll(); }
   onDestroy(): void { game.off(Game.EVENT_HIDE, this.background, this); this.stopAll(); }
   update(dt: number): void {
+    if (!this.runner?.running && performance.now()-this.lastRecoveryPoll >= 1000) {
+      this.lastRecoveryPoll = performance.now();
+      try { host('upload_recovery_poll'); } catch { /* Recovery errors remain in host evidence. */ }
+    }
     const phase = this.runner?.gameplayPhase ?? 'idle';
     if (phase !== this.gamePhase) { this.gamePhase = phase; this.scene?.resetGameplay(); }
     const engine = this.scene?.update(dt);

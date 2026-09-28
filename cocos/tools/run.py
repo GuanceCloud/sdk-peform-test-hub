@@ -219,6 +219,10 @@ class AndroidAdapter:
     def read_run(self, identifier):
         return json.loads(self.command('shell', 'cat', f'{ANDROID_ROOT}/{identifier}/run.json'))
 
+    def read_recovery_attempts(self, identifier):
+        raw = self.command('shell', 'cat', f'{ANDROID_ROOT}/{identifier}/upload-recovery.jsonl', check=False)
+        return [json.loads(line) for line in raw.splitlines() if line.strip().startswith('{')]
+
     def launch(self, run_spec, runtime):
         self.require_idle()
         fields = {
@@ -401,6 +405,15 @@ class IOSAdapter:
             self.transfer('from', f'{IOS_ROOT}/{identifier}/run.json', path)
             return read_json(path)
 
+    def read_recovery_attempts(self, identifier):
+        with tempfile.TemporaryDirectory(prefix='ft-perf-cocos-recovery-read-') as temporary:
+            path = Path(temporary) / 'upload-recovery.jsonl'
+            try:
+                self.transfer('from', f'{IOS_ROOT}/{identifier}/upload-recovery.jsonl', path)
+            except RuntimeError:
+                return []
+            return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
     def launch(self, run_spec, runtime):
         self.require_idle()
         from device_runner import launch_environment
@@ -518,6 +531,10 @@ class IOSSimulatorAdapter(IOSAdapter):
     def read_run(self, identifier):
         return read_json(self.run_root / identifier / 'run.json')
 
+    def read_recovery_attempts(self, identifier):
+        from upload_settlement import read_recovery_attempts
+        return read_recovery_attempts(self.run_root / identifier)
+
     def launch(self, run_spec, runtime):
         self.require_idle()
         from simulator_runner import launch_environment
@@ -559,7 +576,8 @@ def require_settled_history(adapter):
     from upload_settlement import require_settled_upload
     summaries = adapter.summaries()
     for identifier, summary in summaries.items():
-        require_settled_upload(adapter.read_run(identifier), summary)
+        attempts = adapter.read_recovery_attempts(identifier) if hasattr(adapter, 'read_recovery_attempts') else []
+        require_settled_upload(adapter.read_run(identifier), summary, attempts)
     return max(summaries) if summaries else None
 
 
@@ -606,6 +624,7 @@ def write_staged_profile(profile, output, run_spec=None):
             'scenario': run_spec['scenario'], 'native_platform': run_spec['native_platform'],
             'replay_enabled': run_spec['scenario'] != 'baseline' and run_spec['replay_enabled'],
             'baseline_rate_per_second': run_spec['baseline_rate'],
+            'upload_drain': run_spec.get('upload_drain'),
             **{key: run_spec[key] for key in ('matrix_case_id', 'baseline_run_id', 'replay_control_run_id', 'process_boundary')
                if run_spec.get(key)}}
     validate(value)
@@ -762,6 +781,9 @@ def parser(shared=False):
 
 def build_run_spec(profile, args):
     normalize(parser(), args)
+    from drain_policy import DEFAULT as DRAIN_DEFAULT
+    if getattr(args, 'upload_drain', None) is None:
+        args.upload_drain = dict(DRAIN_DEFAULT)
     validate(profile)
     if profile.get('platform') != 'cocos':
         raise RunError('Expected a Cocos profile')
@@ -775,11 +797,13 @@ def build_run_spec(profile, args):
     # Use the native settlement collection budget, including producer shutdown
     # and queue observation. A fixed short tail cannot establish settlement.
     from upload_boundary import collection_budget
-    per_case = collection_budget(work)
+    per_case = collection_budget(work, policy=getattr(args, 'upload_drain', None))
     estimated = expected * per_case + max(0, expected - 1) * work['cooldown_seconds'] + max(60, expected * 2)
     wait = args.wait_seconds if args.wait_seconds is not None else estimated
     if not 1 <= wait <= 604800:
         raise RunError('wait-seconds must be 1–604800')
+    if wait < estimated:
+        raise RunError(f'wait-seconds must be at least {estimated} for the selected upload drain policy')
     baseline_rate = args.baseline_rate
     if baseline_rate is None:
         tier = 'medium' if args.scenario == 'sdk_medium' else 'light'
@@ -789,6 +813,7 @@ def build_run_spec(profile, args):
     return {'mode': mode, 'native_platform': args.platform, 'scenario': args.scenario or 'sdk_light',
             'replay_enabled': args.replay if type(args.replay) is bool else args.replay != 'off', 'baseline_rate': baseline_rate,
             'expected_cases': expected, 'wait_seconds': wait, 'fresh_install': args.fresh_install,
+            'upload_drain': args.upload_drain,
             'launch_id': str(uuid.uuid4()), 'repetitions': work['repetitions'],
             'profile_replay': bool(profile['sdk_config'].get('replay')),
             'light_rate': work['light_rate_per_second'], 'medium_rate': work['medium_rate_per_second'],
@@ -894,6 +919,93 @@ def collect_case(adapter, args, profile, gate, source_environment, *, prepared=T
     return 0
 
 
+def recover_cocos_uploads(args):
+    from drain_policy import resolve
+    from upload_settlement import require_settled_upload, read_recovery_attempts
+    if args.app or args.profile or args.fresh_install:
+        raise RunError('Upload recovery cannot install an app or replace the original profile')
+    if not args.device or not RUN_ID.fullmatch(args.run_id or ''):
+        raise RunError('Upload recovery requires a device and original Cocos run ID')
+    policy = resolve(overrides={key: getattr(args, 'upload_' + option + '_' + suffix)
+        for option, suffix, key in (('soft', 'seconds', 'soft_seconds'), ('step', 'seconds', 'step_seconds'),
+            ('hard', 'seconds', 'hard_seconds'), ('sample', 'seconds', 'sample_seconds'),
+            ('empty', 'samples', 'empty_samples'))})
+    if args.platform == 'ios' and args.target == 'simulator':
+        from simulator_runner import resolve_device
+        args.device = resolve_device(args.device)
+    adapter = (AndroidAdapter(args.device, target=args.target) if args.platform == 'android' else
+               IOSSimulatorAdapter(args.device) if args.target == 'simulator' else IOSAdapter(args.device))
+    process_id = adapter.current_process()
+    if not process_id:
+        raise RunError('Original uploader is not running; cold recovery is unsupported')
+    if isinstance(adapter, IOSSimulatorAdapter):
+        adapter.run_root = Path(adapter.command('get_app_container', args.device, BUNDLE, 'data')) / IOS_ROOT
+    summaries = adapter.summaries()
+    summary = summaries.get(args.run_id)
+    if not summary or summary.get('status') != 'upload_pending' or summary.get('workload_status') != 'completed':
+        raise RunError('Original run is not a completed workload with pending uploads')
+    run = adapter.read_run(args.run_id)
+    if run.get('run_id') != args.run_id:
+        raise RunError('Original run identity mismatch')
+    attempt = str(uuid.uuid4())
+    request = {'run_id': args.run_id, 'attempt_id': attempt, 'upload_drain': policy}
+    with tempfile.TemporaryDirectory(prefix='ft-perf-cocos-recovery-') as temporary:
+        local = Path(temporary) / 'upload-recovery-request.json'
+        local.write_text(json.dumps(request))
+        if args.platform == 'android':
+            adapter.command('push', str(local), f'{ANDROID_ROOT}/{args.run_id}/upload-recovery-request.json')
+        elif isinstance(adapter, IOSSimulatorAdapter):
+            shutil.copyfile(local, adapter.run_root / args.run_id / 'upload-recovery-request.json')
+        else:
+            adapter.transfer('to', local, f'{IOS_ROOT}/{args.run_id}/upload-recovery-request.json')
+        deadline = time.monotonic() + policy['hard_seconds'] + 60
+        row = None
+        while time.monotonic() < deadline:
+            if not adapter.current_process():
+                raise RunError('Original uploader exited during recovery; storage remains preserved')
+            if args.platform == 'android':
+                raw = adapter.command('shell', 'cat', f'{ANDROID_ROOT}/{args.run_id}/upload-recovery.jsonl', check=False)
+            elif isinstance(adapter, IOSSimulatorAdapter):
+                path = adapter.run_root / args.run_id / 'upload-recovery.jsonl'
+                raw = path.read_text() if path.is_file() else ''
+            else:
+                path = Path(temporary) / 'upload-recovery.jsonl'
+                try:
+                    adapter.transfer('from', f'{IOS_ROOT}/{args.run_id}/upload-recovery.jsonl', path)
+                    raw = path.read_text()
+                except RuntimeError:
+                    raw = ''
+            for line in raw.splitlines():
+                try:
+                    candidate = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if candidate.get('attempt_id') == attempt:
+                    row = candidate
+            if row:
+                break
+            time.sleep(2)
+    if row is None:
+        raise RunError('Recovery observation timed out; original uploader and storage remain in place')
+    output = (args.output or ROOT / 'perf-results/cocos' / ('upload-recovery-' + attempt)).resolve()
+    paths = adapter.pull([args.run_id], output)
+    attempts = [item for item in read_recovery_attempts(paths[0])
+                if item.get('attempt_id') == attempt]
+    try:
+        if row.get('status') != 'completed':
+            raise RuntimeError('Current upload recovery attempt did not settle')
+        require_settled_upload(run, summary, attempts)
+        settled = True
+    except RuntimeError:
+        settled = False
+    if settled:
+        adapter.owned_process = process_id
+        adapter.finish_owned()
+    print(json.dumps({'run_id': args.run_id, 'attempt_id': attempt, 'status': row.get('status'),
+                      'settled': settled, 'evidence': str(paths[0])}, indent=2))
+    return 0 if settled else 1
+
+
 def main(argv=None, shared=False):
     p = parser(shared=shared)
     args = normalize(p, p.parse_args(argv))
@@ -901,6 +1013,8 @@ def main(argv=None, shared=False):
     try:
         if args.framework != 'cocos':
             raise RunError('This adapter requires --framework cocos')
+        if args.mode == 'recover-uploads':
+            return recover_cocos_uploads(args)
         validate_capability(args)
         if args.replay is not None and args.mode != 'single':
             raise RunError('--replay applies only to single mode; comparisons include Replay off/on')
@@ -909,7 +1023,8 @@ def main(argv=None, shared=False):
         profile, evidence = resolve_profile(args)
         if args.mode == 'matrix':
             from plan_matrix import build_plan, write_plan
-            matrix, profiles = build_plan(profile, args.suite, platforms=(args.platform,), tiers=args.tiers)
+            matrix, profiles = build_plan(profile, args.suite, platforms=(args.platform,),
+                                          tiers=args.tiers, upload_drain=args.upload_drain)
             directory = (args.output or ROOT / 'perf-results/cocos').resolve() / (
                 time.strftime('%Y%m%d-%H%M%S') + '-' + args.suite + '-' + uuid.uuid4().hex[:6])
             manifest = write_plan(directory, matrix, profiles)

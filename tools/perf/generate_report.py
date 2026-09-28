@@ -192,7 +192,7 @@ def load_run(path):
         raise ValueError('summary.json must contain an object')
     if summary.get('run_id', run['run_id']) != run['run_id']:
         raise ValueError('summary.json: artifact belongs to another run')
-    # Native Android v3 reports a failed drain as an overall failure even when
+    # Native Android reports a failed drain as an overall failure even when
     # measurement completed. Adapt only this documented boundary, in memory;
     # preserve the workflow failure and leave raw artifacts and scheduling gates
     # unchanged. Workload validation still checks the exported samples below.
@@ -200,12 +200,22 @@ def load_run(path):
     if (run.get('platform') == 'android' and run.get('schema_version') == 3
             and summary.get('status') == 'failed'
             and summary.get('workload_status') == 'completed'
-            and isinstance(boundary, dict) and boundary.get('version') == 3
+            and isinstance(boundary, dict) and boundary.get('version') in (3, 4)
             and boundary.get('run_id') == run['run_id']
-            and boundary.get('policy') == 'preserved_storage_queue_drain_v1'
+            and boundary.get('policy') in ('preserved_storage_queue_drain_v1', 'progress_aware_queue_drain_v1')
             and boundary.get('next_round_blocked') is True
             and boundary.get('status') in ('timeout', 'unverified', 'failed')):
         summary = {**summary, 'workflow_status': 'failed', 'status': 'upload_pending'}
+    from upload_settlement import read_recovery_attempts, latest_valid_recovery
+    recovery = latest_valid_recovery(run['run_id'], read_recovery_attempts(path))
+    if recovery and summary.get('workload_status') == 'completed':
+        # Normalize only in memory; the original timeout remains in summary.json
+        # and upload_completion. Local settlement changes delivery to unknown,
+        # never to confirmed server ingestion.
+        summary = {**summary, 'delivery_status': 'unknown',
+                   'local_upload_settlement': 'recovered',
+                   'latest_upload_recovery_attempt_id': recovery['attempt_id']}
+        normalization_sources.append('upload-recovery.jsonl')
     if report_identity(run)['platform'] == 'android':
         artifact_rows['resource_samples'] = uid_rates(artifact_rows['resource_samples'])
     return {'run': run, 'identity': report_identity(run), 'summary': summary,
@@ -302,6 +312,8 @@ def table(rows, columns):
 def generate(path, baseline_path=None, lang="en"):
     data = load_run(path)
     run = data['run']; summary = data['summary']
+    from upload_settlement import read_recovery_attempts, settled_v4
+    recovery_attempts = read_recovery_attempts(path)
     resources = summarize_resources(data['resource_samples']); frames = summarize_frames(data['frame_samples'])
     pair = comparison(data, load_run(baseline_path)) if baseline_path else {'eligible': False, 'reasons': ['No paired baseline supplied'], 'deltas': {}}
     # A single-scenario performance run uses the same workload gate as matrix
@@ -322,6 +334,12 @@ def generate(path, baseline_path=None, lang="en"):
                 'aggregation': 'single_run_duration_weighted_mean_and_peak', 'run_id': run['run_id'], 'resource_statistics': resources, 'frame_statistics': frames, 'comparison': pair,
                 'workload_status': summary.get('workload_status', summary.get('status')),
                 'upload_completion': summary.get('upload_completion'),
+                'upload_recovery_attempts': recovery_attempts,
+                'local_upload_settled_after_recovery': any(
+                    attempt.get('status') == 'completed' and attempt.get('identity_verified') is True
+                    and attempt.get('config_verified') is True and attempt.get('storage_owner_verified') is True
+                    and settled_v4(run['run_id'], attempt.get('upload_completion'))
+                    for attempt in recovery_attempts),
                 'status_dimensions': status_dimensions(run, summary, validity)}
     evidence['report_status'] = report_status({run['run_id']: evidence['status_dimensions']},
                                              planned_count=1, analysis_ready=True)
@@ -360,7 +378,15 @@ def generate(path, baseline_path=None, lang="en"):
                             ('workload_end_time_ms', 'Workload ended (epoch ms)'), ('pending_event_count', 'Pending events'),
                             ('acknowledged_event_count', 'Acknowledged events'), ('http_400_count', 'SDK HTTP 400 responses'), ('safe_to_clear_sdk_storage', 'Safe to clear SDK storage'),
                             ('reason', 'Evidence / limitation')]),
-                     '<p class="data-note">Workload end is not upload completion. Drain traffic belongs to this run and is excluded from measured-phase performance statistics. Queue emptiness and a quiet proxy do not prove server ingestion or authorize the next independent round. Unconfirmed delivery retains SDK storage and blocks continuation.</p>']
+                     '<p class="data-note">Workload end is not upload completion. Drain traffic belongs to this run and is excluded from measured-phase performance statistics. A verified whole-run queue boundary permits exploratory continuation with preserved SDK storage; queue emptiness does not prove server ingestion. Unsettled uploads retain the uploader and block continuation.</p>']
+    if recovery_attempts:
+        groups['correctness'] += ['<h3>Upload recovery attempts</h3>',
+            table([{'attempt_id': row.get('attempt_id'), 'status': row.get('status'),
+                    'queue_status': (row.get('upload_completion') or {}).get('status'),
+                    'process_mode': row.get('process_mode')} for row in recovery_attempts],
+                  [('attempt_id', 'Attempt'), ('status', 'Recovery'),
+                   ('queue_status', 'Local queue'), ('process_mode', 'Process')]),
+            '<p class="data-note">The original timeout remains recorded. A later empty local queue does not establish server ingestion or revise measured performance.</p>']
     upload_errors_path = path / 'sdk-upload-errors.jsonl'
     if upload_errors_path.exists():
         upload_errors = [json.loads(line) for line in upload_errors_path.read_text().splitlines() if line.strip()]

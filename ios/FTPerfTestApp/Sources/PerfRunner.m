@@ -10,6 +10,16 @@
 #import <CommonCrypto/CommonDigest.h>
 
 static BOOL PerfPerformanceRunStarted;
+static NSDictionary *PerfUploadPolicy(void) {
+    NSDictionary *environment = NSProcessInfo.processInfo.environment;
+    NSMutableDictionary *policy = [@{@"version":@1, @"soft_seconds":@120, @"step_seconds":@30,
+        @"hard_seconds":@300, @"sample_seconds":@1, @"empty_samples":@3} mutableCopy];
+    NSDictionary *names = @{@"soft_seconds":@"FT_PERF_UPLOAD_SOFT_SECONDS",
+        @"step_seconds":@"FT_PERF_UPLOAD_STEP_SECONDS", @"hard_seconds":@"FT_PERF_UPLOAD_HARD_SECONDS",
+        @"sample_seconds":@"FT_PERF_UPLOAD_SAMPLE_SECONDS", @"empty_samples":@"FT_PERF_UPLOAD_EMPTY_SAMPLES"};
+    for (NSString *key in names) if (environment[names[key]]) policy[key] = @([environment[names[key]] integerValue]);
+    return policy;
+}
 
 static id PerfBuildIdentity(void) {
     NSInputStream *stream = [NSInputStream inputStreamWithFileAtPath:NSBundle.mainBundle.executablePath];
@@ -53,6 +63,10 @@ static id PerfBuildIdentity(void) {
 @property BOOL drainTimedOut;
 @property double drainStarted;
 @property NSUInteger emptySamples;
+@property NSDictionary *uploadPolicy;
+@property NSTimer *recoveryTimer;
+@property NSString *recoveryAttempt;
+@property BOOL recoveringUploads;
 @end
 @implementation PerfRunner
 - (void)notify:(NSString *)message { dispatch_async(dispatch_get_main_queue(), ^{ if (self.progress) self.progress(message); }); }
@@ -88,6 +102,7 @@ static id PerfBuildIdentity(void) {
     }
     PerfPerformanceRunStarted = YES;
     self.running = YES; self.stopRequested = NO; self.config = config; self.scenario = scenario;
+    self.uploadPolicy = PerfUploadPolicy();
     self.phase = @"warmup"; self.measurementStarted = 0;
     self.generated = self.errors = self.logs = self.actions = self.resources = self.rumErrors = self.httpSuccess = self.httpFailures = self.httpBytes = self.traceHeaderRequests = 0;
     self.sampleDuration = [PerfDurationStats new]; self.sdkDuration = [PerfDurationStats new]; self.httpDuration = [PerfDurationStats new]; self.compatibility = [NSMutableArray new];
@@ -227,7 +242,7 @@ static id PerfBuildIdentity(void) {
         self.drainStarted = PerfNow();
         NSDictionary *drainStart = self.diagnostics.snapshot;
         if (self.hasStartedSDK) {
-            NSDictionary *drain = [self.adapter drainUploadsWithTimeoutSeconds:120 progress:^(NSDictionary *snapshot) {
+            NSDictionary *drain = [self.adapter drainUploadsWithPolicy:self.uploadPolicy progress:^(NSDictionary *snapshot) {
                 self.drainSnapshot = snapshot;
                 [self.store append:@"upload-drain.jsonl" object:@{@"time_ms":PerfWallTime(), @"queues":snapshot}];
             }];
@@ -357,12 +372,14 @@ static id PerfBuildIdentity(void) {
     BOOL uploadFailed = [self.drainSnapshot[@"upload_rejected_count"] unsignedIntegerValue] > 0 || [self.drainSnapshot[@"http_400_count"] unsignedIntegerValue] > 0;
     BOOL settled = self.queueDrained && !uploadFailed;
     NSString *state = !self.hasStartedSDK ? @"not_required" : uploadFailed ? @"failed" : settled ? @"queue_empty" : self.drainTimedOut ? @"timeout" : @"unverified";
-    return @{@"version":@3, @"run_id":self.store.runID,
+    return @{@"version":@4, @"run_id":self.store.runID,
         @"workload_end_time_ms":self.workloadEnded ?: NSNull.null,
-        @"status":state, @"policy":@"preserved_storage_queue_drain_v1",
+        @"status":state, @"policy":@"progress_aware_queue_drain_v1",
         @"next_round_blocked":@(self.hasStartedSDK && !settled),
-        @"consecutive_empty_samples":@(self.emptySamples), @"required_empty_samples":@3,
-        @"timeout_seconds":@120, @"drain_duration_ms":self.drainStarted > 0 ? @((PerfNow()-self.drainStarted)*1000) : @0,
+        @"consecutive_empty_samples":@(self.emptySamples), @"required_empty_samples":self.uploadPolicy[@"empty_samples"] ?: @3,
+        @"timeout_seconds":self.uploadPolicy[@"hard_seconds"] ?: @300,
+        @"drain_policy":self.uploadPolicy ?: PerfUploadPolicy(),
+        @"drain_duration_ms":self.drainStarted > 0 ? @((PerfNow()-self.drainStarted)*1000) : @0,
         @"queue_snapshot":self.drainSnapshot ?: @{},
         @"http_400_count":self.drainSnapshot[@"http_400_count"] ?: @0,
         @"upload_failure_count":self.drainSnapshot[@"upload_failure_count"] ?: @0,
@@ -372,7 +389,9 @@ static id PerfBuildIdentity(void) {
         @"pending_event_count":self.drainSnapshot[@"database_record_count"] ?: NSNull.null, @"acknowledged_event_count":NSNull.null,
         @"safe_to_clear_sdk_storage":disposable ? @YES : @NO,
         @"sdk_storage_retained":disposable ? @NO : @YES,
-        @"reason":!self.hasStartedSDK ? @"SDK was not initialized for this baseline" : uploadFailed ? @"SDK requests were rejected and discarded; inspect upload errors. Storage and uploader retained." : settled ? @"SDK queues and in-flight requests drained. Next exploratory case may use a fresh process with preserved storage; server ingestion remains unverified." : @"SDK queues did not drain within 120 seconds or could not be inspected. Storage and uploader retained; next round blocked."};
+        @"producer_closed":@YES,
+        @"queue_coverage":@[@"aggregate_sdk_database", @"replay_resource_files", @"inflight_sdk_requests"],
+        @"reason":!self.hasStartedSDK ? @"SDK was not initialized for this baseline" : uploadFailed ? @"SDK requests were rejected and discarded; inspect upload errors. Storage and uploader retained." : settled ? @"SDK queues and in-flight requests drained. Next exploratory case may use a fresh process with preserved storage; server ingestion remains unverified." : @"SDK queues did not drain within the configured deadline or could not be inspected. Storage and uploader retained; next round blocked."};
 }
 - (void)finish:(NSString *)status {
     if (self.finishing) return; self.finishing = YES;
@@ -392,6 +411,11 @@ static id PerfBuildIdentity(void) {
     NSDictionary *boundary = [self uploadBoundary];
     [self.store write:@"upload_boundary.json" object:boundary];
     BOOL settled = !self.hasStartedSDK || ![boundary[@"next_round_blocked"] boolValue];
+    if (self.hasStartedSDK && !settled && !self.recoveryTimer) {
+        self.recoveryTimer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(__unused NSTimer *timer) {
+            [self pollUploadRecovery];
+        }];
+    }
     NSMutableDictionary *summary = [@{@"run_id":self.store.runID, @"status":self.store.writeError || !settled ? @"failed" : status,
         @"workload_status":status, @"upload_completion":boundary,
         @"delivery_status":self.hasStartedSDK ? (settled ? @"unknown" : @"pending") : @"not_required",
@@ -406,5 +430,48 @@ static id PerfBuildIdentity(void) {
     }
     [self.store write:@"summary.json" object:summary]; self.phase = self.store.writeError ? @"failed" : summary[@"status"]; self.running = NO;
     [self notify:[NSString stringWithFormat:@"%@ · %@ · %lu samples", summary[@"status"], self.store.runID, (unsigned long)self.generated]];
+}
+- (void)pollUploadRecovery {
+    if (self.recoveringUploads || self.running || !self.hasStartedSDK) return;
+    NSURL *requestURL = [self.store.directory URLByAppendingPathComponent:@"upload-recovery-request.json"];
+    NSData *raw = [NSData dataWithContentsOfURL:requestURL];
+    if (!raw || raw.length > 65536) return;
+    NSDictionary *request = [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil];
+    NSString *attempt = request[@"attempt_id"];
+    if (![attempt isKindOfClass:NSString.class] || !attempt.length || [attempt containsString:@"/"]
+            || ![request[@"run_id"] isEqual:self.store.runID] || [attempt isEqual:self.recoveryAttempt]) return;
+    self.recoveryAttempt = attempt;
+    self.recoveringUploads = YES;
+    NSDictionary *policy = request[@"upload_drain"];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableDictionary *row = [@{@"version":@1, @"run_id":self.store.runID, @"attempt_id":attempt,
+            @"process_mode":@"same_process"} mutableCopy];
+        @try {
+            BOOL identity = [self.metadata[@"build_identity"] isEqual:PerfBuildIdentity()]
+                && [self.metadata[@"sdk_version"] isEqual:PerfSDKDiagnostics.SDKVersion];
+            if (!identity || ![self.uploadPolicy isKindOfClass:NSDictionary.class])
+                @throw [NSException exceptionWithName:@"RecoveryIdentityMismatch" reason:@"Original process identity unavailable" userInfo:nil];
+            NSDictionary *drain = [self.adapter drainUploadsWithPolicy:policy progress:^(NSDictionary *sample) {
+                [self.store append:@"upload-recovery-drain.jsonl" object:@{@"attempt_id":attempt, @"sample":sample}];
+            }];
+            NSDictionary *queue = drain[@"queue_snapshot"] ?: @{};
+            BOOL rejected = [queue[@"upload_rejected_count"] unsignedIntegerValue] > 0 || [queue[@"http_400_count"] unsignedIntegerValue] > 0;
+            BOOL settled = [drain[@"queue_drained"] boolValue] && !rejected;
+            row[@"status"] = settled ? @"completed" : @"pending";
+            row[@"identity_verified"] = @YES; row[@"config_verified"] = @YES; row[@"storage_owner_verified"] = @YES;
+            row[@"upload_completion"] = @{@"version":@4, @"run_id":self.store.runID,
+                @"policy":@"progress_aware_queue_drain_v1", @"drain_policy":policy,
+                @"status":settled ? @"queue_empty" : rejected ? @"failed" : @"timeout",
+                @"next_round_blocked":settled ? @NO : @YES, @"producer_closed":@YES,
+                @"queue_coverage":@[@"aggregate_sdk_database", @"replay_resource_files", @"inflight_sdk_requests"],
+                @"consecutive_empty_samples":drain[@"consecutive_empty_samples"] ?: @0,
+                @"required_empty_samples":policy[@"empty_samples"] ?: @3,
+                @"queue_snapshot":queue, @"sdk_storage_retained":@YES, @"safe_to_clear_sdk_storage":@NO};
+        } @catch (NSException *exception) {
+            row[@"status"] = @"failed"; row[@"reason"] = exception.name;
+        }
+        [self.store append:@"upload-recovery.jsonl" object:row];
+        self.recoveringUploads = NO;
+    });
 }
 @end

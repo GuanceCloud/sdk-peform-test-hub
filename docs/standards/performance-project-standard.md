@@ -1,6 +1,6 @@
 # Performance Test Project Standard
 
-Standard version: 1. Scope: all current and future operating systems, framework
+Standard version: 2. Scope: all current and future operating systems, framework
 hosts, test scripts, and reports in this repository.
 
 This standard governs new projects and subsequent changes. It does not certify
@@ -85,6 +85,11 @@ verification together. Do not duplicate defaults.
 | `--threads` | `workload.thread_count` | Producer threads that execute the workload | 2 |
 | `--log-sample-rate` | `sampling.log_percent` | Integer percentage, 0–100 | 100 |
 | `--trace-sample-rate` | `sampling.trace_percent` | Integer percentage, 0–100 | 100 |
+| `--upload-soft-seconds` | `upload_drain.soft_seconds` | Initial queue observation window | 120 |
+| `--upload-step-seconds` | `upload_drain.step_seconds` | Progress-based extension | 30 |
+| `--upload-hard-seconds` | `upload_drain.hard_seconds` | Absolute observation limit | 300 |
+| `--upload-sample-seconds` | `upload_drain.sample_seconds` | Queue sample interval | 1 |
+| `--upload-empty-samples` | `upload_drain.empty_samples` | Consecutive readable empty samples | 3 |
 
 These profile keys define the target normalized interface, not a claim that legacy
 profiles can already run in this format. `--profile`, `--app`, `--output`,
@@ -188,6 +193,50 @@ adapter must implement workload settlement and record carryover before exposing
 that continuation. This policy does not authorize automatic cache deletion.
 Strict complete-delivery and isolated-overhead claims retain their stronger
 evidence requirements as a separate optional protocol.
+
+### SDK Upload Settlement and Recovery
+
+Each host must inventory every SDK upload path produced by a case, including Log,
+RUM resources/errors, Trace, Replay metadata/images, and any new channel. Declare
+SDK, adapter, and collector capabilities separately. An aggregate queue may cover
+multiple channels; never invent per-channel counts. Unobserved required channels,
+unreadable storage, or an unknown transport path make settlement unknown.
+
+Close all case producers, including final view/resource updates, before the drain.
+Observe persistent queues, in-memory producers, in-flight requests, resource files,
+and transport rejection/discard evidence where the pinned SDK adapter supports them.
+Use monotonic time. The default v1 policy observes until 120 seconds; extend by 30
+seconds only when pending work fell or a real upload completed in the preceding
+window; stop by 300 seconds. Require three readable empty samples with no rejection
+or discard. A generic HTTP 200 for a resource check is not useful progress. A hard
+limit ends observation, not the SDK uploader. Preserve SDK storage and retain the
+process when the boundary remains pending.
+
+Record requested, resolved, and applied policy, queue coverage, producer closure,
+pending/in-flight counts, successful/rejected/discarded transport counts, progress,
+deadline, and missing-evidence reasons in a versioned append-only sample stream.
+Keep credentials, URLs, payloads, and resource identifiers out of that stream.
+For equal inputs, HTML, Word, and in-app report status and values must agree. Keep
+execution, measurement, delivery, and verdict separate; an empty local queue is
+neither server ingestion nor permission to clear storage.
+
+Expose upload-only recovery for a specific original `run_id`. It must not generate
+measured work, install or replace an app, rewrite an original summary, or delete SDK
+data. Verify run/build/SDK and applied connection/module identity, process and
+storage ownership, and live versus cold compatibility before observing. Prefer the
+retained same-process uploader. Cold recovery is blocked unless its adapter proves
+retained-queue compatibility. Give each attempt an ID and append evidence and a new
+traffic observation window. A strict next-case gate accepts a recovery only after
+the same complete boundary checks pass. Exploratory continuation requires a
+separate implemented carryover policy and workload-settlement evidence.
+
+A new adapter should provide operations equivalent to `close_producers`, `flush`,
+`queue_snapshot`, `transport_snapshot`, `recover_original_run`, and
+`export_evidence`. Each operation must state its evidence scope, failure behavior,
+and supported SDK versions. Contract fixtures must cover early empty, progress
+extensions, stalls, hard-limit pending, rejection/discard, unreadable/uncovered
+queues, same-process recovery, interrupted recovery, wrong identity/configuration,
+and legacy boundary reading.
 
 ## 5. Result and Measurement Contract
 

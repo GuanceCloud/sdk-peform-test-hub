@@ -121,8 +121,8 @@ class UploadBoundaryTests(unittest.TestCase):
 
     def test_collection_budget_preserves_full_drain_for_every_case(self):
         work = {'duration_seconds': 60, 'warmup_seconds': 10, 'cooldown_seconds': 15}
-        self.assertEqual(collection_budget(work), 220)
-        self.assertEqual(collection_budget(work, 4), 925)
+        self.assertEqual(collection_budget(work), 400)
+        self.assertEqual(collection_budget(work, 4), 1645)
 
     def test_native_numeric_boolean_allows_only_sdk_off_baseline(self):
         for value in (True, 1, False, 0, None, '1', 'true', 2, 1.0, [], {}):

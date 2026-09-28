@@ -38,8 +38,8 @@ class CocosMatrixTests(unittest.TestCase):
                 control = by_id[case['replay_control_case_id']]
                 self.assertFalse(control['replay_enabled'])
                 self.assertEqual(control['scenario'], case['scenario'])
-        self.assertEqual(matrix['estimated_serial_seconds'], 36 * (10 + 60 + 120) + 35 * 15)
-        self.assertEqual(matrix['upload_drain_timeout_seconds'], 120)
+        self.assertEqual(matrix['estimated_serial_seconds'], 36 * (10 + 60 + 300) + 35 * 15)
+        self.assertEqual(matrix['upload_drain_timeout_seconds'], 300)
 
     def test_replay_scan_changes_both_image_limits_without_changing_game(self):
         matrix, files = planner.build_plan(self.profile, suite='replay', platforms=('ios',), repetitions=1)

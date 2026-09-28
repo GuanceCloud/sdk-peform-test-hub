@@ -32,6 +32,8 @@ public final class FTPerfHost {
     private static volatile JSONObject uploadCompletion;
     private static volatile JSONObject finishedDiagnostics;
     private static JSONObject lastTrafficSnapshot;
+    private static String recoveryAttemptId;
+    private static volatile String recoveryState = "idle";
 
     private static File root() {
         File base = GlobalObject.getActivity().getExternalFilesDir(null);
@@ -85,6 +87,12 @@ public final class FTPerfHost {
                 if ("monitoring_drain".equals(action) && "active".equals(monitoringState)) {
                     final boolean replayEnabled = request.getBoolean("replay_enabled");
                     final boolean rumEnabled = request.getBoolean("rum_enabled");
+                    final JSONObject requestedPolicy = request.optJSONObject("upload_drain");
+                    final JSONObject drainPolicy = requestedPolicy == null
+                        ? NativeUploadDrain.policy(120, 30, 300, 1, 3)
+                        : NativeUploadDrain.policy(requestedPolicy.getInt("soft_seconds"), requestedPolicy.getInt("step_seconds"),
+                            requestedPolicy.getInt("hard_seconds"), requestedPolicy.getInt("sample_seconds"),
+                            requestedPolicy.getInt("empty_samples"));
                     final File runDirectory = new File(root(), runId);
                     monitoringState = "draining";
                     new Thread(() -> {
@@ -95,9 +103,10 @@ public final class FTPerfHost {
                                     runId, sample -> {
                                         appendJsonLine(new File(runDirectory, "upload-drain.jsonl"), sample);
                                         queueSnapshot = new JSONObject(sample.toString());
-                                    })
-                                : new JSONObject().put("version", 3).put("run_id", runId)
-                                    .put("policy", "preserved_storage_queue_drain_v1").put("status", "not_required")
+                                    }, drainPolicy)
+                                : new JSONObject().put("version", 4).put("run_id", runId)
+                                    .put("policy", "progress_aware_queue_drain_v1").put("drain_policy", drainPolicy)
+                                    .put("status", "not_required")
                                     .put("sdk_storage_retained", true).put("safe_to_clear_sdk_storage", false)
                                     .put("next_round_blocked", false)
                                     .put("reason", "SDK was not initialized for this baseline");
@@ -126,6 +135,8 @@ public final class FTPerfHost {
                     }, "ft-perf-diagnostics-export").start();
                 }
                 data = monitoringStatus();
+            } else if ("upload_recovery_poll".equals(action)) {
+                data = pollUploadRecovery();
             } else if ("launch_options".equals(action)) {
                 Intent intent = GlobalObject.getActivity().getIntent();
                 data.put("auto_run", intent.getBooleanExtra("ft_perf_auto_run", false));
@@ -225,6 +236,56 @@ public final class FTPerfHost {
         Field worker = jobs.getDeclaredField("worker");
         worker.setAccessible(true);
         ((ExecutorService) worker.get(null)).submit(() -> {}).get(5, TimeUnit.SECONDS);
+    }
+    private static JSONObject pollUploadRecovery() throws Exception {
+        if (monitoringRunId == null) return new JSONObject().put("state", "idle");
+        File directory = new File(root(), monitoringRunId);
+        File requestFile = new File(directory, "upload-recovery-request.json");
+        if (!requestFile.isFile()) return new JSONObject().put("state", recoveryState);
+        JSONObject request = read(requestFile);
+        String attempt = safe(request.getString("attempt_id"));
+        if (attempt.equals(recoveryAttemptId)) return new JSONObject().put("state", recoveryState);
+        if (!"finished".equals(monitoringState) || !"upload_pending".equals(read(new File(directory, "summary.json")).optString("status"))
+                || !monitoringRunId.equals(request.getString("run_id")) || !monitoredSdkEnabled)
+            throw new IllegalStateException("Recovery requires the original pending run in this process");
+        JSONObject original = read(new File(directory, "run.json"));
+        if (!FTSdk.AGENT_VERSION.equals(original.optJSONObject("native_sdk_versions").optString("sdk")))
+            throw new IllegalStateException("SDK identity differs from original run");
+        JSONObject flags = original.getJSONObject("config");
+        JSONObject requested = request.getJSONObject("upload_drain");
+        JSONObject policy = NativeUploadDrain.policy(requested.getInt("soft_seconds"), requested.getInt("step_seconds"),
+                requested.getInt("hard_seconds"), requested.getInt("sample_seconds"), requested.getInt("empty_samples"));
+        recoveryAttemptId = attempt;
+        recoveryState = "draining";
+        new Thread(() -> {
+            JSONObject row = new JSONObject();
+            try {
+                NativeSdkMonitor observer = new NativeSdkMonitor(DIAGNOSTICS_VERSION);
+                observer.start(GlobalObject.getActivity().getApplicationContext());
+                if (!observer.isActive()) throw new IllegalStateException("Recovery diagnostics unavailable");
+                JSONObject boundary = NativeUploadDrain.drain(flags.optBoolean("enable_session_replay"),
+                        flags.optBoolean("enable_rum"), observer::snapshot, monitoringRunId, sample -> {
+                            sample.put("attempt_id", attempt);
+                            appendJsonLine(new File(directory, "upload-recovery-drain.jsonl"), sample);
+                        }, policy);
+                File evidence = new File(directory, "upload-recovery/" + attempt);
+                if (!evidence.exists() && !evidence.mkdirs()) throw new IllegalStateException("Recovery evidence directory unavailable");
+                observer.finish(monitoringRunId, evidence);
+                row.put("run_id", monitoringRunId).put("attempt_id", attempt).put("version", 1)
+                        .put("status", "queue_empty".equals(boundary.optString("status")) ? "completed" : "pending")
+                        .put("process_mode", "same_process").put("identity_verified", true)
+                        .put("config_verified", true).put("storage_owner_verified", true)
+                        .put("upload_completion", boundary);
+                recoveryState = row.getString("status");
+            } catch (Exception error) {
+                try { row.put("run_id", monitoringRunId).put("attempt_id", attempt).put("version", 1)
+                    .put("status", "failed").put("reason", error.getClass().getSimpleName()); } catch (Exception ignored) { }
+                recoveryState = "failed";
+            }
+            try { appendJsonLine(new File(directory, "upload-recovery.jsonl"), row); }
+            catch (Exception ignored) { recoveryState = "failed"; }
+        }, "ft-perf-upload-recovery").start();
+        return new JSONObject().put("state", recoveryState).put("attempt_id", attempt);
     }
     private static JSONObject monitoringStatus() throws Exception {
         String state = monitoringState;

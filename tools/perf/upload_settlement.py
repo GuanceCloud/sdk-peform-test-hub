@@ -1,12 +1,87 @@
 """Shared evidence checks for fresh-process continuation with retained storage."""
 
-def require_settled_upload(run, summary):
+import json
+
+
+def read_recovery_attempts(run_directory):
+    """Read append-only upload attempts without modifying the original summary."""
+    path = run_directory / 'upload-recovery.jsonl'
+    if not path.is_file():
+        return []
+    attempts = []
+    for line in path.read_text().splitlines():
+        if line.strip():
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                raise RuntimeError('Unreadable upload recovery evidence')
+            attempts.append(row)
+    return attempts
+
+
+def settled_v4(run_id, boundary):
+    if (not isinstance(boundary, dict) or boundary.get('version') != 4
+            or boundary.get('run_id') != run_id
+            or boundary.get('policy') != 'progress_aware_queue_drain_v1'
+            or boundary.get('status') != 'queue_empty'
+            or boundary.get('next_round_blocked') is not False
+            or boundary.get('producer_closed') is not True):
+        return False
+    policy = boundary.get('drain_policy')
+    try:
+        from drain_policy import validate
+        validate(policy)
+    except ValueError:
+        return False
+    if (type(boundary.get('consecutive_empty_samples')) is not int
+            or boundary['consecutive_empty_samples'] < policy['empty_samples']):
+        return False
+    coverage = boundary.get('queue_coverage')
+    if (not isinstance(coverage, list) or not all(isinstance(item, str) for item in coverage)
+            or not {'aggregate_sdk_database', 'replay_resource_files',
+                    'inflight_sdk_requests'} <= set(coverage)):
+        return False
+    queues = boundary.get('queue_snapshot')
+    if not isinstance(queues, dict) or queues.get('readable') is not True or queues.get('empty') is not True:
+        return False
+    for key in ('replay_pending_file_count', 'inflight_request_count', 'upload_rejected_count'):
+        if type(queues.get(key)) is not int or queues[key] != 0:
+            return False
+    storage_key = 'storage_record_count' if 'storage_record_count' in queues else 'database_record_count'
+    if type(queues.get(storage_key)) is not int or queues[storage_key] != 0:
+        return False
+    if 'producer_workers' in coverage and (type(queues.get('pending_worker_count')) is not int
+            or queues['pending_worker_count'] != 0):
+        return False
+    if type(queues.get('discard_count')) is int and queues['discard_count'] != 0:
+        return False
+    if type(queues.get('http_400_count')) is int and queues['http_400_count'] != 0:
+        return False
+    return True
+
+
+def latest_valid_recovery(run_id, attempts):
+    for attempt in reversed(tuple(attempts)):
+        if (attempt.get('run_id') == run_id and attempt.get('status') == 'completed'
+                and attempt.get('identity_verified') is True
+                and attempt.get('config_verified') is True
+                and attempt.get('storage_owner_verified') is True
+                and settled_v4(run_id, attempt.get('upload_completion'))):
+            return attempt
+    return None
+
+def require_settled_upload(run, summary, recovery_attempts=()):
     """Authorize a fresh process with retained caches, never deletion/ingestion."""
     platform = run.get('native_platform') if run.get('platform') == 'cocos' else run.get('platform')
     boundary = summary.get('upload_completion')
     if not isinstance(boundary, dict):
         raise RuntimeError('Missing upload settlement evidence; retain SDK storage')
     status = summary.get('status')
+    if run.get('run_id') and summary.get('run_id') == run['run_id']:
+        if status in ('completed', 'stopped') and settled_v4(run['run_id'], boundary):
+            return
+        if summary.get('workload_status') == 'completed':
+            if latest_valid_recovery(run['run_id'], recovery_attempts):
+                return
     # The first Cocos iOS collector boxed !settled as an integer in Objective-C.
     # JS's strict boolean check then mislabeled an SDK-off completed baseline.
     # Recover only that exact no-SDK shape; retain raw files and all SDK-on gates.

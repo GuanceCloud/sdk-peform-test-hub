@@ -78,6 +78,25 @@ by default.
 - Baseline matching, version comparison exceptions, and ineligibility rules: TODO.
 - Legacy compatibility: TODO; use not_applicable if there is no historical data.
 
+### SDK Upload Settlement Adapter
+
+| Channel / upload path | SDK capability | Adapter observation | Collector evidence | Producer closure | Missing-evidence behavior |
+| --- | --- | --- | --- | --- | --- |
+| Log, RUM/resources/errors, Trace, Replay metadata/images, other | TODO | TODO | TODO | TODO | Unknown; never zero |
+
+- Map the common soft/step/hard/sample/empty policy and record requested,
+  resolved, and applied values: TODO.
+- Implement or document gaps for `close_producers`, `flush`, `queue_snapshot`,
+  `transport_snapshot`, `recover_original_run`, and `export_evidence`: TODO.
+- State which persistent queues, in-memory producers, in-flight requests,
+  rejection/discard counters, and resource files are observed: TODO.
+- Record monotonic sample/deadline/progress evidence, three readable empty
+  samples, queue coverage, and missing-evidence reasons without payloads: TODO.
+- Describe live and cold recovery compatibility, run/build/config/storage checks,
+  append-only attempt artifacts, and original-summary immutability: TODO.
+- State strict next-case gating and any implemented exploratory carryover policy:
+  TODO. A pending local queue never authorizes storage deletion.
+
 ## 6. Shared Report Integration
 
 - Generation entry points and formats, including platform scripts, app exports,
@@ -110,6 +129,9 @@ by default.
 | Invalid baseline rejection and legacy compatibility | TODO | TODO | TODO |
 | Repeated target-device measurements and isolation evidence | TODO | TODO | TODO |
 | Delivery evidence and pending-upload preservation | TODO | TODO | TODO |
+| Upload drain early-empty/progress/stall/hard-limit/rejection/unreadable fixtures | TODO | TODO | TODO |
+| Same-process recovery, interrupted attempt, wrong identity/configuration, legacy reading | TODO | TODO | TODO |
+| Original timeout and later recovery agree across HTML/Word/in-app outputs | TODO | TODO | TODO |
 
 Onboarding conclusion: TODO. Distinguish completed project integration from passing
 performance thresholds.

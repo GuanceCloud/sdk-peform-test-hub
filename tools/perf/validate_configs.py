@@ -132,8 +132,11 @@ def validate(config):
         if 'execution' in config:
             execution = config['execution']
             require(isinstance(execution, dict), 'execution must be an object')
-            require(not set(execution) - {'scenario', 'replay_enabled', 'baseline_rate_per_second', 'matrix_case_id', 'baseline_case_id', 'native_platform', 'baseline_run_id', 'replay_control_run_id', 'process_boundary'},
+            require(not set(execution) - {'scenario', 'replay_enabled', 'baseline_rate_per_second', 'matrix_case_id', 'baseline_case_id', 'native_platform', 'baseline_run_id', 'replay_control_run_id', 'process_boundary', 'upload_drain'},
                     'unsupported execution field')
+            if execution.get('upload_drain') is not None:
+                from drain_policy import validate as validate_drain_policy
+                validate_drain_policy(execution['upload_drain'])
             boundary = execution.get('process_boundary')
             if boundary is not None:
                 require(isinstance(boundary, dict) and boundary.get('version') == 1

@@ -9,6 +9,7 @@ import re
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
+from drain_policy import DEFAULT as DRAIN_DEFAULT, resolve as resolve_drain_policy
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = 2
@@ -91,7 +92,7 @@ def validate_capability(args):
     if args.target not in capability['targets']:
         raise ValueError(f'Adapter not implemented: {args.platform}/{args.framework}/{args.target}')
     allowed = capability['plan_modes'] if args.plan_only else capability['execution_modes']
-    if args.mode not in allowed:
+    if args.mode != 'recover-uploads' and args.mode not in allowed:
         raise ValueError(f'{args.platform}/{args.framework}: {args.mode} execution is not implemented; '
                          'matrix planning is available with --mode matrix --plan-only')
     if args.suite and args.suite not in capability['suites']:
@@ -167,7 +168,8 @@ def canonical_from_legacy(profile, platform, framework):
             raise ValueError(f'{key}: legacy sampling cannot be represented as an integer percentage')
         sampling[key] = int(percent)
     return dict(schema_version=VERSION, platform=platform, framework=framework,
-                workload=workload, sampling=sampling, extensions={project: extension})
+                workload=workload, sampling=sampling, upload_drain=dict(DRAIN_DEFAULT),
+                extensions={project: extension})
 
 
 def legacy_from_canonical(profile):
@@ -245,6 +247,9 @@ def resolve_profile(args):
     for key, value in SAMPLING_DEFAULTS.items():
         if 'sampling.' + key not in supplied and resolved['sampling'][key] == value:
             sources['sampling.' + key] = 'shared_default'
+    for key, value in DRAIN_DEFAULT.items():
+        if 'upload_drain.' + key not in supplied and resolved['upload_drain'][key] == value:
+            sources['upload_drain.' + key] = 'shared_default'
     for option, key in WORKLOAD_OPTIONS.items():
         value = getattr(args, option, None)
         # normalize() retains the old baseline default for native Android.
@@ -268,6 +273,16 @@ def resolve_profile(args):
             raise ValueError(f'sampling.{key}: expected integer percentage {low}–{high}')
     if project == 'cocos' and resolved['workload']['thread_count'] != 1:
         raise ValueError('Cocos requires --threads 1; logical lanes are extensions.cocos.workload.producer_count')
+    drain_options = {key: getattr(args, 'upload_' + option + '_' + suffix, None)
+                     for option, suffix, key in (
+                         ('soft', 'seconds', 'soft_seconds'), ('step', 'seconds', 'step_seconds'),
+                         ('hard', 'seconds', 'hard_seconds'), ('sample', 'seconds', 'sample_seconds'),
+                         ('empty', 'samples', 'empty_samples'))}
+    resolved['upload_drain'] = resolve_drain_policy(resolved['upload_drain'], drain_options)
+    args.upload_drain = resolved['upload_drain']
+    for key, value in drain_options.items():
+        if value is not None:
+            sources['upload_drain.' + key] = 'cli'
     legacy = legacy_from_canonical(resolved)
     if project == 'android':
         validate_android_legacy(legacy)
@@ -288,6 +303,7 @@ def resolve_profile(args):
                     invocation=dict(platform=args.platform, framework=args.framework, target=args.target,
                                     mode=args.mode, scenario=args.scenario or 'sdk_light', suite=args.suite,
                                     replay=getattr(args, 'replay', None)))
+    evidence['requested_cli'].update({key: value for key, value in drain_options.items() if value is not None})
     if project == 'cocos' and getattr(args, 'tiers', None):
         evidence['invocation']['tiers'] = list(args.tiers)
     return legacy, evidence

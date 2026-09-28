@@ -43,11 +43,11 @@ class UnifiedRunnerTests(unittest.TestCase):
                 plans.append([(row['scenario'], row['rate'], row['repetition']) for row in plan['cases']])
             self.assertEqual(plans[0], plans[1])
 
-    def test_unsupported_framework_fails_without_running_an_adapter(self):
+    def test_cocos_framework_routes_to_its_adapter_and_requires_an_app(self):
         result = subprocess.run([sys.executable, str(ROOT / 'tools/perf/run.py'), '--platform', 'ios',
             '--framework', 'cocos', '--target', 'simulator', '--mode', 'compare'], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn('Adapter not implemented', result.stderr)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('device and app are required', result.stderr)
 
     def test_overrides_preserve_warmup_on_both_targets(self):
         for target in ('device', 'simulator'):

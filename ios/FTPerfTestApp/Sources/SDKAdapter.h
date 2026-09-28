@@ -8,6 +8,7 @@
 @property(nonatomic) PerfSDKUploadMonitor *uploadMonitor;
 - (NSDictionary *)uploadQueueSnapshot;
 - (NSDictionary *)drainUploadsWithTimeoutSeconds:(double)seconds progress:(void (^)(NSDictionary *snapshot))progress;
+- (NSDictionary *)drainUploadsWithPolicy:(NSDictionary *)policy progress:(void (^)(NSDictionary *snapshot))progress;
 - (void)start:(PerfConfig *)config;
 - (void)startView:(NSString *)name runID:(NSString *)runID;
 - (void)stopView;

@@ -187,11 +187,16 @@ def build_analysis(paths, links=None, planned=None, thresholds=None, acceptance_
                                      if item['identity']['platform'] == 'android']
     result['external_proxy_traffic'] = []
     result['excluded_run_context'] = []
+    result['upload_recovery_attempts'] = []
     excluded_paths = {row.get('path'): row for row in result['excluded'] if row.get('run_id')}
     for path in paths:
         data = None
         try:
             data = load_run(path)
+            from upload_settlement import read_recovery_attempts
+            result['upload_recovery_attempts'].extend(
+                {'run_id': data['run']['run_id'], **attempt}
+                for attempt in read_recovery_attempts(path))
             excluded_row = excluded_paths.get(str(path))
             if excluded_row:
                 result['excluded_run_context'].append({
@@ -210,6 +215,7 @@ def build_analysis(paths, links=None, planned=None, thresholds=None, acceptance_
         for name in ('run.json', 'summary.json', 'sdk_applied_config.json', 'stress.jsonl', 'compatibility.jsonl',
                      'resource_samples.jsonl', 'resource_summary.json', 'frame_samples.jsonl',
                      'replay_samples.jsonl', 'sdk_diagnostics.json', 'sdk_proxy_traffic.json',
+                     'upload-recovery.jsonl', 'upload-recovery-drain.jsonl',
                      *(data.get('normalization_sources', ()) if data else ())):
             source = path / name
             if source.is_file():
@@ -447,6 +453,16 @@ def render_docx(analysis, output, lang='en'):
                                for key in ('execution', 'measurement', 'delivery', 'verdict')]
             for row in analysis['runs']
         ], [4.2, 3.1, 3.4, 3.1, 3.6])
+    if analysis.get('upload_recovery_attempts'):
+        doc.add_heading(tr(lang, 'Upload recovery attempts', '上传恢复尝试'), 2)
+        add_table(doc, [tr(lang, 'Run', '运行'), tr(lang, 'Attempt', '尝试'),
+                        tr(lang, 'Recovery', '恢复'), tr(lang, 'Local queue', '本地队列')],
+                  [[row.get('run_id'), row.get('attempt_id'), row.get('status'),
+                    (row.get('upload_completion') or {}).get('status')]
+                   for row in analysis['upload_recovery_attempts']], [4.3, 5.2, 3, 4.9])
+        doc.add_paragraph(tr(lang,
+            'The original timeout remains recorded. Local queue settlement does not establish server ingestion.',
+            '原始超时记录保留。本地队列清空不证明服务端入库。'))
     capture('summary')
     if groups:
         doc.add_heading(tr(lang, 'Per-run throughput provenance', '各次运行吞吐来源'), 2)

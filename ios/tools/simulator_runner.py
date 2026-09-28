@@ -178,7 +178,7 @@ def run_case(args, profile, source_environment=None):
     command('xcrun', 'simctl', 'launch', '--terminate-running-process', args.device, BUNDLE,
             '--config', str(profile_path), '--scenario', args.scenario, '--baseline-rate', str(args.baseline_rate), '--autostart', *mode_args, env=environment)
     from upload_boundary import collection_budget
-    budget = collection_budget(profile['workload'])
+    budget = collection_budget(profile['workload'], policy=getattr(args, 'upload_drain', None))
     deadline = time.monotonic() + (55 if args.compatibility or args.network_probe else budget)
     started = time.monotonic(); directory = None; summary = None
     while time.monotonic() < deadline:

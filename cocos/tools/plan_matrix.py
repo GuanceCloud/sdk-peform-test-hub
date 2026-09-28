@@ -74,8 +74,11 @@ def variants(profile, suite):
     return result
 
 
-def build_plan(profile, suite='core', platforms=('ios', 'android'), tiers=None, repetitions=None):
+def build_plan(profile, suite='core', platforms=('ios', 'android'), tiers=None, repetitions=None,
+               upload_drain=None):
     validate(profile)
+    from drain_policy import validate as validate_drain_policy, DEFAULT as DRAIN_DEFAULT
+    upload_drain = validate_drain_policy(upload_drain or DRAIN_DEFAULT)
     if tiers is None:
         tiers = ('light', 'medium') if suite == 'full' else ('light',)
     if not platforms or len(set(platforms)) != len(platforms) or not set(platforms) <= {'ios', 'android'}:
@@ -102,6 +105,7 @@ def build_plan(profile, suite='core', platforms=('ios', 'android'), tiers=None, 
             if kind != 'baseline':
                 execution['baseline_case_id'] = baseline_id
             value['execution'] = execution
+            value['execution']['upload_drain'] = upload_drain
             validate(value)
             relative = f'profiles/{identifier}.json'
             contents = encode(value)
@@ -115,13 +119,14 @@ def build_plan(profile, suite='core', platforms=('ios', 'android'), tiers=None, 
                 case['replay_control_case_id'] = control_id
             cases.append(case)
     work = profile['workload']
-    per_run = work['warmup_seconds'] + work['duration_seconds'] + 120
+    per_run = work['warmup_seconds'] + work['duration_seconds'] + upload_drain['hard_seconds']
     count = len(cases)
     matrix = dict(schema_version=1, platform='cocos', suite=suite, status='planned',
                   required_gate='G1_ios_native_verified', configuration_only=True,
                   performance_eligible=False, native_platforms=list(platforms), workload_tiers=list(tiers),
                   repetitions=repeats, cooldown_seconds=work['cooldown_seconds'],
-                  upload_drain_timeout_seconds=120, estimate_scope='including_maximum_native_upload_drain_per_case',
+                  upload_drain_timeout_seconds=upload_drain['hard_seconds'], upload_drain=upload_drain,
+                  estimate_scope='including_maximum_native_upload_drain_per_case',
                   estimated_serial_seconds=count * per_run + max(0, count-1) * work['cooldown_seconds'],
                   estimate_excludes=['build', 'install', 'export', 'device thermal recovery', 'manual interaction', 'in-flight HTTP tails'],
                   cases=cases)

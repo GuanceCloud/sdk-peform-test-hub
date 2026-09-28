@@ -15,6 +15,7 @@ import com.ft.sdk.garble.threadpool.LogConsumerThreadPool;
 import com.ft.sdk.sessionreplay.internal.recorder.NoOpRecorder;
 import com.ft.sdk.sessionreplay.internal.recorder.SessionReplayRecorder;
 import org.json.JSONObject;
+import org.json.JSONArray;
 import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -32,7 +33,7 @@ import java.util.concurrent.locks.Lock;
 final class NativeUploadDrain {
     interface DiagnosticsSource { JSONObject snapshot() throws Exception; }
     interface SampleSink { void append(JSONObject snapshot) throws Exception; }
-    static final int TIMEOUT_SECONDS = 120;
+    static final int TIMEOUT_SECONDS = 300;
     static final String[] EMPTY_KEYS = {"storage_record_count", "replay_pending_file_count",
             "pending_worker_count", "inflight_request_count", "discard_count", "upload_rejected_count"};
 
@@ -47,16 +48,43 @@ final class NativeUploadDrain {
 
     static JSONObject drain(boolean replayEnabled, boolean rumEnabled, DiagnosticsSource traffic,
                             String runId, SampleSink samples) throws Exception {
+        return drain(replayEnabled, rumEnabled, traffic, runId, samples, policy(120, 30, 300, 1, 3));
+    }
+
+    static JSONObject policy(int soft, int step, int hard, int sample, int emptySamples) throws Exception {
+        if (soft < 1 || soft > 3600 || step < 1 || step > 600 || hard < soft || hard > 7200 || sample < 1 || sample > 10
+                || emptySamples < 2 || emptySamples > 10) throw new IllegalArgumentException("Invalid upload drain policy");
+        return new JSONObject().put("version", 1).put("soft_seconds", soft).put("step_seconds", step)
+                .put("hard_seconds", hard).put("sample_seconds", sample).put("empty_samples", emptySamples);
+    }
+
+    static boolean progressAllowsExtension(long deadlineMs, long stepMs, long hardMs, long progressAtMs) {
+        return deadlineMs < hardMs && progressAtMs >= Math.max(0, deadlineMs - stepMs);
+    }
+
+    static JSONObject drain(boolean replayEnabled, boolean rumEnabled, DiagnosticsSource traffic,
+                            String runId, SampleSink samples, JSONObject policy) throws Exception {
+        int softSeconds = policy.getInt("soft_seconds"), stepSeconds = policy.getInt("step_seconds");
+        int hardSeconds = policy.getInt("hard_seconds"), sampleSeconds = policy.getInt("sample_seconds");
+        int requiredEmpty = policy.getInt("empty_samples");
         long started = SystemClock.elapsedRealtime();
         JSONObject snapshot = new JSONObject().put("readable", false);
         String status = "timeout";
         int consecutive = 0;
         long lastRetryReset = -15000;
         int retryResets = 0;
+        long deadline = softSeconds * 1000L;
+        long progressAt = -1;
+        long priorPending = Long.MAX_VALUE, priorSuccess = -1;
         try {
             if (!"1.7.6-alpha07".equals(FTSdk.AGENT_VERSION)) throw new IllegalStateException("Unsupported SDK queue adapter");
             stopProducers(replayEnabled, rumEnabled);
-            while (SystemClock.elapsedRealtime() - started < TIMEOUT_SECONDS * 1000L) {
+            while (SystemClock.elapsedRealtime() - started < hardSeconds * 1000L) {
+                long now = SystemClock.elapsedRealtime() - started;
+                if (now >= deadline) {
+                    if (!progressAllowsExtension(deadline, stepSeconds * 1000L, hardSeconds * 1000L, progressAt)) break;
+                    deadline = Math.min(hardSeconds * 1000L, deadline + stepSeconds * 1000L);
+                }
                 // Sync producer queues before flushing, including the final view update.
                 try {
                     barrier(EventConsumerThreadPool.get().getExecutor());
@@ -66,8 +94,11 @@ final class NativeUploadDrain {
                     consecutive = 0;
                     snapshot = new JSONObject().put("readable", false).put("empty", false)
                             .put("reason", "Producer barrier still busy; retry within drain deadline")
-                            .put("elapsed_ms", SystemClock.elapsedRealtime() - started);
+                            .put("elapsed_ms", SystemClock.elapsedRealtime() - started)
+                            .put("deadline_ms", deadline).put("version", 4).put("run_id", runId)
+                            .put("producer_closed", true).put("useful_progress", false);
                     samples.append(snapshot);
+                    Thread.sleep(sampleSeconds * 1000L);
                     continue;
                 }
                 // This pinned SDK's void flush does not reset an exhausted retry
@@ -84,7 +115,16 @@ final class NativeUploadDrain {
                 }
                 FTSdk.flushSyncData();
                 snapshot = snapshot(replayEnabled, traffic);
-                snapshot.put("elapsed_ms", SystemClock.elapsedRealtime() - started);
+                elapsed = SystemClock.elapsedRealtime() - started;
+                long pending = snapshot.getLong("storage_record_count") + snapshot.getLong("replay_pending_file_count")
+                        + snapshot.getLong("pending_worker_count") + snapshot.getLong("inflight_request_count");
+                long success = snapshot.optLong("upload_success_count", 0);
+                boolean progress = pending < priorPending || (priorSuccess >= 0 && success > priorSuccess);
+                if (progress) progressAt = elapsed;
+                priorPending = pending; priorSuccess = success;
+                snapshot.put("elapsed_ms", elapsed).put("deadline_ms", deadline)
+                        .put("useful_progress", progress).put("producer_closed", true)
+                        .put("run_id", runId).put("version", 4);
                 snapshot.put("empty", empty(snapshot));
                 samples.append(snapshot);
                 if (snapshot.optLong("discard_count") > 0 || snapshot.optLong("upload_rejected_count") > 0) {
@@ -92,20 +132,23 @@ final class NativeUploadDrain {
                     break;
                 }
                 consecutive = empty(snapshot) ? consecutive + 1 : 0;
-                if (consecutive >= 3) { status = "queue_empty"; break; }
-                Thread.sleep(1000);
+                if (consecutive >= requiredEmpty) { status = "queue_empty"; break; }
+                Thread.sleep(sampleSeconds * 1000L);
             }
         } catch (Exception error) {
             status = "unverified";
             snapshot.put("readable", false).put("reason", error.getClass().getSimpleName());
             samples.append(snapshot);
         }
-        return new JSONObject().put("version", 3).put("run_id", runId)
-                .put("policy", "preserved_storage_queue_drain_v1").put("status", status)
-                .put("consecutive_empty_samples", consecutive).put("required_empty_samples", 3)
-                .put("timeout_seconds", TIMEOUT_SECONDS).put("drain_duration_ms", SystemClock.elapsedRealtime() - started)
+        return new JSONObject().put("version", 4).put("run_id", runId)
+                .put("policy", "progress_aware_queue_drain_v1").put("drain_policy", policy).put("status", status)
+                .put("consecutive_empty_samples", consecutive).put("required_empty_samples", requiredEmpty)
+                .put("timeout_seconds", hardSeconds).put("drain_duration_ms", SystemClock.elapsedRealtime() - started)
                 .put("retry_budget_resets", retryResets).put("retry_policy", "pinned_sdk_reset_every_15s_during_drain_only")
                 .put("queue_snapshot", snapshot).put("sdk_storage_retained", true)
+                .put("producer_closed", true)
+                .put("queue_coverage", new JSONArray().put("aggregate_sdk_database")
+                        .put("replay_resource_files").put("inflight_sdk_requests").put("producer_workers"))
                 .put("safe_to_clear_sdk_storage", false).put("next_round_blocked", !"queue_empty".equals(status))
                 .put("pending_event_count", JSONObject.NULL).put("acknowledged_event_count", JSONObject.NULL)
                 .put("reason", "queue_empty".equals(status) ? "Observed queues settled; backend ingestion remains unknown"
@@ -197,12 +240,17 @@ final class NativeUploadDrain {
                 || !diagnostics.isNull("last_error")) throw new IllegalStateException("Diagnostics incomplete");
         JSONObject counters = diagnostics.getJSONObject("counters");
         long discards = 0, rejected = 0, failures = 0;
+        long successes = 0;
         Iterator<String> keys = counters.keys();
         while (keys.hasNext()) {
             String key = keys.next();
             if (key.endsWith(".discard.observations")) discards += counters.getLong(key);
             if (key.endsWith(".reason.non_retryable_response")) rejected += counters.getLong(key);
             if (key.endsWith(".upload_end.failure")) failures += counters.getLong(key);
+            // The diagnostics "other" bucket can contain Replay resource checks.
+            // A successful check is not an uploaded asset or useful progress.
+            if (key.endsWith(".upload_end.success") && !key.startsWith("other."))
+                successes += counters.getLong(key);
         }
         long inflight = diagnostics.getLong("in_flight_uploads");
         return new JSONObject().put("readable", inflight >= 0)
@@ -211,6 +259,7 @@ final class NativeUploadDrain {
                 .put("pending_worker_count", workers).put("inflight_request_count", inflight)
                 .put("discard_count", discards).put("upload_rejected_count", rejected)
                 .put("http_400_count", JSONObject.NULL).put("upload_failure_count", failures)
+                .put("upload_success_count", successes)
                 .put("diagnostics", diagnostics);
     }
 }

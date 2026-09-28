@@ -23,6 +23,8 @@ export class PerfRun {
   private phase = 'warmup';
   private started = 0;
   private drainStarted?: number;
+  private uploadDrain = { version: 1, soft_seconds: 120, step_seconds: 30,
+    hard_seconds: 300, sample_seconds: 1, empty_samples: 3 };
   private sampleStarted = 0;
   private previousCPU: number | null = null;
   private frameTimes: number[] = [];
@@ -81,6 +83,7 @@ export class PerfRun {
     if (scenario !== 'baseline' && (!(connection.datakitUrl || connection.datawayUrl) || !connection.rumAppId.trim()))
       throw new Error('Provide an SDK connection and platform RUM app ID privately');
     this.profile = p; this.privateConnection = connection; this.scenario = scenario; this.hostLaunchID = hostLaunchID;
+    this.uploadDrain = p.execution?.upload_drain ?? this.uploadDrain;
     this.rate = scenario === 'baseline' ? requestedBaselineRate : scenario === 'sdk_medium' ? p.workload.medium_rate_per_second : p.workload.light_rate_per_second;
     const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
     this.store = new NativeRunStore(id);
@@ -117,7 +120,7 @@ export class PerfRun {
         cpu_total_denominator: 'cpu_core_count', resource_phase: 'measured', resource_aggregation: 'duration_weighted',
         scheduler: SCHEDULER, execution_model: 'single_engine_thread_logical_lanes_async_http',
         sample_unit: p.engine.scene === 'gameplay_2d' ? 'game_state_sync_request' : 'producer_iteration_attempt', event_count_scope: 'generated_calls_not_delivery',
-        throughput_window: 'measured_including_inflight_completion', warmup_seconds: p.workload.warmup_seconds, drain_seconds: 120,
+        throughput_window: 'measured_including_inflight_completion', warmup_seconds: p.workload.warmup_seconds, drain_seconds: this.uploadDrain.hard_seconds,
         workload_revision: WORKLOAD_REVISION, producer_count: p.workload.producer_count ?? 8,
         max_inflight_samples: p.workload.max_inflight_samples ?? 256, http_fixture: connection.httpWorkloadId || 'unverified' },
       environment: { thermal_state: device.thermal_state ?? null, low_power_mode: device.low_power_mode ?? null },
@@ -414,6 +417,7 @@ export class PerfRun {
       this.trafficStart = host<Row>('monitoring_status', { run_id: this.store!.runID }).snapshot as Row ?? null;
       if (this.hasStartedSDK) { sdk.replay.stop(); sdk.rum.stopView(); }
       host('monitoring_drain', { run_id: this.store!.runID, replay_enabled: this.activeReplay,
+        upload_drain: this.uploadDrain,
         rum_enabled: this.scenario !== 'baseline' && !!this.profile!.sdk_config.rum });
       const poll = (): void => {
         if (!this.running || generation !== this.generation) return;
@@ -423,7 +427,7 @@ export class PerfRun {
             this.uploadCompletion = state.upload_completion as Row;
             this.finish(status); return;
           }
-          if (performance.now()-this.drainStarted! >= 130000 || state.state === 'failed') {
+          if (performance.now()-this.drainStarted! >= (this.uploadDrain.hard_seconds+30)*1000 || state.state === 'failed') {
             this.uploadCompletion = { run_id: this.store!.runID, status: 'monitoring_failed', next_round_blocked: true };
             this.finish(status); return;
           }
@@ -468,7 +472,7 @@ export class PerfRun {
         workload_status: workloadStatus, workflow_status: settled ? workloadStatus : 'failed', upload_completion: this.uploadCompletion,
         measurement_status: workloadStatus === 'completed' ? 'exploratory' : 'invalid',
         delivery_status: this.scenario === 'baseline' ? 'not_required' : 'unknown', verdict: 'inconclusive',
-        stress_generated_count: this.counters.generated, stress: this.finalStress, sdk_drain_target_ms: 120000, sdk_drain_duration_ms: this.drainStarted === undefined ? 0 : performance.now()-this.drainStarted, performance_eligible: false, upload_evidence: 'queue_observation_not_ingestion' });
+        stress_generated_count: this.counters.generated, stress: this.finalStress, sdk_drain_target_ms: this.uploadDrain.hard_seconds*1000, sdk_drain_duration_ms: this.drainStarted === undefined ? 0 : performance.now()-this.drainStarted, performance_eligible: false, upload_evidence: 'queue_observation_not_ingestion' });
       const runID = this.store?.runID;
       this.notify(`${status} · ${runID}`);
       this.completed(status, runID);

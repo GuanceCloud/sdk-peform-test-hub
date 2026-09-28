@@ -17,6 +17,8 @@ static double PerfDiagnosticsClock(void) { return NSProcessInfo.processInfo.syst
 @property(nonatomic) PerfSDKUploadMonitor *uploadMonitor;
 @property NSDictionary *queueSnapshot, *uploadCompletion;
 @property BOOL draining;
+@property NSString *recoveryAttempt;
+@property NSString *recoveryState;
 @end
 
 @implementation PerfSDKDiagnostics
@@ -81,11 +83,65 @@ static double PerfDiagnosticsClock(void) { return NSProcessInfo.processInfo.syst
             @"collector_version":self.class.SDKVersion, @"collector_source":self.class.collectorSource,
             @"error":self.failure ?: NSNull.null, @"result":self.result ?: NSNull.null,
             @"upload_completion":self.uploadCompletion ?: NSNull.null,
+            @"recovery_state":self.recoveryState ?: @"idle",
+            @"recovery_attempt_id":self.recoveryAttempt ?: NSNull.null,
             @"queue":self.queueSnapshot ?: @{@"readable":@NO, @"empty":@NO,
                 @"reason":@"Native upload drain has not observed the current SDK queues"}};
     }
 }
+- (void)recoverUploadsWithAttempt:(NSString *)attempt policy:(NSDictionary *)policy {
+    @synchronized (self) {
+        if ([self.recoveryState isEqual:@"draining"] || [self.recoveryAttempt isEqual:attempt]
+                || !self.enabled || ![self.state isEqual:@"finished"])
+            @throw [NSException exceptionWithName:@"InvalidRecovery" reason:@"Original uploader is unavailable" userInfo:nil];
+        self.recoveryAttempt = attempt;
+        self.recoveryState = @"draining";
+    }
+    dispatch_async(self.worker, ^{
+        NSMutableDictionary *row = [@{@"version":@1, @"run_id":self.runID, @"attempt_id":attempt,
+            @"process_mode":@"same_process", @"identity_verified":@YES,
+            @"config_verified":@YES, @"storage_owner_verified":@YES} mutableCopy];
+        @try {
+            NSDictionary *drain = [self.uploadMonitor drainWithPolicy:policy progress:^(NSDictionary *sample) {
+                NSMutableDictionary *marked = [sample mutableCopy]; marked[@"attempt_id"] = attempt;
+                [self appendRecovery:@"upload-recovery-drain.jsonl" row:marked];
+            }];
+            NSDictionary *queue = drain[@"queue_snapshot"] ?: @{};
+            BOOL rejected = [queue[@"upload_rejected_count"] unsignedIntegerValue] > 0 || [queue[@"http_400_count"] unsignedIntegerValue] > 0;
+            BOOL settled = [drain[@"queue_drained"] boolValue] && !rejected;
+            row[@"status"] = settled ? @"completed" : @"pending";
+            row[@"upload_completion"] = @{@"version":@4, @"run_id":self.runID,
+                @"policy":@"progress_aware_queue_drain_v1", @"drain_policy":policy,
+                @"status":settled ? @"queue_empty" : rejected ? @"failed" : @"timeout",
+                @"producer_closed":@YES,
+                @"queue_coverage":@[@"aggregate_sdk_database", @"replay_resource_files", @"inflight_sdk_requests"],
+                @"next_round_blocked":settled ? @NO : @YES,
+                @"consecutive_empty_samples":drain[@"consecutive_empty_samples"] ?: @0,
+                @"required_empty_samples":policy[@"empty_samples"] ?: @3,
+                @"queue_snapshot":queue, @"drain_duration_ms":drain[@"drain_duration_ms"] ?: @0,
+                @"sdk_storage_retained":@YES, @"safe_to_clear_sdk_storage":@NO};
+        } @catch (NSException *exception) {
+            row[@"status"] = @"failed"; row[@"reason"] = exception.name;
+        }
+        [self appendRecovery:@"upload-recovery.jsonl" row:row];
+        @synchronized (self) { self.recoveryState = row[@"status"]; }
+    });
+}
+- (void)appendRecovery:(NSString *)name row:(NSDictionary *)row {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:row options:0 error:nil];
+    if (!data) return;
+    NSURL *path = [self.runDirectory URLByAppendingPathComponent:name];
+    if (![NSFileManager.defaultManager fileExistsAtPath:path.path]) [NSData.data writeToURL:path atomically:YES];
+    NSFileHandle *handle = [NSFileHandle fileHandleForWritingToURL:path error:nil];
+    if (!handle) return;
+    @try { [handle seekToEndOfFile]; [handle writeData:data]; [handle writeData:[@"\n" dataUsingEncoding:NSUTF8StringEncoding]]; }
+    @finally { [handle closeFile]; }
+}
 - (void)beginDrain {
+    [self beginDrainWithPolicy:@{@"version":@1, @"soft_seconds":@120, @"step_seconds":@30,
+        @"hard_seconds":@300, @"sample_seconds":@1, @"empty_samples":@3}];
+}
+- (void)beginDrainWithPolicy:(NSDictionary *)policy {
     @synchronized (self) {
         if (self.draining || self.uploadCompletion) return;
         self.draining = YES;
@@ -93,19 +149,29 @@ static double PerfDiagnosticsClock(void) { return NSProcessInfo.processInfo.syst
     dispatch_async(self.worker, ^{
         NSNumber *workloadEnded = @((long long)(NSDate.date.timeIntervalSince1970*1000));
         NSDictionary *start = self.snapshot;
-        NSDictionary *drain = self.enabled ? [self.uploadMonitor drainWithTimeoutSeconds:120 progress:^(NSDictionary *snapshot) {
+        NSDictionary *drain = self.enabled ? [self.uploadMonitor drainWithPolicy:policy progress:^(NSDictionary *snapshot) {
             @synchronized (self) { self.queueSnapshot = snapshot; }
+            NSData *line = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:nil];
+            NSURL *path = [self.runDirectory URLByAppendingPathComponent:@"upload-drain.jsonl"];
+            if (line) {
+                if (![NSFileManager.defaultManager fileExistsAtPath:path.path]) [NSData.data writeToURL:path atomically:YES];
+                NSFileHandle *handle = [NSFileHandle fileHandleForWritingToURL:path error:nil];
+                if (handle) { [handle seekToEndOfFile]; [handle writeData:line]; [handle writeData:[@"\n" dataUsingEncoding:NSUTF8StringEncoding]]; [handle closeFile]; }
+            }
         }] : @{@"queue_snapshot":@{}, @"consecutive_empty_samples":@0, @"queue_drained":@YES, @"timed_out":@NO, @"drain_duration_ms":@0};
         NSDictionary *queue = drain[@"queue_snapshot"] ?: @{};
         BOOL rejected = [queue[@"upload_rejected_count"] unsignedIntegerValue] > 0 || [queue[@"http_400_count"] unsignedIntegerValue] > 0;
         BOOL settled = !self.enabled || ([drain[@"queue_drained"] boolValue] && !rejected);
-        NSDictionary *completion = @{@"version":@3, @"run_id":self.runID,
+        NSDictionary *completion = @{@"version":@4, @"run_id":self.runID,
             @"workload_end_time_ms":workloadEnded,
             @"status":!self.enabled ? @"not_required" : rejected ? @"failed" : settled ? @"queue_empty" : [drain[@"timed_out"] boolValue] ? @"timeout" : @"unverified",
-            @"policy":@"preserved_storage_queue_drain_v1", @"next_round_blocked":settled ? @NO : @YES,
-            @"consecutive_empty_samples":drain[@"consecutive_empty_samples"] ?: @0, @"required_empty_samples":@3,
-            @"timeout_seconds":@120, @"drain_duration_ms":drain[@"drain_duration_ms"] ?: @0,
+            @"policy":@"progress_aware_queue_drain_v1", @"drain_policy":policy,
+            @"next_round_blocked":settled ? @NO : @YES,
+            @"consecutive_empty_samples":drain[@"consecutive_empty_samples"] ?: @0, @"required_empty_samples":policy[@"empty_samples"] ?: @3,
+            @"timeout_seconds":policy[@"hard_seconds"] ?: @300, @"drain_duration_ms":drain[@"drain_duration_ms"] ?: @0,
             @"queue_snapshot":queue, @"safe_to_clear_sdk_storage":@NO, @"sdk_storage_retained":@YES,
+            @"producer_closed":@YES,
+            @"queue_coverage":@[@"aggregate_sdk_database", @"replay_resource_files", @"inflight_sdk_requests"],
             @"http_400_count":queue[@"http_400_count"] ?: @0,
             @"upload_failure_count":queue[@"upload_failure_count"] ?: @0,
             @"upload_rejected_count":queue[@"upload_rejected_count"] ?: @0,

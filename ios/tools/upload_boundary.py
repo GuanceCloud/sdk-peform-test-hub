@@ -2,7 +2,7 @@
 import json
 
 
-from upload_settlement import require_settled_upload
+from upload_settlement import require_settled_upload, read_recovery_attempts
 
 
 def require_settled_history(root):
@@ -16,13 +16,14 @@ def require_settled_history(root):
             summary = path / 'summary.json'
             if not summary.is_file():
                 raise RuntimeError('Previous run is active or incomplete')
-            require_settled_upload(json.loads((path / 'run.json').read_text()), json.loads(summary.read_text()))
+            require_settled_upload(json.loads((path / 'run.json').read_text()),
+                                   json.loads(summary.read_text()), read_recovery_attempts(path))
 
 
-def collection_budget(workload, cases=1):
-    """Allow the host's 120-second drain and collection slack for every case."""
-    return (cases * (workload['duration_seconds'] + workload['warmup_seconds'] + 150)
-            + ((cases - 1) * workload['cooldown_seconds'] if cases > 1 else 0))
+def collection_budget(workload, cases=1, policy=None):
+    """Keep collection outside the native hard limit, with export slack."""
+    from drain_policy import collection_budget as budget
+    return budget(workload, cases, policy)
 
 
 def require_disposable_storage(run, summary):

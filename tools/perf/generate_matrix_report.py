@@ -303,6 +303,8 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
                'status_dimensions': dimensions,
                'workflow_status': data['summary'].get('workflow_status', data['summary'].get('status')),
                'upload_status': (data['summary'].get('upload_completion') or {}).get('status')}
+        from upload_settlement import read_recovery_attempts
+        row['upload_recovery_attempts'] = read_recovery_attempts(record['path'])
         row['sdk_transport'] = summarize_transport(data.get('sdk_transport_receipts', []), identifier)
         run_rows.append(row)
         groups[canonical].append(row)
@@ -767,10 +769,13 @@ def render(summary, paths=(), lang="en"):
     sections = groups['correctness']
     sections += ['<h3>Per-run status dimensions</h3>', table([
         {'run_id': row['run_id'], 'workflow_status': row.get('workflow_status'),
-         'upload_status': row.get('upload_status'), **row['status_dimensions']} for row in summary['runs']
+         'upload_status': row.get('upload_status'),
+         'recovery_status': (row.get('upload_recovery_attempts') or [{}])[-1].get('status'),
+         **row['status_dimensions']} for row in summary['runs']
     ], [('run_id', 'Run'), ('execution', 'Execution'), ('measurement', 'Measurement'),
         ('delivery', 'Delivery'), ('workflow_status', 'Workflow status'),
-        ('upload_status', 'Upload settlement'), ('verdict', 'Verdict')])]
+        ('upload_status', 'Original upload settlement'), ('recovery_status', 'Later recovery'),
+        ('verdict', 'Verdict')])]
     failed_rows = [{'label': row.get('run_id'), **row['metrics']} for row in summary.get('excluded', []) if row.get('metrics')]
     if failed_rows:
         sections += ['<h3>Excluded Run Load Evidence</h3>', events_table(failed_rows)]

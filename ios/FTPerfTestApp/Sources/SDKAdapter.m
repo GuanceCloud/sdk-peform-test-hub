@@ -122,6 +122,9 @@ static BOOL PerfSDKInitializedInProcess = NO;
 - (NSDictionary *)drainUploadsWithTimeoutSeconds:(double)seconds progress:(void (^)(NSDictionary *))progress {
     return [self.uploadMonitor drainWithTimeoutSeconds:seconds progress:progress];
 }
+- (NSDictionary *)drainUploadsWithPolicy:(NSDictionary *)policy progress:(void (^)(NSDictionary *))progress {
+    return [self.uploadMonitor drainWithPolicy:policy progress:progress];
+}
 - (void)flush { if (self.started) [FTSDKAgent.sharedInstance flushSyncData]; }
 - (void)shutdown { if (self.started) [FTSDKAgent shutDown]; _started = NO; }
 @end

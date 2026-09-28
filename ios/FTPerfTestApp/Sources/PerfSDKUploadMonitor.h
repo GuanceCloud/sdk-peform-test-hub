@@ -8,4 +8,5 @@
 - (void)configureRedactedValues:(NSArray<NSString *> *)values;
 - (NSDictionary *)uploadQueueSnapshot;
 - (NSDictionary *)drainWithTimeoutSeconds:(double)seconds progress:(void (^)(NSDictionary *snapshot))progress;
+- (NSDictionary *)drainWithPolicy:(NSDictionary *)policy progress:(void (^)(NSDictionary *snapshot))progress;
 @end

@@ -38,6 +38,9 @@ def intent_arguments(args, profile, launch_id, environment):
     for key, value in profile['workload'].items():
         result += ['--ei', key, str(value)]
     result += ['--ei', 'baseline_rate_per_second', str(args.baseline_rate)]
+    for key, value in getattr(args, 'upload_drain', {}).items():
+        if key != 'version':
+            result += ['--ei', 'upload_' + key, str(value)]
     for key, value in profile['modules'].items():
         result += ['--ez', 'enable_' + ('session_replay' if key == 'replay' else key), str(value).lower()]
     for key, value in profile['sdk_config'].items():
@@ -115,7 +118,7 @@ def run_case(args, profile, source_environment):
     if 'Error:' in result.stdout or 'Error:' in result.stderr:
         raise RuntimeError('App launch failed; rebuild/install the current performance host')
     work = profile['workload']
-    deadline = time.monotonic() + work['duration_seconds'] + work['warmup_seconds'] + 240
+    deadline = time.monotonic() + work['duration_seconds'] + work['warmup_seconds'] + args.upload_drain['hard_seconds'] + 120
     remote = REMOTE + '/' + identifier
     while time.monotonic() < deadline:
         result = adb(args.device, 'shell', 'cat', remote + '/summary.json', allow_failure=True)
@@ -162,16 +165,81 @@ def run_case(args, profile, source_environment):
     adb(args.device, 'shell', 'am', 'force-stop', PACKAGE)
     return 0
 
+
+def recover_uploads(args):
+    from drain_policy import resolve
+    from upload_settlement import require_settled_upload, read_recovery_attempts
+    if args.app or args.profile or args.fresh_install or args.output and args.output.suffix == '.apk':
+        raise ValueError('Upload recovery cannot install an app or replace the original profile')
+    if not args.run_id or not args.run_id.replace('-', '').replace('_', '').isalnum():
+        raise ValueError('Invalid original run ID')
+    process_id = adb(args.device, 'shell', 'pidof', PACKAGE, allow_failure=True).stdout.strip()
+    if not process_id:
+        raise RuntimeError('Original uploader is not running; cold recovery is unsupported')
+    remote = REMOTE + '/' + args.run_id
+    run = json.loads(adb(args.device, 'shell', 'cat', remote + '/run.json').stdout)
+    summary = json.loads(adb(args.device, 'shell', 'cat', remote + '/summary.json').stdout)
+    if run.get('run_id') != args.run_id or summary.get('run_id') != args.run_id:
+        raise RuntimeError('Original run identity mismatch')
+    if summary.get('workload_status') != 'completed':
+        raise RuntimeError('Upload-only recovery requires a completed measured workload')
+    policy = resolve(overrides={key: getattr(args, 'upload_' + option + '_' + suffix)
+        for option, suffix, key in (('soft', 'seconds', 'soft_seconds'), ('step', 'seconds', 'step_seconds'),
+            ('hard', 'seconds', 'hard_seconds'), ('sample', 'seconds', 'sample_seconds'),
+            ('empty', 'samples', 'empty_samples'))})
+    attempt = str(uuid.uuid4())
+    with tempfile.TemporaryDirectory(prefix='ft-perf-upload-recovery-') as temporary:
+        request = Path(temporary) / 'request.json'
+        request.write_text(json.dumps({'run_id': args.run_id, 'attempt_id': attempt, 'upload_drain': policy}))
+        adb(args.device, 'push', str(request), remote + '/upload-recovery-request.json')
+    deadline = time.monotonic() + policy['hard_seconds'] + 60
+    row = None
+    while time.monotonic() < deadline:
+        lines = adb(args.device, 'shell', 'cat', remote + '/upload-recovery.jsonl', allow_failure=True).stdout.splitlines()
+        for line in lines:
+            try:
+                candidate = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if candidate.get('attempt_id') == attempt:
+                row = candidate
+        if row:
+            break
+        time.sleep(1)
+    if row is None:
+        raise RuntimeError('Recovery observation timed out; original uploader and storage remain in place')
+    directory = (args.output or ROOT / 'perf-results/android' / ('upload-recovery-' + attempt)).resolve()
+    directory.mkdir(parents=True, exist_ok=False)
+    adb(args.device, 'pull', remote, str(directory / 'run'), timeout=120)
+    attempts = [item for item in read_recovery_attempts(directory / 'run')
+                if item.get('attempt_id') == attempt]
+    try:
+        if row.get('status') != 'completed':
+            raise RuntimeError('Current upload recovery attempt did not settle')
+        require_settled_upload(run, summary, attempts)
+        settled = True
+    except RuntimeError:
+        settled = False
+    if settled:
+        current = adb(args.device, 'shell', 'pidof', PACKAGE, allow_failure=True).stdout.strip()
+        if current and current != process_id:
+            raise RuntimeError('Uploader process changed during recovery; refusing to stop an unowned process')
+        if current:
+            adb(args.device, 'shell', 'am', 'force-stop', PACKAGE)
+    print(json.dumps({'run_id': args.run_id, 'attempt_id': attempt, 'settled': settled,
+                      'status': row.get('status'), 'evidence': str(directory / 'run')}, indent=2))
+    return 0 if settled else 1
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     add_common_arguments(parser, default_platform='android')
     add_android_arguments(parser)
     args = normalize(parser, parser.parse_args(argv))
-    if args.recover_uploads and (args.mode != 'single' or args.scenario):
-        parser.error('--recover-uploads requires default single mode without --scenario')
+    if args.recover_uploads and args.mode != 'recover-uploads':
+        parser.error('--recover-uploads requires upload recovery mode')
     if args.platform != 'android' or args.framework != 'native':
         parser.error('Expected android/native')
-    if args.mode not in ('single', 'compare', 'compatibility'):
+    if args.mode not in ('single', 'compare', 'compatibility', 'recover-uploads'):
         parser.error('Android currently supports single, compare and compatibility; matrix/network are not implemented')
     if args.fresh_install:
         parser.error('Android history-backed fresh installation is not implemented; caches are preserved')
@@ -179,10 +247,11 @@ def main(argv=None):
         parser.error('Android requires an explicit --device serial from adb devices')
     try:
         validate_capability(args)
+        if args.mode == 'recover-uploads':
+            with device_lock(args.device):
+                return recover_uploads(args)
         profile, resolution = resolve_profile(args)
         validate_connection(profile, os.environ)
-        if args.recover_uploads and not (os.environ.get('FT_PERF_DATAKIT_URL') or os.environ.get('FT_PERF_DATAWAY_URL')):
-            raise ValueError('Upload recovery requires the intended SDK connection environment')
         if args.app and (not args.app.is_file() or args.app.suffix != '.apk'):
             parser.error('--app must be an existing APK')
         virtual = adb(args.device, 'shell', 'getprop', 'ro.kernel.qemu').stdout.strip() == '1'

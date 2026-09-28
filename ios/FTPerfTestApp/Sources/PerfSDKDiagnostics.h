@@ -13,6 +13,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSDictionary *)snapshot;
 - (NSDictionary *)status;
 - (void)beginDrain;
+- (void)beginDrainWithPolicy:(NSDictionary *)policy;
+- (void)recoverUploadsWithAttempt:(NSString *)attempt policy:(NSDictionary *)policy;
 - (void)finishWithCompletion:(nullable void (^)(NSDictionary *result))completion;
 @end
 NS_ASSUME_NONNULL_END

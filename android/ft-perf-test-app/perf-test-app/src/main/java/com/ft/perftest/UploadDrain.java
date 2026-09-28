@@ -13,6 +13,8 @@ final class UploadDrain {
 
     static JSONObject drain(PerfConfig config, SdkTrafficMonitor traffic, RunStore store) throws Exception {
         return NativeUploadDrain.drain(config.enableSessionReplay, config.enableRum, traffic::snapshot,
-                store.getRunId(), sample -> store.appendJsonLine("upload-drain.jsonl", sample));
+                store.getRunId(), sample -> store.appendJsonLine("upload-drain.jsonl", sample),
+                NativeUploadDrain.policy(config.uploadSoftSeconds, config.uploadStepSeconds,
+                        config.uploadHardSeconds, config.uploadSampleSeconds, config.uploadEmptySamples));
     }
 }

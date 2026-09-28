@@ -60,9 +60,35 @@ static NSMutableDictionary<NSString *, PerfSDKDiagnostics *> *FTPerfMonitoring;
                     [monitor startWithRunID:runID directory:directory sdkEnabled:[request[@"sdk_enabled"] boolValue] completion:nil];
                 }
                 if (!monitor) @throw [NSException exceptionWithName:@"InvalidRun" reason:@"Monitoring has not started for this run" userInfo:nil];
-                if ([action isEqual:@"monitoring_drain"]) [monitor beginDrain];
+                if ([action isEqual:@"monitoring_drain"]) {
+                    NSDictionary *policy = [request[@"upload_drain"] isKindOfClass:NSDictionary.class] ? request[@"upload_drain"] : nil;
+                    if (policy) [monitor beginDrainWithPolicy:policy]; else [monitor beginDrain];
+                }
                 if ([action isEqual:@"monitoring_finish"]) [monitor finishWithCompletion:nil];
                 data = monitor.status;
+            } else if ([action isEqual:@"upload_recovery_poll"]) {
+                data = @{@"state":@"idle"};
+                for (NSString *runID in FTPerfMonitoring ?: @{}) {
+                    NSURL *directory = [self.root URLByAppendingPathComponent:runID isDirectory:YES];
+                    NSURL *requestURL = [directory URLByAppendingPathComponent:@"upload-recovery-request.json"];
+                    NSData *raw = [NSData dataWithContentsOfURL:requestURL];
+                    if (!raw) continue;
+                    NSDictionary *recovery = [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil];
+                    NSString *attempt = recovery[@"attempt_id"];
+                    if (![self safeName:attempt] || ![recovery[@"run_id"] isEqual:runID])
+                        @throw [NSException exceptionWithName:@"InvalidRecovery" reason:@"Recovery identity mismatch" userInfo:nil];
+                    NSDictionary *summary = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:[directory URLByAppendingPathComponent:@"summary.json"]] options:0 error:nil];
+                    NSDictionary *original = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:[directory URLByAppendingPathComponent:@"run.json"]] options:0 error:nil];
+                    if (![summary[@"status"] isEqual:@"upload_pending"] || ![summary[@"workload_status"] isEqual:@"completed"]
+                        || ![original[@"run_id"] isEqual:runID]
+                        || ![original[@"native_sdk_versions"][@"sdk"] isEqual:PerfSDKDiagnostics.SDKVersion])
+                        @throw [NSException exceptionWithName:@"InvalidRecovery" reason:@"Original run cannot be reattached" userInfo:nil];
+                    PerfSDKDiagnostics *monitor = FTPerfMonitoring[runID];
+                    if (![monitor.status[@"recovery_attempt_id"] isEqual:attempt]
+                            && ![monitor.status[@"recovery_state"] isEqual:@"draining"])
+                        [monitor recoverUploadsWithAttempt:attempt policy:recovery[@"upload_drain"]];
+                    data = @{@"state":monitor.status[@"recovery_state"] ?: @"idle", @"attempt_id":attempt};
+                }
             } else if ([action isEqual:@"launch_options"]) {
                 NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
                 BOOL autoRun = [arguments containsObject:@"--ft-perf-autostart"] || [arguments containsObject:@"--autostart"];

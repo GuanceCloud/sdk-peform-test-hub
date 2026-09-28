@@ -196,21 +196,21 @@ reverse mapping. SDK endpoints continue to come from the supplied environment.
 
 The pinned SDK queue adapter observes persistent records, Replay files, producer
 queues, in-flight uploads and diagnostic loss signals. Three consecutive empty
-observations allow the next process. Drain is bounded at 120 seconds; timeout,
+observations allow the next process. Drain starts with 120 seconds, extends by
+30 seconds on observed progress, and stops by 300 seconds; timeout,
 missing observations or discarded data stop scheduling and retain storage.
 The pinned adapter resets the exhausted SDK retry budget at most once every
-15 seconds during drain only, preserving failure counters and the 120-second
+15 seconds during drain only, preserving failure counters and the configured
 deadline. This diagnostic tail policy is recorded separately from measured work.
 Queue settlement is not backend ingestion confirmation. Reports label retained
 storage comparisons exploratory and keep measured metrics separate from drain.
 
-If the previous App process has exited with pending storage, the experimental
-`--recover-uploads` operation reopens storage on the **same selected device**,
-initializes the SDK without a measured workload and records separate recovery
-artifacts. It requires a compatible SDK build, all storage-producing features,
-and the intended SDK connection environment. It never clears the queue or edits
-historical results to claim delivery. An active process remains protected;
-attaching recovery to an existing uploader is not implemented. Comparison
+`--mode recover-uploads --run-id <original-run-id>` reobserves the existing
+uploader in the same process, without a measured workload or app replacement.
+The host verifies run/build/SDK identity and original module/connection mode,
+then appends recovery samples and a separate attempt record. It never clears the
+queue or edits historical results. If the original process has exited, cold
+recovery is blocked until queue compatibility can be proved. Comparison
 checkpoint resume is also not implemented; after verified recovery, start a new
 comparison output directory and rerun complete pairs.
 

@@ -14,7 +14,7 @@ static __weak PerfSDKUploadMonitor *PerfUploadObserver;
 @property NSString *runID;
 @property NSURL *runDirectory;
 + (BOOL)observesUploadPath:(NSString *)path;
-- (void)observeUploadResponse:(NSHTTPURLResponse *)response data:(NSData *)data error:(NSError *)error;
+- (void)observeUploadResponse:(NSHTTPURLResponse *)response data:(NSData *)data error:(NSError *)error path:(NSString *)path;
 @end
 
 static BOOL PerfInstallUploadObserver(void) {
@@ -38,7 +38,7 @@ static BOOL PerfInstallUploadObserver(void) {
             ((void (*)(id, SEL, id, PerfUploadCompletion))original)(client, NSSelectorFromString(@"sendRequest:completion:"), request,
                 ^(NSHTTPURLResponse *response, NSData *data, NSError *error) {
                     @try {
-                        [observer observeUploadResponse:response data:data error:error];
+                        [observer observeUploadResponse:response data:data error:error path:path];
                         if (completion) completion(response, data, error);
                     } @finally {
                         @synchronized (observer) { if (observer.inflightUploads) observer.inflightUploads--; }
@@ -61,12 +61,12 @@ static BOOL PerfInstallUploadObserver(void) {
 }
 - (void)start { self.uploadObserverAvailable = PerfInstallUploadObserver(); PerfUploadObserver = self; }
 - (void)configureRedactedValues:(NSArray<NSString *> *)values { @synchronized (self) { self.redactedUploadValues = [values copy] ?: @[]; } }
-- (void)observeUploadResponse:(NSHTTPURLResponse *)response data:(NSData *)data error:(NSError *)error {
+- (void)observeUploadResponse:(NSHTTPURLResponse *)response data:(NSData *)data error:(NSError *)error path:(NSString *)path {
     // A discarded 4xx batch can leave an empty database. Never report that as
     // successful drain; keep all transport failures visible, including retries.
     @synchronized (self) {
         if (error || response.statusCode < 200 || response.statusCode >= 300) self.uploadFailureCount++;
-        else self.uploadSuccessCount++;
+        else if (![path isEqual:@"/v1/check/rum/replay_assets"]) self.uploadSuccessCount++;
         // The pinned Log/RUM and Replay workers discard these responses instead
         // of retrying. Retried transport failures remain counted, but may settle
         // once their retained data is sent and all queues become empty.
@@ -102,11 +102,30 @@ static BOOL PerfInstallUploadObserver(void) {
     }
 }
 - (NSDictionary *)drainWithTimeoutSeconds:(double)seconds progress:(void (^)(NSDictionary *))progress {
+    return [self drainWithPolicy:@{@"version":@1, @"soft_seconds":@(seconds), @"step_seconds":@30,
+        @"hard_seconds":@(seconds), @"sample_seconds":@1, @"empty_samples":@3} progress:progress];
+}
+- (NSDictionary *)drainWithPolicy:(NSDictionary *)policy progress:(void (^)(NSDictionary *))progress {
     NSAssert(!NSThread.isMainThread, @"SDK upload drain requires a worker thread");
+    double soft = [policy[@"soft_seconds"] doubleValue], step = [policy[@"step_seconds"] doubleValue];
+    double hard = [policy[@"hard_seconds"] doubleValue], interval = [policy[@"sample_seconds"] doubleValue];
+    NSUInteger requiredEmpty = [policy[@"empty_samples"] unsignedIntegerValue];
+    if (![policy[@"version"] isEqual:@1] || soft < 1 || step < 1 || hard < soft || hard > 7200
+        || interval < 1 || interval > 10 || requiredEmpty < 2 || requiredEmpty > 10)
+        @throw [NSException exceptionWithName:@"InvalidDrainPolicy" reason:@"Invalid upload drain policy" userInfo:nil];
     double started = NSProcessInfo.processInfo.systemUptime;
     NSUInteger emptySamples = 0; NSDictionary *snapshot;
     NSString *probeError = nil;
-    do {
+    double deadline = soft, progressAt = -1;
+    NSInteger priorPending = NSIntegerMax;
+    NSUInteger priorSuccess = 0;
+    BOOL sawSuccess = NO;
+    while (NSProcessInfo.processInfo.systemUptime-started < hard) {
+        double elapsed = NSProcessInfo.processInfo.systemUptime-started;
+        if (elapsed >= deadline) {
+            if (deadline >= hard || progressAt < MAX(0, deadline-step)) break;
+            deadline = MIN(hard, deadline+step);
+        }
         @try {
             [FTSDKAgent.sharedInstance flushSyncData];
             snapshot = [self uploadQueueSnapshot];
@@ -114,14 +133,31 @@ static BOOL PerfInstallUploadObserver(void) {
             probeError = exception.name ?: @"queue_probe_exception";
             snapshot = @{@"readable":@NO, @"empty":@NO, @"reason":@"Pinned SDK queue probe failed", @"error":probeError};
         }
+        NSInteger pending = [snapshot[@"database_record_count"] integerValue]
+            + [snapshot[@"replay_pending_file_count"] integerValue]
+            + [snapshot[@"inflight_request_count"] integerValue];
+        NSUInteger successes = [snapshot[@"upload_success_count"] unsignedIntegerValue];
+        BOOL useful = [snapshot[@"readable"] boolValue] &&
+            (pending < priorPending || (sawSuccess && successes > priorSuccess));
+        if (useful) progressAt = NSProcessInfo.processInfo.systemUptime-started;
+        if ([snapshot[@"readable"] boolValue]) { priorPending = pending; priorSuccess = successes; sawSuccess = YES; }
+        NSMutableDictionary *sample = [snapshot mutableCopy];
+        sample[@"version"] = @4; sample[@"run_id"] = self.runID ?: @"";
+        sample[@"elapsed_ms"] = @((NSProcessInfo.processInfo.systemUptime-started)*1000);
+        sample[@"deadline_ms"] = @(deadline*1000); sample[@"useful_progress"] = @(useful);
+        sample[@"producer_closed"] = @YES;
+        snapshot = sample;
         if (progress) progress(snapshot);
         if (probeError) break;
+        if ([snapshot[@"upload_rejected_count"] unsignedIntegerValue] > 0 ||
+            [snapshot[@"http_400_count"] unsignedIntegerValue] > 0) break;
         emptySamples = [snapshot[@"empty"] boolValue] ? emptySamples+1 : 0;
-        if (emptySamples >= 3) break;
-        [NSThread sleepForTimeInterval:1];
-    } while (NSProcessInfo.processInfo.systemUptime-started < seconds);
+        if (emptySamples >= requiredEmpty) break;
+        [NSThread sleepForTimeInterval:interval];
+    }
     return @{@"queue_snapshot":snapshot ?: @{}, @"consecutive_empty_samples":@(emptySamples),
-        @"queue_drained":@(emptySamples >= 3), @"timed_out":@(emptySamples < 3 && !probeError), @"probe_error":probeError ?: NSNull.null,
+        @"queue_drained":@(emptySamples >= requiredEmpty), @"timed_out":@(emptySamples < requiredEmpty && !probeError), @"probe_error":probeError ?: NSNull.null,
+        @"drain_policy":policy,
         @"drain_duration_ms":@((NSProcessInfo.processInfo.systemUptime-started)*1000)};
 }
 - (NSDictionary *)uploadQueueSnapshot {

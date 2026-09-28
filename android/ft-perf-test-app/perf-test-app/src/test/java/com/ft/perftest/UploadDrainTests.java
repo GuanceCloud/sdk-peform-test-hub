@@ -30,6 +30,17 @@ public class UploadDrainTests {
         }
     }
 
+    @Test public void progressExtendsOnlyTheRecentWindowAndStopsAtHardLimit() throws Exception {
+        assertTrue(NativeUploadDrain.progressAllowsExtension(120000, 30000, 300000, 100000));
+        assertFalse(NativeUploadDrain.progressAllowsExtension(150000, 30000, 300000, 100000));
+        assertFalse(NativeUploadDrain.progressAllowsExtension(300000, 30000, 300000, 299000));
+        assertEquals(300, NativeUploadDrain.policy(120, 30, 300, 1, 3).getInt("hard_seconds"));
+        try {
+            NativeUploadDrain.policy(120, 30, 119, 1, 3);
+            fail("Hard limit below soft limit must be rejected");
+        } catch (IllegalArgumentException expected) { }
+    }
+
     @Test public void externalRecorderUsesActualSdkNoOpShape() throws Exception {
         // alpha06 uses this concrete class for externalRecorderMode. It has no capture queue.
         NoOpRecorder external = new NoOpRecorder();

@@ -126,10 +126,10 @@ int main(int argc,const char **argv) { @autoreleasepool {
     NSString *errors=[NSString stringWithContentsOfURL:[run URLByAppendingPathComponent:@"sdk-upload-errors.jsonl"] encoding:NSUTF8StringEncoding error:nil];
     CHECK(![errors containsString:@"private-response"]);
     // A physically empty observed queue after a discarded request does not
-    // permit the next case. Exercise the actual shared three-sample drain.
+    // permit the next case. Rejection now stops observation immediately.
     [on setValue:[DrainProbe new] forKey:@"uploadMonitor"];
     [on beginDrain]; CHECK(Wait(^BOOL{return [on.status[@"upload_completion"] isKindOfClass:NSDictionary.class];}));
-    CHECK([on.status[@"upload_completion"][@"consecutive_empty_samples"] integerValue]==3);
+    CHECK([on.status[@"upload_completion"][@"consecutive_empty_samples"] integerValue]==0);
     CHECK([on.status[@"upload_completion"][@"status"] isEqual:@"failed"]);
     CHECK([on.status[@"upload_completion"][@"next_round_blocked"] boolValue]);
     CHECK(CFGetTypeID((__bridge CFTypeRef)on.status[@"upload_completion"][@"next_round_blocked"]) == CFBooleanGetTypeID());

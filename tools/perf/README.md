@@ -108,7 +108,7 @@ Use canonical `--mode` and unit-bearing arguments in new documentation/scripts.
 | Platform/framework | Shared entry point |
 | --- | --- |
 | iOS/native | Single/compatibility/network on both targets; simulator compare with retained storage; physical compare and matrix execution gated on delivery confirmation |
-| Android/native | Single/compatibility; one-device compare and exited-process upload recovery implemented with runtime validation pending; matrix/network/fresh-install pending |
+| Android/native | Single/compatibility; one-device compare and same-process upload-only recovery; matrix/network/fresh-install pending |
 | iOS/Cocos | Single/compare on physical devices and existing booted simulators; shared preserved-process scheduling; optional verified iOS gate; matrix planning |
 | Android/Cocos | Single/compare on physical devices and existing emulators; shared preserved-process scheduling; optional verified iOS gate; matrix planning |
 | iOS or Android/Unity, Flutter | Reserved framework names; adapters pending |
@@ -474,14 +474,22 @@ transport coverage can be verified. Pass `--lang en` or `--lang zh` when
 generating this specialized report; the numeric JSON is language independent.
 See the [iOS external capture instructions](../../ios/README.md#external-mitmproxy-traffic-observation-for-real-uploads).
 
-### Native Android retained-upload recovery
+### SDK upload settlement and recovery
 
-`--recover-uploads` uses the selected existing Android device and starts no
-measured workload. Use it only with the intended connection environment and a
-compatible build after the prior App process has exited. It exports separate
-recovery evidence and retains SDK storage. Active-uploader attachment and automatic
-comparison checkpoint resume are not implemented. See [Android automation](../../android/README.md#adb-automation)
-for commands and current validation limitations.
+The common `upload_drain` policy defaults to a 120-second soft window, 30-second
+progress extensions, a 300-second hard limit, one-second samples, and three
+readable empty samples. Canonical v2 profiles or matching `--upload-*` CLI options
+may override it; values are resolved before device work and recorded with the run.
+The host collection deadline includes the hard limit and export slack. A timeout
+stops observation while preserving the SDK uploader and storage.
+
+Use `--mode recover-uploads --run-id <original-run-id> --device <id>` for upload-only
+same-process re-observation. Android also accepts `--recover-uploads` as an alias.
+Recovery requires the original uploader still running on that device; it never
+installs an app, repeats measured work, or rewrites the original summary. Each
+attempt appends `upload-recovery.jsonl` and `upload-recovery-drain.jsonl` evidence.
+Cold restart recovery remains blocked until an adapter proves retained-queue
+compatibility. A locally empty queue is not a backend ingestion receipt.
 
 
 ### Phase and capture diagnostics

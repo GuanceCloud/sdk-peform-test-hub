@@ -43,6 +43,8 @@ class PerfConfig {
     int lightRatePerSecond = 20;
     int mediumRatePerSecond = 80;
     int threadCount = 2;
+    int uploadSoftSeconds = 120, uploadStepSeconds = 30, uploadHardSeconds = 300;
+    int uploadSampleSeconds = 1, uploadEmptySamples = 3;
     String scenario = "all";
 
     static PerfConfig load(Context context, Intent intent) {
@@ -175,6 +177,11 @@ class PerfConfig {
             mediumRatePerSecond = flatRate;
         }
         threadCount = getIntExtra(intent, "thread_count", threadCount);
+        uploadSoftSeconds = getIntExtra(intent, "upload_soft_seconds", uploadSoftSeconds);
+        uploadStepSeconds = getIntExtra(intent, "upload_step_seconds", uploadStepSeconds);
+        uploadHardSeconds = getIntExtra(intent, "upload_hard_seconds", uploadHardSeconds);
+        uploadSampleSeconds = getIntExtra(intent, "upload_sample_seconds", uploadSampleSeconds);
+        uploadEmptySamples = getIntExtra(intent, "upload_empty_samples", uploadEmptySamples);
     }
 
     private static int getIntExtra(Intent intent, String key, int fallback) {
@@ -187,6 +194,10 @@ class PerfConfig {
     }
 
     void validateAutomatedRun() {
+        if (uploadSoftSeconds < 1 || uploadStepSeconds < 1 || uploadHardSeconds < uploadSoftSeconds
+                || uploadHardSeconds > 7200 || uploadSampleSeconds < 1 || uploadSampleSeconds > 10
+                || uploadEmptySamples < 2 || uploadEmptySamples > 10)
+            throw new IllegalArgumentException("Invalid upload drain policy");
         requireRange("duration_seconds", durationSeconds, 1, 1800);
         requireRange("warmup_seconds", warmupSeconds, 0, 60);
         requireRange("cooldown_seconds", cooldownSeconds, 0, 120);
@@ -272,6 +283,10 @@ class PerfConfig {
         json.put("repetitions", repetitions);
         json.put("cooldown_seconds", cooldownSeconds);
         json.put("baseline_rate_per_second", baselineRatePerSecond);
+        json.put("upload_drain", new JSONObject().put("version", 1)
+                .put("soft_seconds", uploadSoftSeconds).put("step_seconds", uploadStepSeconds)
+                .put("hard_seconds", uploadHardSeconds).put("sample_seconds", uploadSampleSeconds)
+                .put("empty_samples", uploadEmptySamples));
         return json;
     }
 

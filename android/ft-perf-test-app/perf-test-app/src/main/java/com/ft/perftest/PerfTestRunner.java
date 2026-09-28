@@ -89,6 +89,9 @@ class PerfTestRunner {
     private final String processLaunchId = java.util.UUID.randomUUID().toString();
     private JSONObject processBoundary;
     private JSONObject uploadCompletion;
+    private volatile RunStore lastStore;
+    private volatile String recoveryAttempt;
+    private volatile boolean recoveryRunning;
 
     PerfTestRunner(Context context, PerfConfig config, Listener listener) {
         this.appContext = context.getApplicationContext();
@@ -141,6 +144,7 @@ class PerfTestRunner {
                 runId = config.launchId;
             }
             store = new RunStore(appContext, runId);
+            lastStore = store;
             if (mode == Mode.ALL || mode == Mode.STRESS || mode == Mode.COMPARE) {
                 throw new IllegalStateException("Use the host --mode compare workflow for fresh-process paired rounds");
             }
@@ -188,10 +192,14 @@ class PerfTestRunner {
             }
 
             resourceSampler.setPhase("drain");
-            listener.onProgress("Workload ended; observing SDK queues (up to 120 seconds)");
+            listener.onProgress("Workload ended; observing SDK queues (up to " + config.uploadHardSeconds + " seconds)");
             uploadCompletion = sdkDeliveryPending ? UploadDrain.drain(config, sdkTraffic, store)
-                    : new JSONObject().put("version", 3).put("run_id", store.getRunId())
-                        .put("policy", "preserved_storage_queue_drain_v1").put("status", "not_required")
+                    : new JSONObject().put("version", 4).put("run_id", store.getRunId())
+                        .put("policy", "progress_aware_queue_drain_v1")
+                        .put("drain_policy", NativeUploadDrain.policy(config.uploadSoftSeconds,
+                                config.uploadStepSeconds, config.uploadHardSeconds,
+                                config.uploadSampleSeconds, config.uploadEmptySamples))
+                        .put("status", "not_required")
                         .put("sdk_storage_retained", true).put("safe_to_clear_sdk_storage", false)
                         .put("next_round_blocked", false).put("reason", "SDK was not initialized for this baseline");
             store.finishRound(appContext, sdkDeliveryPending, uploadCompletion);
@@ -247,6 +255,67 @@ class PerfTestRunner {
                 || "not_required".equals(uploadCompletion.optString("status")));
     }
 
+    void pollUploadRecovery() {
+        RunStore original = lastStore;
+        if (original == null || isRunning() || recoveryRunning) return;
+        File requestFile = new File(original.getRunDir(), "upload-recovery-request.json");
+        if (!requestFile.isFile()) return;
+        try {
+            JSONObject request = RunStore.readState(requestFile);
+            String attempt = request.getString("attempt_id");
+            if (!attempt.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,127}") || attempt.equals(recoveryAttempt)
+                    || !original.getRunId().equals(request.getString("run_id"))) return;
+            recoveryAttempt = attempt; recoveryRunning = true;
+            executor.submit(() -> recoverUploadAttempt(original, request, attempt));
+        } catch (Exception ignored) { }
+    }
+
+    private void recoverUploadAttempt(RunStore original, JSONObject request, String attempt) {
+        JSONObject evidence = new JSONObject();
+        try {
+            JSONObject run = RunStore.readState(new File(original.getRunDir(), "run.json"));
+            JSONObject summary = RunStore.readState(new File(original.getRunDir(), "summary.json"));
+            JSONObject oldConfig = run.getJSONObject("config");
+            if (!original.getRunId().equals(run.getString("run_id")) || !"completed".equals(summary.optString("workload_status"))
+                    || !summary.optJSONObject("upload_completion").optBoolean("next_round_blocked")
+                    || !FTSdk.AGENT_VERSION.equals(run.optString("sdk_version"))
+                    || !buildIdentity().equals(run.optString("build_identity"))
+                    || oldConfig.optBoolean("enable_log") != config.enableLog
+                    || oldConfig.optBoolean("enable_rum") != config.enableRum
+                    || oldConfig.optBoolean("enable_trace") != config.enableTrace
+                    || oldConfig.optBoolean("enable_session_replay") != config.enableSessionReplay
+                    || oldConfig.optBoolean("dataway_url_present") != !PerfConfig.isBlank(config.datawayUrl)
+                    || oldConfig.optBoolean("datakit_url_present") != !PerfConfig.isBlank(config.datakitUrl))
+                throw new IllegalStateException("Original uploader identity or configuration mismatch");
+            JSONObject requested = request.getJSONObject("upload_drain");
+            JSONObject policy = NativeUploadDrain.policy(requested.getInt("soft_seconds"), requested.getInt("step_seconds"),
+                    requested.getInt("hard_seconds"), requested.getInt("sample_seconds"), requested.getInt("empty_samples"));
+            SdkTrafficMonitor monitor = new SdkTrafficMonitor();
+            monitor.start(appContext);
+            if (!monitor.isActive()) throw new IllegalStateException("Recovery diagnostics unavailable");
+            JSONObject boundary = NativeUploadDrain.drain(config.enableSessionReplay, config.enableRum, monitor::snapshot,
+                    original.getRunId(), sample -> {
+                        sample.put("attempt_id", attempt);
+                        original.appendJsonLine("upload-recovery-drain.jsonl", sample);
+                    }, policy);
+            File directory = new File(original.getRunDir(), "upload-recovery/" + attempt);
+            if (!directory.exists() && !directory.mkdirs()) throw new IllegalStateException("Recovery evidence unavailable");
+            monitor.finishTo(original.getRunId(), directory);
+            evidence.put("version", 1).put("run_id", original.getRunId()).put("attempt_id", attempt)
+                    .put("status", "queue_empty".equals(boundary.optString("status")) ? "completed" : "pending")
+                    .put("process_mode", "same_process").put("identity_verified", true)
+                    .put("config_verified", true).put("storage_owner_verified", true)
+                    .put("upload_completion", boundary);
+            if ("completed".equals(evidence.optString("status"))) original.finishRound(appContext, true, boundary);
+        } catch (Exception error) {
+            try { evidence.put("version", 1).put("run_id", original.getRunId()).put("attempt_id", attempt)
+                    .put("status", "failed").put("reason", error.getClass().getSimpleName()); } catch (Exception ignored) { }
+        } finally {
+            try { original.appendJsonLine("upload-recovery.jsonl", evidence); } catch (Exception ignored) { }
+            recoveryRunning = false;
+        }
+    }
+
     private void addDeliveryBoundary(JSONObject summary) throws JSONException {
         summary.put("measurement_status", "exploratory");
         summary.put("delivery_status", sdkDeliveryPending ? (uploadsSettled() ? "unknown" : "pending") : "not_required");
@@ -286,7 +355,7 @@ class PerfTestRunner {
                 .put("sample_unit", "producer_iteration_attempt")
                 .put("event_count_scope", "generated_calls_not_delivery")
                 .put("throughput_window", "measured_including_inflight_completion")
-                .put("warmup_seconds", config.warmupSeconds).put("drain_seconds", UploadDrain.TIMEOUT_SECONDS)
+                .put("warmup_seconds", config.warmupSeconds).put("drain_seconds", config.uploadHardSeconds)
                 .put("workload_revision", "android-native-async-v2").put("max_inflight_samples", 256)
                 .put("http_fixture", config.httpWorkloadId));
         run.put("http_workload_id", config.httpWorkloadId);

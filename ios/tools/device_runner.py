@@ -24,7 +24,9 @@ BUNDLE='com.ft.perftest.ios'
 sys.path.insert(0,str(ROOT/'tools/perf'))
 RUN_ID=re.compile(r'\d{13}-(?:comparison-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
 RUNTIME_KEYS=('FT_PERF_DATAKIT_URL','FT_PERF_DATAWAY_URL','FT_PERF_CLIENT_TOKEN','FT_PERF_RUM_APP_ID',
-              'FT_PERF_HTTP_URL','FT_PERF_HTTP_WORKLOAD_ID','FT_PERF_MATRIX_CASE_ID','FT_PERF_BASELINE_RUN_ID')
+              'FT_PERF_HTTP_URL','FT_PERF_HTTP_WORKLOAD_ID','FT_PERF_MATRIX_CASE_ID','FT_PERF_BASELINE_RUN_ID',
+              'FT_PERF_UPLOAD_SOFT_SECONDS','FT_PERF_UPLOAD_STEP_SECONDS','FT_PERF_UPLOAD_HARD_SECONDS',
+              'FT_PERF_UPLOAD_SAMPLE_SECONDS','FT_PERF_UPLOAD_EMPTY_SAMPLES')
 TERMINAL=('completed','failed','stopped','interrupted','upload_pending')
 
 
@@ -257,7 +259,7 @@ def execute(args, profile=None):
                       'fresh_install':args.fresh_install,'profile_sha256':hashlib.sha256(json.dumps(profile,sort_keys=True).encode()).hexdigest(),
                       'acceptance_status':'pending'};save(path,manifest)
             start(core,args,manifest,path,profile)
-            wait=args.wait_seconds or (75 if args.compatibility or args.network_probe else collection_budget(profile['workload']))
+            wait=args.wait_seconds or (75 if args.compatibility or args.network_probe else collection_budget(profile['workload'], policy=getattr(args, 'upload_drain', None)))
             result=collect(core,manifest,path,wait)
         print(json.dumps({'status':result['native_status'],'run_dir':result['run_dir'],'report':result['report'],'launch_manifest':str(path),'acceptance_status':'pending'},indent=2))
         return 0 if result['native_status']=='completed' else 1

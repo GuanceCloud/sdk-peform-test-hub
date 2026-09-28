@@ -144,7 +144,7 @@ class ReportTests(unittest.TestCase):
             text = (root / 'report.html').read_text()
             self.assertIn('External SDK proxy traffic', text)
             self.assertIn('observed_partial', text)
-            self.assertIn('Queue emptiness and a quiet proxy do not prove server ingestion', text)
+            self.assertIn('queue emptiness does not prove server ingestion', text)
             self.assertFalse(json.loads((root / 'report_summary.json').read_text())['external_proxy_traffic']['whole_round_delivery_confirmed'])
 
     def test_chinese_ios_html_renders_static_headings_without_javascript(self):

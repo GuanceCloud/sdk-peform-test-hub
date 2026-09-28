@@ -126,17 +126,19 @@ remain unavailable instead of substituting payload estimates.
 
 The native diagnostics collector starts before SDK initialization. Warmup,
 measured and drain windows use native snapshots. After producers, Replay and the
-RUM view stop, the native drain observes up to 120 seconds and requires three
+RUM view stop, the native drain uses a 120-second soft window, 30-second progress
+extensions and a 300-second hard limit, and requires three
 consecutive empty samples without rejection/discard. Pending or unreadable queues
 retain completed workload data and block further scheduling. Diagnostics export
 does not shut down the business SDK; only the host ends its owned process after
 verified settlement. Queue emptiness never proves backend ingestion.
 
 Current finalization closes the diagnostics collector while retaining the SDK
-uploader. There is no supported external retry/export operation for that finished
-collector in an already-running binary. If its queue probe fails, preserve the
-process and storage for recovery; subsequent HTTP logs alone cannot establish
-settlement. A compatible probe must observe the retained work before a new case.
+uploader. A same-process `--mode recover-uploads --run-id <original-run-id>`
+request reobserves the retained queues and appends a separate attempt record.
+If its queue probe fails, preserve the process and storage; subsequent HTTP logs
+alone cannot establish settlement. Existing binaries without the recovery action
+cannot retroactively certify a pending run.
 
 Both hosts export the same `sdk_diagnostics.json` envelope and raw
 `sdk-diagnostics/` directory. HTML and Word consume the same traffic model for
@@ -222,7 +224,7 @@ Core produces 18 cases. Replay scans 4 capture FPS values × 3 image presets
 are preparation/functional checks, not accepted performance evidence.
 
 Each command prints a manifest path, case count and estimated serial duration.
-The estimate includes warmup, measurement, the maximum 120-second drain and between-case
+The estimate includes warmup, measurement, the maximum 300-second drain and between-case
 cooldown; it excludes installation/export, manual interaction and thermal recovery.
 Plans remain `configuration_only`, with all cases pending. Large suites should
 only be executed after the core results are reviewed. Unsupported `battle_3d`
@@ -365,7 +367,7 @@ and workload identity must still be valid before SDK initialization.
 
 The shared runner executes one case per owned process. Each case separates
 warmup, measured workload, producer shutdown and the native SDK queue-settlement
-phase. Settlement uses the same native observations and 120-second bound as the
+phase. Settlement uses the same native observations and configured bound as the
 Android/iOS hosts. Missing counters, drops, rejected uploads and timeout stop
 continuation while preserving storage and raw evidence. A terminal partial or
 failed run is pulled and reported before the workflow stops. Completed workloads

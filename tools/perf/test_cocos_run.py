@@ -52,7 +52,7 @@ class CocosRunTests(unittest.TestCase):
         run = runner.build_run_spec(self.profile, args)
         self.assertEqual(run['mode'], 'full')
         self.assertEqual(run['expected_cases'], 18)
-        self.assertEqual(run['wait_seconds'], 4275)
+        self.assertEqual(run['wait_seconds'], 7515)
         self.assertEqual(run['native_platform'], 'android')
 
     def test_default_mode_runs_one_scenario_through_the_same_entry_point(self):

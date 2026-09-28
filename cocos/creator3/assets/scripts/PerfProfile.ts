@@ -13,6 +13,8 @@ export interface PerfExecution {
   process_boundary?: { version: number; policy: string; launch_id: string;
     history_settled: boolean; sdk_storage_retained: boolean; previous_run_id: string | null };
   native_platform?: 'ios' | 'android';
+  upload_drain?: { version: number; soft_seconds: number; step_seconds: number;
+    hard_seconds: number; sample_seconds: number; empty_samples: number };
 }
 export interface PerfProfile {
   schema_version: number;
@@ -78,8 +80,17 @@ export function validateProfile(value: unknown): PerfProfile {
       throw new Error('Invalid execution scenario or Replay switch');
     integer(e.baseline_rate_per_second, 1, 500, 'baseline_rate_per_second');
     for (const key of Object.keys(e)) {
-      if (!['scenario', 'replay_enabled', 'baseline_rate_per_second', 'matrix_case_id', 'baseline_case_id', 'native_platform', 'baseline_run_id', 'replay_control_run_id', 'process_boundary'].includes(key))
+      if (!['scenario', 'replay_enabled', 'baseline_rate_per_second', 'matrix_case_id', 'baseline_case_id', 'native_platform', 'baseline_run_id', 'replay_control_run_id', 'process_boundary', 'upload_drain'].includes(key))
         throw new Error(`Unsupported execution field: ${key}`);
+    }
+    if (e.upload_drain) {
+      const d = e.upload_drain;
+      if (d.version !== 1) throw new Error('Unsupported upload drain policy');
+      integer(d.soft_seconds, 1, 3600, 'upload soft seconds');
+      integer(d.step_seconds, 1, 600, 'upload step seconds');
+      integer(d.hard_seconds, d.soft_seconds, 7200, 'upload hard seconds');
+      integer(d.sample_seconds, 1, 10, 'upload sample seconds');
+      integer(d.empty_samples, 2, 10, 'upload empty samples');
     }
     if (e.native_platform !== undefined && !['ios', 'android'].includes(e.native_platform)) throw new Error('Invalid native platform');
     if (e.process_boundary && (e.process_boundary.version !== 1 || e.process_boundary.policy !== 'settled_preserved_process_v1' ||
