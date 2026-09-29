@@ -37,6 +37,36 @@ THRESHOLDS = {'throughput_ratio_min': .95, 'fps_drop_pct': 5., 'cpu_delta_pp': 5
 ACCEPTANCE_CATALOG = read_json(Path(__file__).with_name('report_assets') / 'acceptance_metric_catalog.json')
 
 
+def stress_evidence_table(rows):
+    """Keep event values distinct from samples and surface phase-end statistics."""
+    identity = [('source_run', 'Run'), ('scenario', 'Scenario'),
+                ('measurement_phase', 'Measurement phase'), ('phase', 'Phase')]
+    metrics = [('log_count', 'Logs'), ('rum_action_count', 'RUM actions'),
+               ('rum_resource_count', 'RUM resources'), ('http_failure_count', 'HTTP failures'),
+               ('error_count', 'Errors'), ('sample_duration_p95_ns', 'Sample P95 ns'),
+               ('sample_duration_p99_ns', 'Sample P99 ns'),
+               ('sdk_api_duration_p95_ns', 'SDK call groups P95 ns'),
+               ('sdk_api_duration_p99_ns', 'SDK call groups P99 ns'),
+               ('http_duration_p95_ns', 'HTTP P95 ns'), ('http_duration_p99_ns', 'HTTP P99 ns'),
+               ('api_call_p95_ns', 'Legacy api_call P95 ns'), ('api_call_p99_ns', 'Legacy api_call P99 ns'),
+               ('api_call_scope', 'Legacy api_call scope'), ('rum_error_count', 'RUM errors')]
+    completed = [row for row in rows if row.get('phase') == 'complete']
+    warmup = [row for row in rows if row.get('phase') == 'warmup_complete']
+    raw_columns = identity + [('metric', 'Event metric'), ('value', 'Event value'),
+                              ('sample_count', 'Samples')] + metrics
+    return ('<div class="stress-evidence"><p class="data-note">'
+            'These are event records, not individual samples. Event value follows the event metric; '
+            'a start value of 1 is a lifecycle marker, not a sample count. '
+            'Android start/produce records do not include duration quantiles or HTTP failure totals; '
+            'read complete records for measured results and warmup_complete for warmup. '
+            'SDK-off baselines have no SDK call-group duration. Other absent fields remain N/A; '
+            'N/A never means zero.</p>'
+            '<h4>Measured completion records</h4>' + table(completed, raw_columns)
+            + '<details><summary>Warmup completion records</summary>' + table(warmup, raw_columns)
+            + '</details><details><summary>All stress events in source order</summary>'
+            + table(rows, raw_columns) + '</details></div>')
+
+
 def repeated(values):
     return repeated_metrics({'value': values})['value']
 
@@ -1001,11 +1031,7 @@ def render(summary, paths=(), lang="en"):
     groups['specialized'] += ['<h3 id="compatibility">Compatibility</h3>',
                               table(compatibility, [('source_run', 'Run'), ('case_id', 'Case'), ('status', 'Status'), ('reason', 'Evidence / limitation'), ('details', 'Observed values')])]
     sections += ['<h3 id="raw">Raw Tables</h3>', '<details><summary>Stress raw rows</summary>',
-                 table(stress, [('source_run', 'Run'), ('scenario', 'Scenario'), ('phase', 'Phase'), ('value', 'Samples'), ('log_count', 'Logs'), ('rum_action_count', 'RUM actions'), ('rum_resource_count', 'RUM resources'), ('http_failure_count', 'HTTP failures'), ('error_count', 'Errors'), ('sample_duration_p95_ns', 'Sample P95 ns'), ('sample_duration_p99_ns', 'Sample P99 ns'),
-                     ('sdk_api_duration_p95_ns', 'SDK call groups P95 ns'), ('sdk_api_duration_p99_ns', 'SDK call groups P99 ns'),
-                     ('http_duration_p95_ns', 'HTTP P95 ns'), ('http_duration_p99_ns', 'HTTP P99 ns'),
-                     ('api_call_p95_ns', 'Legacy api_call P95 ns'), ('api_call_p99_ns', 'Legacy api_call P99 ns'),
-                     ('api_call_scope', 'Legacy api_call scope'), ('rum_error_count', 'RUM errors')]), '</details>',
+                 stress_evidence_table(stress), '</details>',
                  '<h3 id="json">Raw JSON</h3>', '<details><summary>Matrix summary</summary><pre>'
                  + display({key: value for key, value in summary.items() if key not in ('pending', 'excluded')})
                  + '</pre></details>',

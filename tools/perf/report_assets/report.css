@@ -31,3 +31,6 @@ section{min-width:0}th{white-space:nowrap}td{font-variant-numeric:tabular-nums}
 @media(max-width:600px){th,td{padding:9px}main{width:100%;min-width:0}.scroll table{min-width:720px}}
 @media(max-width:700px){.environment-grid{grid-template-columns:1fr}.environment-card{padding:15px}}
 @media print{.language-switch,nav{display:none}.scroll{overflow:visible}body{margin:12px}.chart-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.chart-card{break-inside:avoid;overflow:visible}.chart-plot{overflow:visible}.chart-card svg{min-width:0!important}details>*{display:block}}
+
+.stress-evidence table{width:max-content;min-width:100%}
+.stress-evidence td{white-space:nowrap;overflow-wrap:normal}

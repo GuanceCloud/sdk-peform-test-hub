@@ -6,12 +6,37 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from generate_matrix_report import ios_network_comparison, ios_network_observations, ios_overhead_charts, ios_resource_observations, ios_scenario_charts, ios_scenario_panels, render, replay_state, replay_statistics, summarize
+from generate_matrix_report import ios_network_comparison, ios_network_observations, ios_overhead_charts, ios_resource_observations, ios_scenario_charts, ios_scenario_panels, render, replay_state, replay_statistics, stress_evidence_table, summarize
 from ios_report_presentation import scenario_rows
 from test_measurement_contract import CONTRACT
 
 
 class MatrixReportTests(unittest.TestCase):
+    def test_stress_evidence_distinguishes_event_values_and_measurement_phases(self):
+        rows = [
+            {'source_run': 'baseline', 'phase': 'start', 'measurement_phase': 'warmup',
+             'metric': 'scenario.started', 'value': 1},
+            {'source_run': 'baseline', 'phase': 'produce', 'measurement_phase': 'measured',
+             'metric': 'scenario.sample.generated', 'value': 21, 'log_count': 0},
+            {'source_run': 'baseline', 'phase': 'warmup_complete', 'measurement_phase': 'warmup',
+             'sample_count': 200, 'sample_duration_p95_ns': 1234},
+            {'source_run': 'baseline', 'phase': 'complete', 'measurement_phase': 'measured',
+             'sample_count': 1200, 'sample_duration_p95_ns': 5678, 'sdk_api_duration_p95_ns': None},
+        ]
+        original = copy.deepcopy(rows)
+        html = stress_evidence_table(rows)
+        measured = html.split('<h4>Measured completion records</h4>', 1)[1].split('<details>', 1)[0]
+        self.assertIn('<td>1200</td>', measured)
+        self.assertIn('<td>5678</td>', measured)
+        self.assertNotIn('<td>1234</td>', measured)
+        self.assertNotIn('scenario.started', measured)
+        all_events = html.split('All stress events in source order</summary>', 1)[1]
+        self.assertIn('<th>Event value</th><th>Samples</th>', all_events)
+        self.assertIn('<td>scenario.started</td><td>1</td><td>N/A</td>', all_events)
+        self.assertIn('<td>scenario.sample.generated</td><td>21</td><td>N/A</td><td>0</td>', all_events)
+        self.assertIn('SDK-off baselines have no SDK call-group duration', html)
+        self.assertEqual(rows, original)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)

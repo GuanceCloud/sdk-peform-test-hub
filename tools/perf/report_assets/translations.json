@@ -1,4 +1,11 @@
 {
+  "Measurement phase": "测量阶段",
+  "Event metric": "事件指标",
+  "Event value": "事件值",
+  "Measured completion records": "正式测量完成记录",
+  "Warmup completion records": "预热完成记录",
+  "All stress events in source order": "全部压力事件（原始顺序）",
+  "These are event records, not individual samples. Event value follows the event metric; a start value of 1 is a lifecycle marker, not a sample count. Android start/produce records do not include duration quantiles or HTTP failure totals; read complete records for measured results and warmup_complete for warmup. SDK-off baselines have no SDK call-group duration. Other absent fields remain N/A; N/A never means zero.": "此处为事件记录，并非逐个样本。事件值的含义由事件指标决定；start 的值 1 是启动标记，不是样本数。Android 的 start/produce 记录不包含耗时分位数和 HTTP 失败总数；正式结果请看 complete，预热结果请看 warmup_complete。关闭 SDK 的 baseline 没有 SDK 调用组耗时。其他缺失字段仍为 N/A；N/A 不代表 0。",
   "Previous SDK uploads may affect this run; excluded from isolated overhead and acceptance": "上一轮 SDK 上传可能影响本轮数据；不用于隔离开销对比或验收。",
   "Upload is normal when SDK uploads succeed and observed queues drain without rejection or discard. Backend ingestion receipts are not required for this test. Performance verdicts are evaluated separately; no recovery attempt means recovery was not performed.": "SDK 上传成功、队列排空且无拒收或丢弃，即判定上传正常。本测试不要求后端入库回执。性能结论单独评估；没有恢复记录表示未执行恢复。",
   "The original timeout remains recorded. Verified recovery can confirm upload success and queue settlement without revising measured performance.": "原始超时记录保留。通过校验的恢复记录可确认上传成功且队列排空，不改变测量阶段的性能结果。",

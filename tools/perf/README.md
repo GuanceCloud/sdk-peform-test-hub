@@ -248,6 +248,13 @@ arguments. These arguments confirm which initialization calls returned; they
 do not read SDK internal state or confirm upload. Explicitly completed pending
 workloads can enter exploratory groups; strict delivery eligibility remains separate.
 
+Matrix HTML stress evidence shows measured completion records first, with warmup
+completion and the full source-order event stream in separate expandable tables.
+Event values retain their metric names and are not relabeled as sample counts:
+Android start markers and progress records do not carry phase-end quantiles or
+HTTP failure totals. Explicit sample counts remain separate, and missing fields
+stay N/A. SDK-off baselines have no SDK call-group timing operation.
+
 Merge independently collected iOS scenarios without rerunning them:
 
 ```sh
