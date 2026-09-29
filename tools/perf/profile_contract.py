@@ -169,6 +169,7 @@ def canonical_from_legacy(profile, platform, framework):
         sampling[key] = int(percent)
     return dict(schema_version=VERSION, platform=platform, framework=framework,
                 workload=workload, sampling=sampling, upload_drain=dict(DRAIN_DEFAULT),
+                pending_upload_policy='wait',
                 extensions={project: extension})
 
 
@@ -283,6 +284,16 @@ def resolve_profile(args):
     for key, value in drain_options.items():
         if value is not None:
             sources['upload_drain.' + key] = 'cli'
+    policy = getattr(args, 'pending_upload_policy', None) or resolved['pending_upload_policy']
+    if policy not in ('wait', 'fail', 'force'):
+        raise ValueError('pending_upload_policy must be wait, fail or force')
+    if args.mode not in ('single', 'compare', 'matrix') and policy != 'wait':
+        raise ValueError('pending_upload_policy applies only to performance modes')
+    if policy == 'force' and args.fresh_install:
+        raise ValueError('force preserves SDK storage and cannot use --fresh-install')
+    sources['pending_upload_policy'] = ('cli' if getattr(args, 'pending_upload_policy', None)
+        else 'profile' if 'pending_upload_policy' in supplied else 'shared_default')
+    resolved['pending_upload_policy'] = args.pending_upload_policy = policy
     legacy = legacy_from_canonical(resolved)
     if project == 'android':
         validate_android_legacy(legacy)
@@ -303,6 +314,8 @@ def resolve_profile(args):
                     invocation=dict(platform=args.platform, framework=args.framework, target=args.target,
                                     mode=args.mode, scenario=args.scenario or 'sdk_light', suite=args.suite,
                                     replay=getattr(args, 'replay', None)))
+    if sources['pending_upload_policy'] == 'cli':
+        evidence['requested_cli']['pending_upload_policy'] = policy
     evidence['requested_cli'].update({key: value for key, value in drain_options.items() if value is not None})
     if project == 'cocos' and getattr(args, 'tiers', None):
         evidence['invocation']['tiers'] = list(args.tiers)

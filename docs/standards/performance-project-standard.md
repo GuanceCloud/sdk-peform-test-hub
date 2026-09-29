@@ -74,6 +74,7 @@ verification together. Do not duplicate defaults.
 | `--device` | `device` | Target identifier uniquely resolved by the adapter | Adapter validation; no guessing among devices |
 | `--mode` | `mode` | single / compare / matrix / compatibility / network | single; matrix when only suite is supplied |
 | `--suite` | `suite` | Case collection; matrix only | core in matrix mode |
+| `--tiers` | `tiers` | Light and/or medium workload tiers in compare; also Cocos matrix | both in compare |
 | `--scenario` | `scenario` | baseline / sdk_light / sdk_medium in single mode | sdk_light |
 | `--duration-seconds` | `workload.duration_seconds` | Seconds in the measured phase | 60 |
 | `--warmup-seconds` | `workload.warmup_seconds` | Warmup seconds | 10 |
@@ -85,6 +86,7 @@ verification together. Do not duplicate defaults.
 | `--threads` | `workload.thread_count` | Producer threads that execute the workload | 2 |
 | `--log-sample-rate` | `sampling.log_percent` | Integer percentage, 0–100 | 100 |
 | `--trace-sample-rate` | `sampling.trace_percent` | Integer percentage, 0–100 | 100 |
+| `--pending-upload-policy` | `pending_upload_policy` | Pre-launch wait / fail / force with retained storage | wait |
 | `--upload-soft-seconds` | `upload_drain.soft_seconds` | Initial queue observation window | 120 |
 | `--upload-step-seconds` | `upload_drain.step_seconds` | Progress-based extension | 30 |
 | `--upload-hard-seconds` | `upload_drain.hard_seconds` | Absolute observation limit | 300 |
@@ -194,6 +196,22 @@ that continuation. This policy does not authorize automatic cache deletion.
 Strict complete-delivery and isolated-overhead claims retain their stronger
 evidence requirements as a separate optional protocol.
 
+### Pending Upload Continuation
+
+Host launchers default to bounded `wait`: reuse the existing uploader, show
+sanitized queue progress and continue after verified settlement. `fail` preserves
+immediate blocking. Explicit `force` requires a completed workload and evidence
+that its producers closed; it cannot override active work or authorize deletion.
+Record pending run identities under `process_boundary.carryover_run_ids`, policy
+`forced_preserved_process_v1`, `history_settled=false`, and retained storage. An
+SDK-off baseline does not resolve older queues. A later verified shared-queue
+drain can cover its explicitly recorded carryover without rewriting prior runs.
+
+Every report format must identify carryover, exclude affected isolated overhead
+pairs, and keep acceptance inconclusive even if the new run's queues later empty.
+Cold recovery, comparison checkpoint resume and destructive resets require
+separate implemented workflows; the continuation option does not imply them.
+
 ### SDK Upload Settlement and Recovery
 
 Each host must inventory every SDK upload path produced by a case, including Log,
@@ -219,6 +237,18 @@ Keep credentials, URLs, payloads, and resource identifiers out of that stream.
 For equal inputs, HTML, Word, and in-app report status and values must agree. Keep
 execution, measurement, delivery, and verdict separate; an empty local queue is
 neither server ingestion nor permission to clear storage.
+
+For this test, delivery `confirmed` means a successful SDK upload was observed
+and the same run's complete queue boundary settled without rejection or discard.
+Validate run identity, queue readability and coverage, closed producers for v4,
+and the required consecutive empty samples. Backend ingestion receipts are outside
+the test scope and are not required. A workload/resource-check HTTP success or
+an empty queue without SDK upload success is insufficient. Transient failures
+followed by successful retries do not prevent confirmation when no data was lost.
+Apply this rule in the shared report core, including historical v3/v4 evidence;
+keep original artifacts unchanged. Verified recovery may supply the boundary,
+but must retain the original timeout and measurement results. Upload confirmation
+does not imply performance acceptance or change threshold requirements.
 
 Expose upload-only recovery for a specific original `run_id`. It must not generate
 measured work, install or replace an app, rewrite an original summary, or delete SDK
@@ -273,6 +303,10 @@ Metrics must follow these rules:
   in every output.
 - Specify single-core/all-core CPU denominators. Preserve specific memory metric
   IDs such as PSS, footprint, and working set.
+- When both process CPU denominators appear in a resource chart, place them as
+  distinct labeled series for each case. Keep each baseline delta tied to its own
+  denominator; the bars' different denominators are not themselves an overhead
+  comparison. A one-core percentage may exceed 100%.
 - Distinguish frame callbacks, rendered frames, and presented frames rather than
   labeling all of them actual FPS. Record frame timing, jank definitions, and refresh rate.
 - Identify network scope: workload requests, SDK transport, process/UID, or device.
@@ -283,8 +317,10 @@ Metrics must follow these rules:
   quantile algorithms and sample counts.
 - Weight steady-state resource means by valid measured-phase duration. Show peaks,
   sampling intervals, and coverage alongside means.
-- Show repeated-run medians, min–max, and valid/planned counts. Preserve failed runs
-  without including them in valid aggregates. Compute valid paired differences
+- Show repeated-run medians, min–max, and valid run counts. Preserve failed and
+  unexecuted cases in execution manifests and raw artifacts, outside comparison
+  reports. Produce a comparison report only when at least one workload completed
+  with usable measurement evidence. Compute valid paired differences
   before aggregating; averaging quantiles does not produce a pooled quantile.
 - Preserve platform-specific measurement definitions. Do not rank absolute values
   from different memory types or frame sources as equivalent measurements.
@@ -348,6 +384,27 @@ do not fabricate data across gaps. Avoid misleading percentages when baselines
 approach zero. Version thresholds by device tier, case, and metric definition.
 Compare releases only for matching targets; mark conclusions inconclusive when
 measurement noise prevents a defensible decision.
+Use one short case label (`C1 baseline`, `C2 sdk_light`, and so on) consistently
+across a matrix report's charts and summary tables. Put the label-to-configuration
+mapping, including target load, phase durations, thread count, Replay state, and
+source case IDs, in the opening cases/configuration section. Repeated raw runs may
+append a repetition suffix when plotted separately; do not repeat configuration
+details on chart axes. Retain exact raw identities in evidence.
+Render common workload, resource, traffic, and measured-phase timeline metrics
+with the same chart components and section placement on every host. Keep
+platform-specific measurements in clearly scoped additional charts; place
+framework-only frame and scene evidence in Specialized Results. A missing or
+unsupported metric must not be presented as a zero or as another metric's value.
+When independent measured-phase runs are overlaid on a time-series plot, show
+matching metrics as distinct labeled series. Align each run to its own first
+measured sample and label the axis as relative time; runs are independent, not
+simultaneous observations. Keep run IDs available beside the charts, show missing
+series as N/A, and never join paths across runs.
+Charts for SDK call-group duration and SDK-generated event counts show SDK-enabled
+cases only. SDK-off baselines have no corresponding SDK operation, so their zero or
+N/A placeholders are not comparison bars. Throughput, sample/HTTP duration and
+device/resource metrics may retain matched baseline comparisons. Keep every case
+and its raw evidence in detail tables.
 
 ### Traffic report presentation contract
 
@@ -359,25 +416,36 @@ display unit in the normalized model. UID/process traffic, workload traffic, and
 SDK HTTP body traffic have different scopes and must remain separate series.
 
 - Use the shared chart presentation in `tools/perf/report_presentation.py` for
-  byte-valued charts. It selects one binary display unit (B, KiB, or MiB)
-  from all observed values in that chart, with 1024-based conversion. Every
-  axis tick, bar label, and tooltip must use that same unit, including a space
-  between the number and unit. Never append the semantic word `bytes` to an
-  unscaled chart value. Exact byte counts may be shown in an adjacent table
-  with a `B` unit; presentation conversion must not change the raw value.
-- A matrix report places all planned baseline, light, and medium cases in one
-  traffic overview chart with UID, RUM, Log, and Replay series when those
-  metrics apply. Keep distinct load-specific baselines and Replay on/off cases
-  separate; never pool unmatched conditions to make three artificial values.
-  Preserve manifest order and case identity. An unexecuted case is an explicit
-  pending N/A group, and a partially observed value retains its known-subtotal
-  marker. Individual run details may follow the overview.
-- The chart and the Word overview table consume the same normalized case and
-  metric projection. Their numbers, phase, missingness, partial markers, and
-  case order must agree. Whole-session cards include warmup and drain only when
+  SDK/UID traffic charts. Format each axis tick, bar label, tooltip, and overview
+  card independently as B, KB, MB, or GB using 1000-based conversion and a space
+  before the unit. Rates add `/s`. Plot height and normalized values remain in
+  raw bytes or B/s; mixed display units must never affect comparisons. Preserve
+  `≥` for known partial values and N/A for missing observations. Never append the
+  semantic word `bytes` to an unscaled chart value. Adjacent tables retain exact
+  byte counts with a `B` unit.
+- A matrix report places UID and SDK HTTP body traffic in one scenario comparison
+  chart, with a single labeled left byte axis shared by every series. UID covers all
+  completed baseline and SDK cases; RUM, Log, and Replay bars appear for SDK cases
+  only. Add a signed UID difference bar immediately after each SDK case's UID bar,
+  subtracting its validated paired baseline's measured-phase UID total. Missing or
+  ineligible pairs and incomplete UID observations produce N/A, never a fabricated
+  zero or a difference between partial subtotals. Keep the same delta in the HTML
+  evidence and Word table. Shared scales allow byte-magnitude comparisons, but UID
+  and SDK scopes remain distinct and do not form an accounting equality.
+  Baseline SDK-channel observations remain in the evidence
+  table, never as comparison bars. Keep distinct loads and Replay variants separate;
+  never pool unmatched conditions. Preserve the relative manifest order and case
+  identity of completed runs. Unexecuted and invalid runs remain in execution
+  evidence but are not projected into report charts or tables. A partially observed
+  value from a completed workload retains its known-subtotal marker.
+- The charts and Word overview table consume the same normalized case and metric
+  projection. Numbers, phases, missingness and partial markers must agree for
+  every displayed case. The Word table retains all cases and channels, including
+  SDK-off baseline evidence. Whole-session cards include warmup and drain only when
   labeled as such; measured-phase comparison bars do not silently mix phases.
-- New platform adapters must pass shared valid, missing, partial, and pending
-  traffic fixtures through single-run and matrix HTML and Word entry points.
+- New platform adapters must pass shared valid, missing, and partial traffic
+  fixtures through single-run and matrix HTML and Word entry points. Verify that
+  unexecuted cases do not appear in report presentations.
   Contract tests must inspect rendered units and labels as well as the JSON
   model, so a valid numeric model with an invalid chart still fails validation.
 

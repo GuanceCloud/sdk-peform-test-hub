@@ -2,17 +2,17 @@
 import html
 import json
 from pathlib import Path
-from report_presentation import finite, chart_number
+from report_presentation import finite, chart_number, traffic_byte_label
 
 CHARTS = json.loads(Path(__file__).with_name('ios_report_charts.json').read_text())
 SCENARIOS = ('baseline', 'sdk_light', 'sdk_medium')
 
 
 def axis(value, unit):
+    if unit in (' B', ' B/s'):
+        return traffic_byte_label(value, unit.endswith('/s'))
     if unit in (' KiB', ' B') or 0 < abs(value) < 0.1:
         return chart_number(value, unit)
-    if unit == ' B/s':
-        return f'{value / 1024:.2f} KiB/s' if abs(value) >= 1024 else f'{value:.2f} B/s'
     return (f'{value:.1f}' if unit == ' MiB' else f'{value:.0f}') + unit
 
 
@@ -49,7 +49,7 @@ def chart(spec, rows, timeline=False):
             band = (row['segment_end_ms'] - row['segment_start_ms']) / max_time * width
             color = dict(baseline='#f4fbf7', sdk_light='#fff5f7', sdk_medium='#f8f7ff').get(row['scenario'], '#f8fbff')
             out += [f'<rect x="{x:.1f}" y="{top}" width="{max(2, band):.1f}" height="{height}" fill="{color}"/>',
-                    f'<text x="{x + min(band / 2, 58):.1f}" y="{top + 14}" font-size="10" fill="#7a8088" text-anchor="middle">{esc(row["scenario"])}</text>']
+                    f'<text x="{x + min(band / 2, 58):.1f}" y="{top + 14}" font-size="10" fill="#7a8088" text-anchor="middle">{esc(row.get("case_label") or row["scenario"])}</text>']
     for tick in range(5):
         value = low + (high - low) * tick / 4
         y = ypos(value)
@@ -80,9 +80,9 @@ def chart(spec, rows, timeline=False):
             y = ypos(value)
             if timeline:
                 points.append(f'{x:.1f},{y:.1f}')
-                out.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="1.5" fill="{item["color"]}"><title>{value:.2f}{esc(unit)}</title></circle>')
+                out.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="1.5" fill="{item["color"]}"><title>{esc(axis(value, unit) if unit in (" B", " B/s") else f"{value:.2f}{unit}")}</title></circle>')
             else:
-                out.append(f'<rect x="{x:.1f}" y="{min(y, ypos(0)):.1f}" width="{bar_width:.1f}" height="{max(1, abs(y-ypos(0))):.1f}" rx="2" fill="{item["color"]}"><title>{esc(row["chart_id"])}: {value:.2f}{esc(unit)}</title></rect>')
+                out.append(f'<rect x="{x:.1f}" y="{min(y, ypos(0)):.1f}" width="{bar_width:.1f}" height="{max(1, abs(y-ypos(0))):.1f}" rx="2" fill="{item["color"]}"><title>{esc(row["chart_id"])}: {esc(axis(value, unit) if unit in (" B", " B/s") else f"{value:.2f}{unit}")}</title></rect>')
         if timeline:
             flush()
     if timeline:
@@ -101,7 +101,13 @@ def chart(spec, rows, timeline=False):
 
 
 def grid(section, rows):
-    return '<div class="chart-grid">' + ''.join(chart(spec, rows, section == 'timelines') for spec in CHARTS[section]) + '</div>'
+    charts = []
+    for spec in CHARTS[section]:
+        selected = ([row for row in rows if row.get('scenario', row.get('chart_id')) != 'baseline']
+                    if spec.get('sdk_only') else rows)
+        if selected:
+            charts.append(chart(spec, selected, section == 'timelines'))
+    return '<div class="chart-grid">' + ''.join(charts) + '</div>'
 
 
 def scenario_rows(selected):
@@ -116,7 +122,7 @@ def scenario_rows(selected):
               'delta_thread_peak': 'thread_count_peak_delta', 'delta_fd_peak': 'fd_count_peak_delta'}
     rows = []
     for name, group in zip(SCENARIOS, selected):
-        row = {'chart_id': name}
+        row = {'chart_id': name, 'scenario': name}
         if group:
             row['rate'] = (group['conditions'].get('config') or {}).get('rate_per_second')
             for key, source in mapping.items():

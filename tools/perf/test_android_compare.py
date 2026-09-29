@@ -14,7 +14,7 @@ from upload_settlement import require_settled_upload
 
 
 class AndroidCompareTests(test_ios_compare.PreservedCompareTests):
-    delta_chart_label = "Process CPU / all active cores delta vs baseline"
+    delta_chart_label = "Process CPU by denominator"
     def fake_case(self, args, profile, source_environment):
         self.assertEqual(args.device, 'emulator-test')
         capture = io.StringIO()
@@ -38,13 +38,17 @@ class AndroidCompareTests(test_ios_compare.PreservedCompareTests):
         print(json.dumps(result))
         return code
 
-    def execute(self):
-        args = arguments(['--mode', 'compare', '--repetitions', '1', '--duration-seconds', '1',
-            '--warmup-seconds', '0', '--cooldown-seconds', '0', '--output', str(self.output)])
+    def execute(self, tiers=None, run_case=None):
+        command = ['--mode', 'compare', '--repetitions', '1', '--duration-seconds', '1',
+            '--warmup-seconds', '0', '--cooldown-seconds', '0', '--output', str(self.output)]
+        if tiers:
+            command += ['--tiers', *tiers]
+        args = arguments(command)
         args.device = 'emulator-test'
         profile, _ = resolve_profile(args)
         with redirect_stdout(io.StringIO()), patch('sys.stderr', new_callable=io.StringIO):
-            return execute_compare(args, profile, self.fake_case, fixture_context=lambda path: nullcontext({}))
+            return execute_compare(args, profile, run_case or self.fake_case,
+                                   fixture_context=lambda path: nullcontext({}))
 
     def test_session_and_all_cases_pin_one_device(self):
         self.assertEqual(self.execute(), 0)
@@ -55,6 +59,35 @@ class AndroidCompareTests(test_ios_compare.PreservedCompareTests):
         summary = json.loads((self.output / 'matrix_summary.json').read_text())
         paired = [r for r in summary['runs'] if r['pair']['eligible']]
         self.assertEqual([r['pair']['metrics']['memory_pss_kb_delta'] for r in paired], [1024, 1024])
+
+    def test_light_tier_runs_one_paired_round_in_unified_compare(self):
+        self.assertEqual(self.execute(['light']), 0)
+        matrix = json.loads((self.output / 'matrix.json').read_text())
+        self.assertEqual(matrix['tiers'], ['light'])
+        self.assertEqual([(case['scenario'], case['rate']) for case in matrix['cases']],
+                         [('baseline', 20), ('sdk_light', 20)])
+        self.assertEqual(matrix['cases'][1]['baseline_run_id'], matrix['cases'][0]['run_id'])
+        self.assertTrue((self.output / 'matrix_report.html').is_file())
+
+    def test_preflight_failure_reports_its_reason_without_run_json(self):
+        def blocked_case(args, _profile, source_environment):
+            directory = args.output / 'blocked' / 'run'
+            directory.mkdir(parents=True)
+            (directory / 'summary.json').write_text(json.dumps({
+                'run_id': 'blocked', 'status': 'failed', 'workload_status': 'failed',
+                'reason': 'Previous SDK round has unconfirmed delivery'}))
+            print(json.dumps({'run_dir': str(directory), 'status': 'failed',
+                              'workload_status': 'failed',
+                              'reason': 'Previous SDK round has unconfirmed delivery'}))
+            return 1
+
+        self.assertEqual(self.execute(['light'], blocked_case), 1)
+        matrix = json.loads((self.output / 'matrix.json').read_text())
+        self.assertEqual(matrix['cases'][0]['status'], 'failed')
+        self.assertEqual(matrix['cases'][0]['reason'], 'Previous SDK round has unconfirmed delivery')
+        self.assertEqual(matrix['cases'][1]['status'], 'pending')
+        self.assertFalse((self.output / 'matrix_summary.json').exists())
+        self.assertFalse((self.output / 'matrix_report.html').exists())
 
     def test_completed_measurement_survives_failed_drain_without_changing_raw_evidence(self):
         from generate_report import load_run

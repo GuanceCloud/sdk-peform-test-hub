@@ -41,6 +41,33 @@ public class UploadDrainTests {
         } catch (IllegalArgumentException expected) { }
     }
 
+    @Test public void uploadAcceptanceRequiresSdkSuccessAndStableEmptyQueues() throws Exception {
+        JSONObject queues = observedEmpty().put("empty", true).put("upload_success_count", 441);
+        JSONObject boundary = new JSONObject().put("version", 4).put("status", "queue_empty")
+                .put("producer_closed", true).put("next_round_blocked", false)
+                .put("drain_policy", NativeUploadDrain.policy(120, 30, 300, 1, 3))
+                .put("consecutive_empty_samples", 3).put("queue_snapshot", queues);
+        assertTrue(NativeUploadDrain.deliveryConfirmed(boundary));
+        // Retried transport errors do not negate eventual success without losses.
+        queues.put("upload_failure_count", 2);
+        assertTrue(NativeUploadDrain.deliveryConfirmed(boundary));
+        for (Object value : new Object[]{JSONObject.NULL, 0, -1, "441", true, 0.5}) {
+            queues.put("upload_success_count", value);
+            assertFalse(NativeUploadDrain.deliveryConfirmed(boundary));
+        }
+        queues.put("upload_success_count", 441);
+        for (String key : NativeUploadDrain.EMPTY_KEYS) {
+            queues.put(key, 1);
+            assertFalse(key, NativeUploadDrain.deliveryConfirmed(boundary));
+            queues.put(key, 0);
+        }
+        boundary.put("consecutive_empty_samples", 2);
+        assertFalse(NativeUploadDrain.deliveryConfirmed(boundary));
+        boundary.put("consecutive_empty_samples", 3).put("producer_closed", false);
+        assertFalse(NativeUploadDrain.deliveryConfirmed(boundary));
+        assertFalse(NativeUploadDrain.deliveryConfirmed(null));
+    }
+
     @Test public void externalRecorderUsesActualSdkNoOpShape() throws Exception {
         // alpha06 uses this concrete class for externalRecorderMode. It has no capture queue.
         NoOpRecorder external = new NoOpRecorder();

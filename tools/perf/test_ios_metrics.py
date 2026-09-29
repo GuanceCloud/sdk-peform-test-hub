@@ -45,9 +45,9 @@ class CollectionReportTests(unittest.TestCase):
                                      '--import-receipts', str(receipt_path), '--run-dir', str(run)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             evidence = generate(run)
-            self.assertEqual(evidence['sdk_transport']['received_unique_count'], 1)
-            self.assertIsNone(evidence['sdk_transport']['accepted_count'])
-            self.assertIn('SDK Transport Receipts', (run/'report.html').read_text())
+            self.assertTrue((run/'sdk_transport_receipts.jsonl').is_file())
+            self.assertNotIn('sdk_transport', evidence)
+            self.assertNotIn('SDK Transport Receipts', (run/'report.html').read_text())
 
     def test_network_fd_and_database_flow_into_report_with_missing_intervals(self):
         rows = [dict(phase='measured', sample_interval_ms=1000, fd_count=20,

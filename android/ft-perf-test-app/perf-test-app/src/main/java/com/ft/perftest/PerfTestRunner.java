@@ -103,6 +103,10 @@ class PerfTestRunner {
         return currentRun != null && !currentRun.isDone();
     }
 
+    boolean isRecoveringUploads() {
+        return recoveryRunning;
+    }
+
     void start(Mode mode) {
         if (isRunning()) {
             return;
@@ -149,7 +153,7 @@ class PerfTestRunner {
                 throw new IllegalStateException("Use the host --mode compare workflow for fresh-process paired rounds");
             }
             try {
-                if (!recovering) RunStore.requireNoPendingSdkDelivery(appContext);
+                if (!recovering) RunStore.requireNoPendingSdkDelivery(appContext, config);
             } catch (IOException pending) {
                 priorDeliveryBlocked = true;
                 throw pending;
@@ -158,7 +162,7 @@ class PerfTestRunner {
                 throw new IllegalStateException("An SDK instance is still active; its previous-round delivery cannot be verified");
             }
             processBoundary = recovering ? store.beginRecovery(appContext, config)
-                    : store.beginRound(appContext, processLaunchId);
+                    : store.beginRound(appContext, processLaunchId, config);
             listener.onRunStarted(runId, store.getRunDir());
             writeRunStart(store, mode, startMs);
 
@@ -209,7 +213,7 @@ class PerfTestRunner {
             store.writeJson("resource_summary.json", resourceSummary);
             JSONObject summary = new JSONObject();
             summary.put("run_id", store.getRunId());
-            summary.put("status", stopRequested.get() ? "stopped" : uploadsSettled() ? "completed" : "failed");
+            summary.put("status", stopRequested.get() ? "stopped" : uploadsSettled() ? "completed" : "upload_pending");
             summary.put("workload_status", stopRequested.get() ? "stopped" : "completed");
             addDeliveryBoundary(summary);
             summary.put("start_time_ms", startMs);
@@ -235,7 +239,7 @@ class PerfTestRunner {
                 try {
                     if (sdkTraffic != null) sdkTraffic.finish(store);
                     JSONObject failure = new JSONObject().put("run_id", store.getRunId()).put("status", "failed")
-                            .put("workload_status", "failed")
+                            .put("workload_status", "failed").put("execution_started", !priorDeliveryBlocked)
                             .put("reason", priorDeliveryBlocked
                                     ? "Previous SDK round has unconfirmed delivery; new run was blocked before execution"
                                     : "Execution failed; inspect app diagnostics");
@@ -317,9 +321,14 @@ class PerfTestRunner {
     }
 
     private void addDeliveryBoundary(JSONObject summary) throws JSONException {
+        if (processBoundary != null && "forced_preserved_process_v1".equals(processBoundary.optString("policy"))) {
+            summary.put("carryover_warning", "Previous SDK uploads may affect this run; excluded from isolated overhead and acceptance");
+        }
         summary.put("measurement_status", "exploratory");
-        summary.put("delivery_status", sdkDeliveryPending ? (uploadsSettled() ? "unknown" : "pending") : "not_required");
-        summary.put("verdict", sdkDeliveryPending ? "inconclusive" : "not_applicable");
+        summary.put("delivery_status", sdkDeliveryPending
+                ? (NativeUploadDrain.deliveryConfirmed(uploadCompletion) ? "confirmed" : uploadsSettled() ? "unknown" : "pending")
+                : "not_required");
+        summary.put("verdict", sdkDeliveryPending || summary.has("carryover_warning") ? "inconclusive" : "not_applicable");
         summary.put("sdk_storage_retained", true);
         summary.put("upload_settled", uploadsSettled());
         summary.put("upload_completion", uploadCompletion != null ? uploadCompletion : new JSONObject()
@@ -380,6 +389,7 @@ class PerfTestRunner {
         run.put("baseline_run_id", config.baselineRunId);
         run.put("process_boundary", processBoundary);
         run.put("isolation_evidence", new JSONObject().put("version", 1).put("launch_id", processLaunchId)
+                .put("process_id", android.os.Process.myPid())
                 .put("sdk_initialized_before_run", false).put("performance_runs_in_process", PROCESS_RUNS.get()));
         run.put("requested_config", new JSONObject().put("measurement", new JSONObject().put("sample_interval_ms", 1000)));
         run.put("comparison_eligibility", new JSONObject().put("eligible", false)
@@ -691,7 +701,7 @@ class PerfTestRunner {
         if (FTSdk.get() != null) {
             throw new IllegalStateException("An SDK instance is already active; refusing to mix round data");
         }
-        if (!recovering) RunStore.markSdkDeliveryPending(appContext, store.getRunId());
+        if (!recovering) RunStore.markSdkDeliveryPending(appContext, store.getRunId(), config);
         sdkDeliveryPending = true;
         sdkHttpClient = null;
         LogUtils.registerInnerLogCacheToFile(store.innerLogFile());
@@ -751,6 +761,7 @@ class PerfTestRunner {
         }
         boolean replayInitialized = false;
         String replayFailure = null;
+        Float replaySamplingRate = null;
         if (config.enableSessionReplay) {
             if (!config.enableRum) {
                 listener.onProgress("Session Replay init skipped: RUM disabled");
@@ -758,6 +769,10 @@ class PerfTestRunner {
             } else {
                 try {
                     Object sessionReplayConfig = Class.forName("com.ft.sdk.sessionreplay.FTSessionReplayConfig").newInstance();
+                    sessionReplayConfig.getClass().getMethod("setSampleRate", float.class)
+                            .invoke(sessionReplayConfig, 1f);
+                    replaySamplingRate = ((Number) sessionReplayConfig.getClass()
+                            .getMethod("getSampleRate").invoke(sessionReplayConfig)).floatValue();
                     FTSdk.initSessionReplayConfig(sessionReplayConfig);
                     replayInitialized = true;
                 } catch (Throwable throwable) {
@@ -801,6 +816,9 @@ class PerfTestRunner {
         if (config.enableTrace) applied.put("FTTraceConfig", new JSONObject()
                 .put("sampleRate", config.traceSamplingRate).put("enableAutoTrace", true)
                 .put("enableLinkRUMData", config.enableRum).put("traceType", "DDTRACE"));
+        if (replayInitialized) applied.put("FTSessionReplayConfig", new JSONObject()
+                .put("sampleRate", replaySamplingRate)
+                .put("evidence_level", "public_config_readback_before_initialization"));
         store.writeJson("sdk_applied_config.json", applied);
     }
 

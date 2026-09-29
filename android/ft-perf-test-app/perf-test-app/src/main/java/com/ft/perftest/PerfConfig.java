@@ -37,6 +37,7 @@ class PerfConfig {
     int baselineRatePerSecond = -1;
     String mode = "";
     String launchId = "";
+    String processBoundary = "";
     String matrixCaseId;
     String baselineRunId;
     Boolean targetSimulator = null;
@@ -142,6 +143,7 @@ class PerfConfig {
         mode = intent.getStringExtra("mode") != null ? intent.getStringExtra("mode") : mode;
         matrixCaseId = intent.getStringExtra("matrix_case_id");
         baselineRunId = intent.getStringExtra("baseline_run_id");
+        processBoundary = intent.getStringExtra("process_boundary") != null ? intent.getStringExtra("process_boundary") : "";
         launchId = intent.getStringExtra("launch_id") != null ? intent.getStringExtra("launch_id") : launchId;
         if (intent.hasExtra("target_simulator")) {
             targetSimulator = intent.getBooleanExtra("target_simulator", false);

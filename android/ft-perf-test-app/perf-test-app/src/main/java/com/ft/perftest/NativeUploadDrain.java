@@ -46,6 +46,21 @@ final class NativeUploadDrain {
         return true;
     }
 
+    /** Called with this observer's boundary; success excludes resource-check HTTP. */
+    static boolean deliveryConfirmed(JSONObject boundary) {
+        if (boundary == null || !"queue_empty".equals(boundary.optString("status"))
+                || boundary.optInt("version") != 4 || !boundary.optBoolean("producer_closed")
+                || boundary.optBoolean("next_round_blocked", true)) return false;
+        JSONObject policy = boundary.optJSONObject("drain_policy");
+        JSONObject queues = boundary.optJSONObject("queue_snapshot");
+        if (policy == null || policy.optInt("empty_samples") < 2
+                || boundary.optInt("consecutive_empty_samples") < policy.optInt("empty_samples")
+                || queues == null || !queues.optBoolean("empty") || !empty(queues)) return false;
+        Object successes = queues.opt("upload_success_count");
+        return successes instanceof Number && ((Number) successes).longValue() > 0
+                && ((Number) successes).doubleValue() == ((Number) successes).longValue();
+    }
+
     static JSONObject drain(boolean replayEnabled, boolean rumEnabled, DiagnosticsSource traffic,
                             String runId, SampleSink samples) throws Exception {
         return drain(replayEnabled, rumEnabled, traffic, runId, samples, policy(120, 30, 300, 1, 3));
@@ -77,7 +92,7 @@ final class NativeUploadDrain {
         long progressAt = -1;
         long priorPending = Long.MAX_VALUE, priorSuccess = -1;
         try {
-            if (!"1.7.6-alpha07".equals(FTSdk.AGENT_VERSION)) throw new IllegalStateException("Unsupported SDK queue adapter");
+            if (!"1.7.6-alpha08".equals(FTSdk.AGENT_VERSION)) throw new IllegalStateException("Unsupported SDK queue adapter");
             stopProducers(replayEnabled, rumEnabled);
             while (SystemClock.elapsedRealtime() - started < hardSeconds * 1000L) {
                 long now = SystemClock.elapsedRealtime() - started;
@@ -151,7 +166,7 @@ final class NativeUploadDrain {
                         .put("replay_resource_files").put("inflight_sdk_requests").put("producer_workers"))
                 .put("safe_to_clear_sdk_storage", false).put("next_round_blocked", !"queue_empty".equals(status))
                 .put("pending_event_count", JSONObject.NULL).put("acknowledged_event_count", JSONObject.NULL)
-                .put("reason", "queue_empty".equals(status) ? "Observed queues settled; backend ingestion remains unknown"
+                .put("reason", "queue_empty".equals(status) ? "Observed queues settled; confirm SDK upload success separately; backend ingestion is outside test scope"
                         : "Uploads did not settle; preserve uploader/storage and inspect upload-drain.jsonl");
     }
 

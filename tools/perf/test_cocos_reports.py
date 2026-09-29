@@ -39,7 +39,8 @@ class CocosReportTests(unittest.TestCase):
             result=summarize([directory]);self.assertFalse(result['groups'])
             self.assertEqual(result['excluded'][0]['metrics']['actual_rate_per_second'],0)
             self.assertEqual(result['excluded'][0]['metrics']['sample_failed_count'],80)
-            self.assertIn('Excluded Run Load Evidence',render(result))
+            with self.assertRaisesRegex(ValueError, 'No completed runs'):
+                render(result)
 
     def test_cocos_concurrency_and_collector_identity_cannot_mix(self):
         run={'platform':'cocos','measurement_contract':{'version':1,'scheduler':'cocos-js',
@@ -58,9 +59,10 @@ class CocosTripletTests(unittest.TestCase):
         spec=panel_specs(panel,'stress')[3]
         result=render_specs([spec])
         self.assertEqual(result.count('>Not measured</text>'),2)
-        self.assertIn('>SDK off</text>',result)
+        self.assertNotIn('>SDK off</text>',result)
+        self.assertNotIn('baseline\\n',result)
         self.assertIn('mock SDK calls do not advance',result)
-        self.assertIn('moving_2d',result)
+        self.assertNotIn('moving_2d',result)
         self.assertNotIn('<rect',result)
         self.assertNotIn('1.08',result)
 
@@ -68,8 +70,9 @@ class CocosTripletTests(unittest.TestCase):
         from cocos_report_presentation import scenario_panels, panel_specs, render_specs
         panel=scenario_panels([self.group('sdk_light',20,scene='node_churn')])[0]
         result=render_specs(panel_specs(panel,'stress'))
-        self.assertEqual(result.count('Missing or ambiguous matching runs: baseline, sdk_medium.'),6)
-        self.assertEqual(result.count('class="chart-context muted"'),6)
+        self.assertEqual(result.count('Missing or ambiguous matching runs: baseline, sdk_medium.'),4)
+        self.assertEqual(result.count('Missing or ambiguous matching runs: sdk_medium.'),2)
+        self.assertNotIn('class="chart-context muted"',result)
 
     def group(self, scenario, rate, replay=False, scene='moving_2d', native='ios'):
         return {'conditions': {'platform':'cocos','native_platform':native,'scenario':scenario,
@@ -94,7 +97,7 @@ class CocosTripletTests(unittest.TestCase):
         self.assertEqual(panels[2]['identifiers'],[None,'C7',None])
         self.assertEqual(panels[3]['identifiers'],[None,'C8',None])
         spec=panel_specs(panels[0],'stress')[0]
-        self.assertEqual(spec['labels'],['baseline\n20 samples/s','sdk_light\n20 samples/s','sdk_medium\n80 samples/s'])
+        self.assertEqual(spec['labels'],['C1 baseline','C3 sdk_light','C4 sdk_medium'])
         self.assertEqual(spec['series'][0]['values'],[20,20,80])
         memory=panel_specs(panels[0],'resources')[1]
         self.assertEqual(memory['series'][1]['values'],[2048/1048576]*3)
@@ -104,6 +107,20 @@ class CocosTripletTests(unittest.TestCase):
             self.assertIn(label,html)
         self.assertNotIn('<rect',html)
         self.assertIn('2.16 KiB',render_specs([memory]))
+
+    def test_network_chart_formats_each_case_with_adaptive_byte_units(self):
+        from cocos_report_presentation import scenario_panels, panel_specs, render_specs
+        baseline, sdk = self.group('baseline', 20), self.group('sdk_light', 20)
+        baseline['metrics']['network_workload_bytes_per_sec'] = {'median': 512}
+        sdk['metrics']['network_workload_bytes_per_sec'] = {'median': 1_000_000}
+        panel = scenario_panels([baseline, sdk])[0]
+        network = next(spec for spec in panel_specs(panel, 'resources')
+                       if spec['title'] == 'Scenario Workload HTTP Network')
+        html = render_specs([network])
+        self.assertIn('512.00 B/s', html)
+        self.assertIn('1.00 MB/s', html)
+        self.assertIn('C1 baseline', html)
+        self.assertIn('C2 sdk_light', html)
 
     def test_ambiguous_variant_never_silently_selected(self):
         from cocos_report_presentation import scenario_panels

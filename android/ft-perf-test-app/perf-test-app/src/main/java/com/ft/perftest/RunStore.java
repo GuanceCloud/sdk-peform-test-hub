@@ -11,6 +11,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -77,6 +78,64 @@ class RunStore {
         }
     }
 
+    static void requireClosedCarryover(JSONObject summary, String id) throws IOException {
+        JSONObject boundary = summary.optJSONObject("upload_completion");
+        JSONObject queues = boundary == null ? null : boundary.optJSONObject("queue_snapshot");
+        String status = summary.optString("status");
+        if (!("completed".equals(status) || "upload_pending".equals(status) || "failed".equals(status) || "stopped".equals(status))
+                || !id.equals(summary.optString("run_id")) || !"completed".equals(summary.optString("workload_status"))
+                || boundary == null || !id.equals(boundary.optString("run_id")) || !Boolean.TRUE.equals(boundary.opt("producer_closed"))
+                || (queues != null && queues.has("pending_worker_count") && queues.optInt("pending_worker_count", -1) != 0)) {
+            throw new IOException("Previous workload has not closed; force cannot bypass active work");
+        }
+    }
+
+    static JSONObject requestedBoundary(PerfConfig config) throws IOException {
+        try { return PerfConfig.isBlank(config.processBoundary) ? new JSONObject() : new JSONObject(config.processBoundary); }
+        catch (JSONException error) { throw new IOException("Invalid process boundary", error); }
+    }
+
+    static void requireNoPendingSdkDelivery(Context context, PerfConfig config) throws IOException {
+        JSONObject request = requestedBoundary(config);
+        if (!"forced_preserved_process_v1".equals(request.optString("policy"))) {
+            requireNoPendingSdkDelivery(context);
+            return;
+        }
+        org.json.JSONArray ids = request.optJSONArray("carryover_run_ids");
+        if (!"force".equals(request.optString("pending_upload_policy")) || ids == null || ids.length() == 0
+                || !config.launchId.equals(request.optString("launch_id"))) {
+            throw new IOException("Missing explicit forced continuation evidence");
+        }
+        File root = new File(context.getExternalFilesDir(null) == null ? context.getFilesDir() : context.getExternalFilesDir(null), "ft-perf");
+        for (int i = 0; i < ids.length(); i++) {
+            String id = ids.optString(i);
+            if (!id.matches("[A-Za-z0-9][A-Za-z0-9_.-]{0,159}")) throw new IOException("Invalid carryover identity");
+            JSONObject summary = readState(new File(new File(root, id), "summary.json"));
+            requireClosedCarryover(summary, id);
+        }
+        for (String name : new String[]{PENDING_UPLOAD_MARKER, LAST_ROUND}) {
+            File marker = new File(context.getFilesDir(), name);
+            if (!marker.exists()) continue;
+            JSONObject state = readState(marker);
+            if (state.optBoolean("settled")) continue;
+            boolean recorded = config.launchId.equals(state.optString("run_id"));
+            for (int i = 0; i < ids.length(); i++) recorded |= ids.optString(i).equals(state.optString("run_id"));
+            if (!recorded) throw new IOException("Unrecorded pending round; refusing forced continuation");
+        }
+    }
+
+    JSONObject beginRound(Context context, String launchId, PerfConfig config) throws Exception {
+        requireNoPendingSdkDelivery(context, config);
+        JSONObject requested = requestedBoundary(config);
+        if (!"forced_preserved_process_v1".equals(requested.optString("policy"))) {
+            return beginRound(context, launchId).put("pending_upload_policy", requested.optString("pending_upload_policy", "fail"));
+        }
+        requested.put("launch_id", launchId);
+        writeState(new File(context.getFilesDir(), LAST_ROUND), new JSONObject().put("schema_version", 2)
+                .put("run_id", runId).put("settled", false).put("process_boundary", requested));
+        return requested;
+    }
+
     JSONObject beginRound(Context context, String launchId) throws Exception {
         requireNoPendingSdkDelivery(context);
         File last = new File(context.getFilesDir(), LAST_ROUND);
@@ -129,10 +188,10 @@ class RunStore {
         return evidence;
     }
 
-    static void markSdkDeliveryPending(Context context, String runId) throws IOException {
+    static void markSdkDeliveryPending(Context context, String runId, PerfConfig config) throws IOException {
         File marker = new File(context.getFilesDir(), PENDING_UPLOAD_MARKER);
         if (marker.exists() && !readState(marker).optBoolean("settled", false)) {
-            throw new IOException("Previous SDK uploads have not settled");
+            requireNoPendingSdkDelivery(context, config);
         }
         try {
             writeState(marker, new JSONObject().put("schema_version", 2).put("run_id", runId).put("settled", false));
@@ -200,22 +259,113 @@ class RunStore {
     }
 
     static File latestRunDir(Context context) {
+        File[] runs = history(context);
+        return runs.length == 0 ? null : runs[0];
+    }
+
+    static File resultRoot(Context context) {
         File externalRoot = context.getExternalFilesDir(null);
         if (externalRoot == null) {
             externalRoot = context.getFilesDir();
         }
-        File root = new File(externalRoot, "ft-perf");
-        File[] runs = root.listFiles(File::isDirectory);
-        if (runs == null || runs.length == 0) {
-            return null;
-        }
-        File latest = runs[0];
-        for (File run : runs) {
-            if (run.lastModified() > latest.lastModified()) {
-                latest = run;
+        return new File(externalRoot, "ft-perf");
+    }
+
+    static File[] history(Context context) {
+        File[] runs = resultRoot(context).listFiles(File::isDirectory);
+        if (runs == null) return new File[0];
+        Arrays.sort(runs, (left, right) -> Long.compare(right.lastModified(), left.lastModified()));
+        return runs;
+    }
+
+    static String historyDeletionBlock(Context context, File run) {
+        return historyDeletionBlock(resultRoot(context), context.getFilesDir(), run);
+    }
+
+    // A null reason authorizes removal of result artifacts only, never SDK storage or markers.
+    static String historyDeletionBlock(File root, File stateDirectory, File run) {
+        try {
+            requireHistoryChild(root, run);
+            if (!run.isDirectory()) return "Run directory is no longer available";
+            boolean settledMarker = false;
+            for (String name : new String[]{PENDING_UPLOAD_MARKER, LAST_ROUND}) {
+                File marker = new File(stateDirectory, name);
+                if (!marker.exists()) continue;
+                JSONObject state = readState(marker);
+                if (state.optInt("schema_version") != 2 || state.optString("run_id").isEmpty()
+                        || !(state.opt("settled") instanceof Boolean)) {
+                    return "Upload state is unreadable; retain recovery evidence";
+                }
+                if (run.getName().equals(state.optString("run_id"))) {
+                    if (!state.getBoolean("settled")) return "Run or SDK uploads are still pending";
+                    settledMarker = true;
+                }
             }
+            // Successful upload-only recovery may leave the original pending summary unchanged.
+            if (settledMarker) return null;
+            File summaryFile = new File(run, "summary.json");
+            if (!summaryFile.isFile()) return "No final summary; retain unfinished run evidence";
+            JSONObject summary = readState(summaryFile);
+            if (!run.getName().equals(summary.optString("run_id"))) return "Run identity is unverified";
+            JSONObject boundary = summary.optJSONObject("upload_completion");
+            if (boundary != null && "queue_empty".equals(boundary.optString("status"))
+                    && boundary.optInt("consecutive_empty_samples") >= 3
+                    && boundary.optJSONObject("queue_snapshot") != null
+                    && UploadDrain.empty(boundary.getJSONObject("queue_snapshot"))) return null;
+            if (boundary != null && "not_required".equals(boundary.optString("status"))) {
+                JSONObject metadata = readState(new File(run, "run.json"));
+                JSONObject config = metadata.optJSONObject("config");
+                if (run.getName().equals(metadata.optString("run_id")) && config != null
+                        && "baseline".equals(config.optString("scenario"))) return null;
+            }
+            return "SDK delivery is unconfirmed; retain recovery evidence";
+        } catch (Exception error) {
+            return "Run or upload state is unreadable; retain recovery evidence";
         }
-        return latest;
+    }
+
+    static void deleteHistory(Context context, File run) throws IOException {
+        deleteHistory(resultRoot(context), context.getFilesDir(), run);
+    }
+
+    static void deleteHistory(File root, File stateDirectory, File run) throws IOException {
+        String reason = historyDeletionBlock(root, stateDirectory, run);
+        if (reason != null) throw new IOException(reason);
+        File zip = new File(root, run.getName() + ".zip");
+        requireHistoryChild(root, zip);
+        // Validate the complete tree before removing anything; do not follow symlinks.
+        validateHistoryTree(run.getCanonicalFile());
+        if (zip.exists() && !zip.isFile()) throw new IOException("Export path is not a regular file");
+        if (zip.exists() && !zip.delete()) throw new IOException("Could not delete exported ZIP");
+        deleteHistoryTree(run);
+    }
+
+    private static void requireHistoryChild(File root, File file) throws IOException {
+        File expected = new File(root.getCanonicalFile(), file.getName());
+        if (!root.getCanonicalFile().equals(file.getAbsoluteFile().getParentFile().getCanonicalFile())
+                || !expected.equals(file.getCanonicalFile())) {
+            throw new IOException("History path is outside the result directory or is a symbolic link");
+        }
+    }
+
+    private static void validateHistoryTree(File file) throws IOException {
+        if (!file.getCanonicalFile().equals(file.getAbsoluteFile())) {
+            throw new IOException("History contains a symbolic link");
+        }
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children == null) throw new IOException("Cannot read history directory");
+            for (File child : children) validateHistoryTree(child);
+        }
+    }
+
+    private static void deleteHistoryTree(File file) throws IOException {
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children == null) throw new IOException("Cannot read history directory");
+            for (File child : children) deleteHistoryTree(child);
+        }
+        if (!file.delete()) throw new IOException("Could not delete history file: " + file.getName());
     }
 
     private static void zipDir(File baseDir, File file, ZipOutputStream zos) throws IOException {

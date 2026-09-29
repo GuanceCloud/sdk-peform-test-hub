@@ -149,8 +149,8 @@ class AndroidAdapter:
         virtual = self.command('shell', 'getprop', 'ro.kernel.qemu') == '1'
         if virtual != (self.target == 'simulator'):
             raise RunError('--target does not match the selected Android device')
-        self.require_idle()
         require_settled_history(self)
+        self.require_idle()
         self.command('install', '-r', str(app), timeout=300)
         if not self.remote_exists(ANDROID_ROOT):
             self.bootstrap_root(output)
@@ -347,12 +347,12 @@ class IOSAdapter:
         if not self.executable or not (app / self.executable).is_file() or not (app / 'embedded.mobileprovision').is_file():
             raise RunError('The iOS app is missing its executable or provisioning profile')
         self.invoke(['codesign', '--verify', '--deep', '--strict', str(app)], timeout=30)
-        self.require_idle()
         apps = self.json_call('device', 'info', 'apps', '--device', self.identifier, '--bundle-id', BUNDLE).get('apps')
         if not isinstance(apps, list):
             raise RunError('Unsupported iOS app inventory')
         if apps:
             require_settled_history(self)
+        self.require_idle()
         self.json_call('device', 'install', 'app', '--device', self.identifier, str(app), timeout=300)
         self.prepared = True
 
@@ -494,11 +494,11 @@ class IOSSimulatorAdapter(IOSAdapter):
         executable = info.get('CFBundleExecutable')
         if not executable or not (app / executable).is_file():
             raise RunError('Cocos iOS simulator app is missing its executable')
-        self.require_idle()
         if BUNDLE in installed_apps(self.identifier):
             container = Path(self.command('get_app_container', self.identifier, BUNDLE, 'data'))
             self.run_root = container / IOS_ROOT
             require_settled_history(self)
+        self.require_idle()
         self.command('install', self.identifier, str(app))
         container = Path(self.command('get_app_container', self.identifier, BUNDLE, 'data'))
         self.run_root = container / IOS_ROOT
@@ -575,9 +575,25 @@ class IOSSimulatorAdapter(IOSAdapter):
 def require_settled_history(adapter):
     from upload_settlement import require_settled_upload
     summaries = adapter.summaries()
-    for identifier, summary in summaries.items():
+    rows = []
+    process = adapter.current_process() if hasattr(adapter, 'pending_args') and hasattr(adapter, 'current_process') else None
+    for identifier, summary in sorted(summaries.items()):
         attempts = adapter.read_recovery_attempts(identifier) if hasattr(adapter, 'read_recovery_attempts') else []
-        require_settled_upload(adapter.read_run(identifier), summary, attempts)
+        rows.append((adapter.read_run(identifier), summary, attempts))
+    if hasattr(adapter, 'pending_args') and hasattr(adapter, 'current_process'):
+        from pending_uploads import apply_policy
+        if process and not rows:
+            raise RunError('Cocos process has no completed workload evidence; refusing to replace it')
+        adapter.process_boundary = apply_policy(adapter.pending_args, rows, recover_cocos_uploads)
+        current = adapter.current_process() if hasattr(adapter, 'current_process') else None
+        if current:
+            if not process or current != process:
+                raise RunError('Cocos process changed during preflight; refusing to stop it')
+            adapter.owned_process = process
+            adapter.finish_owned()
+    else:
+        for run, summary, attempts in rows:
+            require_settled_upload(run, summary, attempts)
     return max(summaries) if summaries else None
 
 
@@ -889,10 +905,13 @@ def collect_case(adapter, args, profile, gate, source_environment, *, prepared=T
     if gate:
         run_spec['gate_digest'] = validate_gate(gate)['evidence_digest']
     runtime = runtime_environment(run_spec, source_environment)
+    adapter.pending_args = args
     previous_run_id = require_settled_history(adapter)
     boundary = {'version': 1, 'policy': 'settled_preserved_process_v1',
                 'history_settled': True, 'previous_run_id': previous_run_id,
-                'launch_id': run_spec['launch_id'], 'sdk_storage_retained': True}
+                'launch_id': run_spec['launch_id'], 'sdk_storage_retained': True,
+                **getattr(adapter, 'process_boundary', {})}
+    boundary['launch_id'] = run_spec['launch_id']
     run_spec['process_boundary'] = boundary
     runtime['FT_PERF_PROCESS_BOUNDARY'] = json.dumps(boundary)
     directory = args.output / run_spec['launch_id']
@@ -959,9 +978,21 @@ def recover_cocos_uploads(args):
         else:
             adapter.transfer('to', local, f'{IOS_ROOT}/{args.run_id}/upload-recovery-request.json')
         deadline = time.monotonic() + policy['hard_seconds'] + 60
+        from pending_uploads import RecoveryProgress
+        progress = RecoveryProgress(args.run_id, policy['hard_seconds'])
+        def sample_text():
+            if args.platform == 'android':
+                return adapter.command('shell', 'tail', '-n', '1', f'{ANDROID_ROOT}/{args.run_id}/upload-recovery-drain.jsonl', check=False)
+            if isinstance(adapter, IOSSimulatorAdapter):
+                path = adapter.run_root / args.run_id / 'upload-recovery-drain.jsonl'
+                return path.read_text() if path.is_file() else ''
+            path = Path(temporary) / 'samples.jsonl'
+            adapter.transfer('from', f'{IOS_ROOT}/{args.run_id}/upload-recovery-drain.jsonl', path)
+            return path.read_text()
         row = None
         while time.monotonic() < deadline:
-            if not adapter.current_process():
+            progress.update(sample_text)
+            if adapter.current_process() != process_id:
                 raise RunError('Original uploader exited during recovery; storage remains preserved')
             if args.platform == 'android':
                 raw = adapter.command('shell', 'cat', f'{ANDROID_ROOT}/{args.run_id}/upload-recovery.jsonl', check=False)
@@ -1060,6 +1091,7 @@ def main(argv=None, shared=False):
         with session_lock, lock:
             if args.target == 'simulator':
                 require_single_virtual_device(args.platform, args.device)
+            adapter.pending_args = args
             adapter.prepare(profile, gate, args.app, directory, fresh_install=args.fresh_install)
             if args.mode == 'compare':
                 from preserved_compare import execute_compare, cocos_cases

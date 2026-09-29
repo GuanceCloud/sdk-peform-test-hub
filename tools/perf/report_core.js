@@ -193,6 +193,66 @@ var FTPerfReportCore = (function () {
     return result;
   }
 
+  // Transport acceptance for this test: SDK upload success and a fully observed
+  // empty queue boundary. Backend ingestion is outside this test's scope.
+  function transportConfirmed(run, boundary) {
+    if (!boundary || !run.run_id || boundary.run_id !== run.run_id ||
+        boundary.status !== 'queue_empty' || boundary.next_round_blocked !== false) return false;
+    var queues = boundary.queue_snapshot;
+    if (!queues || queues.readable !== true || queues.empty !== true ||
+        !Number.isInteger(queues.upload_success_count) || queues.upload_success_count <= 0) return false;
+    var required = 3;
+    var keys = ['replay_pending_file_count', 'inflight_request_count', 'upload_rejected_count'];
+    var platform = run.platform === 'cocos' ? run.native_platform : run.platform;
+    if (boundary.version === 4 && boundary.policy === 'progress_aware_queue_drain_v1') {
+      var policy = boundary.drain_policy;
+      var bounds = {version: [1, 1], soft_seconds: [1, 3600], step_seconds: [1, 600],
+        hard_seconds: [1, 7200], sample_seconds: [1, 10], empty_samples: [2, 10]};
+      if (!policy || Object.keys(policy).length !== Object.keys(bounds).length ||
+          !Object.keys(bounds).every(function (key) {
+            return Number.isInteger(policy[key]) && policy[key] >= bounds[key][0] && policy[key] <= bounds[key][1];
+          }) || policy.hard_seconds < policy.soft_seconds || boundary.producer_closed !== true) return false;
+      var coverage = boundary.queue_coverage;
+      if (!Array.isArray(coverage) || !coverage.every(function (key) { return typeof key === 'string'; }) ||
+          !['aggregate_sdk_database', 'replay_resource_files', 'inflight_sdk_requests'].every(function (key) {
+            return coverage.indexOf(key) !== -1;
+          })) return false;
+      required = policy.empty_samples;
+      keys.push(Object.prototype.hasOwnProperty.call(queues, 'storage_record_count') ?
+        'storage_record_count' : 'database_record_count');
+      if (coverage.indexOf('producer_workers') !== -1) keys.push('pending_worker_count');
+    } else if (boundary.version === 3 && boundary.policy === 'preserved_storage_queue_drain_v1') {
+      keys.push(platform === 'android' ? 'storage_record_count' : 'database_record_count');
+      if (!Number.isInteger(queues.upload_failure_count) || queues.upload_failure_count < 0) return false;
+      if (platform !== 'android') keys.push('http_400_count');
+    } else return false;
+    if (platform === 'android') keys = keys.concat(['pending_worker_count', 'discard_count']);
+    // Reject explicit losses even when an adapter does not declare that counter.
+    ['discard_count', 'http_400_count'].forEach(function (key) {
+      // Android exports http_400_count=null; upload_rejected_count is its
+      // authoritative rejection counter. Null optional counters add no claim.
+      if (queues[key] !== undefined && queues[key] !== null) keys.push(key);
+    });
+    return Number.isInteger(boundary.consecutive_empty_samples) &&
+      boundary.consecutive_empty_samples >= required && keys.every(function (key) { return queues[key] === 0; });
+  }
+
+  function confirmedTransportSource(run, summary) {
+    if (!run.run_id || summary.run_id !== run.run_id) return null;
+    if (['completed', 'stopped'].indexOf(summary.status) !== -1 && transportConfirmed(run, summary.upload_completion)) {
+      return 'summary.upload_completion: SDK upload succeeded and observed queues drained; backend ingestion not required';
+    }
+    var recovery = summary.latest_upload_recovery;
+    if (summary.workload_status === 'completed' && recovery && recovery.run_id === run.run_id &&
+        recovery.status === 'completed' && recovery.identity_verified === true &&
+        recovery.config_verified === true && recovery.storage_owner_verified === true &&
+        recovery.upload_completion && recovery.upload_completion.version === 4 &&
+        transportConfirmed(run, recovery.upload_completion)) {
+      return 'upload-recovery.jsonl: SDK upload succeeded and verified recovery queues drained; backend ingestion not required';
+    }
+    return null;
+  }
+
   function statusDimensions(cases) {
     if (!cases || typeof cases !== 'object' || Array.isArray(cases)) {
       throw new TypeError('statusDimensions requires a case-to-evidence object');
@@ -243,9 +303,13 @@ var FTPerfReportCore = (function () {
       var scenario = Object.prototype.hasOwnProperty.call(run, 'scenario') ? run.scenario : config.scenario;
       var baseline = scenario === 'baseline';
       var delivery, deliverySource;
-      if (summary.delivery_status === 'confirmed') {
+      var transportSource = !baseline && effective.sdk_initialized !== false ? confirmedTransportSource(run, summary) : null;
+      if (transportSource) {
+        delivery = 'confirmed';
+        deliverySource = transportSource;
+      } else if (summary.delivery_status === 'confirmed') {
         delivery = 'unknown';
-        deliverySource = 'verified whole-round completion adapter unavailable; source claim retained only in raw summary';
+        deliverySource = 'verified SDK upload and queue evidence missing; source claim retained only in raw summary';
       } else if (summary.delivery_status === 'not_required' && (!baseline || effective.sdk_initialized === true)) {
         delivery = 'unknown';
         deliverySource = 'SDK-off baseline evidence missing; not-required claim not accepted';
@@ -275,6 +339,13 @@ var FTPerfReportCore = (function () {
       } else {
         verdict = 'not_applicable';
         verdictSource = 'no explicit versioned verdict';
+      }
+      if ((run.process_boundary || {}).policy === 'forced_preserved_process_v1') {
+        if (measurement !== 'invalid') measurement = 'exploratory';
+        measurementSource = 'Previous SDK uploads may affect this run; excluded from isolated overhead and acceptance';
+        verdict = 'inconclusive';
+        verdictSource = measurementSource;
+        if (baseline) { delivery = 'pending'; deliverySource = 'Retained uploads from previous runs'; }
       }
       result[caseID] = {execution: execution, measurement: measurement,
         delivery: delivery, verdict: verdict,
@@ -773,7 +844,11 @@ var FTPerfReportCore = (function () {
         (pair.kind === 'sdk_total' ? a.baseline_run_id === b.run_id :
           a.replay_control_run_id === b.run_id && a.process_boundary.previous_run_id === b.run_id);
       settledPair = settledPair || cocosSettledPair;
-      if (!settledPair && (a.cache_isolation !== 'fresh_install' || b.cache_isolation !== 'fresh_install')) {
+      var carryover = [a, b].some(function (run) {
+        return (run.process_boundary || {}).policy === 'forced_preserved_process_v1';
+      });
+      if (carryover) reasons.push('Previous SDK uploads may affect this run; excluded from isolated overhead and acceptance');
+      if (!carryover && !settledPair && (a.cache_isolation !== 'fresh_install' || b.cache_isolation !== 'fresh_install')) {
         reasons.push('SDK cache isolation is unverified; use fresh installations for paired runs');
       }
       result[caseID] = {reasons: reasons};

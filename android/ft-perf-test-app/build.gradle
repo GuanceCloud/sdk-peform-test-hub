@@ -2,7 +2,7 @@ buildscript {
     ext {
         mavenPublishUrl = 'https://mvnrepo.guance.com/repository'
         sdkVersions = [
-                ftSdk                 : "1.7.6-alpha07",
+                ftSdk                 : "1.7.6-alpha08",
                 ftSessionReplay       : "0.1.9-alpha06",
                 ftDiagnostics         : "0.1.0-alpha01",
                 ftPlugin              : "1.3.7-alpha02",

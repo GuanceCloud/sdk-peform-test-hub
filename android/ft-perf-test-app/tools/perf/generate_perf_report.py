@@ -711,6 +711,7 @@ def build_stress_charts(stress_rows, lang):
     action_values = [as_float(row.get("rum_action_count"), 0.0) for _name, row in items]
     resource_values = [as_float(row.get("rum_resource_count"), 0.0) for _name, row in items]
     error_values = [as_float(row.get("rum_error_count"), 0.0) for _name, row in items]
+    sdk_indices = [index for index, (name, _row) in enumerate(items) if str(name).startswith('sdk_')]
     charts = [
         build_grouped_bar_chart(
             tr(lang, "stress_throughput_title"),
@@ -743,12 +744,12 @@ def build_stress_charts(stress_rows, lang):
         ),
         build_grouped_bar_chart(
             tr(lang, "sdk_event_volume_title"),
-            labels,
+            [labels[index] for index in sdk_indices],
             [
-                {"label": "Log", "values": log_values, "color": "#2563eb"},
-                {"label": "RUM action", "values": action_values, "color": "#059669"},
-                {"label": "RUM resource", "values": resource_values, "color": "#7c3aed"},
-                {"label": "RUM error", "values": error_values, "color": "#be123c"},
+                {"label": "Log", "values": [log_values[index] for index in sdk_indices], "color": "#2563eb"},
+                {"label": "RUM action", "values": [action_values[index] for index in sdk_indices], "color": "#059669"},
+                {"label": "RUM resource", "values": [resource_values[index] for index in sdk_indices], "color": "#7c3aed"},
+                {"label": "RUM error", "values": [error_values[index] for index in sdk_indices], "color": "#be123c"},
             ],
             lambda value: f"{value:.0f}",
             tr(lang, "sdk_event_volume_note"),
@@ -1232,6 +1233,9 @@ def main(argv=None):
             return 1
         print(out)
         return 0
+    if (run.get("process_boundary") or {}).get("policy") == "forced_preserved_process_v1":
+        print("The legacy layout cannot represent forced carryover; omit --legacy-layout to use the shared report", file=sys.stderr)
+        return 1
     applied_config = read_json(run_dir / "sdk_applied_config.json")
     if applied_config and (not isinstance(applied_config, dict)
                            or applied_config.get("run_id") != run.get("run_id")

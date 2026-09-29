@@ -94,7 +94,7 @@ if (content.innerHTML !== '<h2>汇总</h2>' || document.title !== 'SDK 性能报
         rows = [{'chart_id': name} for name in ('baseline', 'sdk_light', 'sdk_medium')]
         text = grid('stress', rows)
         self.assertEqual(text.count('<svg'), 4)
-        self.assertEqual(text.count('>baseline</text>'), 4)
+        self.assertEqual(text.count('>baseline</text>'), 2)
         self.assertIn('RUM error', text)
         self.assertNotIn('<title>', text)  # Missing event counts never become zero bars.
 

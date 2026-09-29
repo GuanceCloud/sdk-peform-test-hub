@@ -48,9 +48,9 @@ class CocosCompareTests(unittest.TestCase):
         print(json.dumps({'run_dir': str(directory)}))
         return 0
 
-    def execute(self):
+    def execute(self, tiers=None):
         args = SimpleNamespace(fresh_install=False, device='existing-device', platform='ios',
-                               framework='cocos', target='simulator', output=self.output)
+                               framework='cocos', target='simulator', output=self.output, tiers=tiers)
         with redirect_stdout(io.StringIO()), patch('sys.stderr', new_callable=io.StringIO):
             return execute_compare(args, self.profile, self.case, lambda path: nullcontext({}), cocos_cases)
 
@@ -65,14 +65,28 @@ class CocosCompareTests(unittest.TestCase):
         matrix = json.loads((self.output / 'matrix.json').read_text())
         self.assertEqual((matrix['platform'], matrix['native_platform']), ('cocos', 'ios'))
 
+    def test_light_tier_keeps_replay_control_and_baseline_links(self):
+        self.assertEqual(self.execute(['light']), 0)
+        matrix = json.loads((self.output / 'matrix.json').read_text())
+        self.assertEqual(matrix['tiers'], ['light'])
+        self.assertEqual([(case['scenario'], case['replay_enabled']) for case in matrix['cases']],
+                         [('baseline', False), ('sdk_light', False), ('sdk_light', True)])
+        self.assertEqual(matrix['cases'][2]['baseline_run_id'], matrix['cases'][0]['run_id'])
+        self.assertEqual(matrix['cases'][2]['replay_control_run_id'], matrix['cases'][1]['run_id'])
+
     def test_pending_upload_retains_measurement_and_stops_before_next_case(self):
         self.pending = 1
         self.assertEqual(self.execute(), 1)
         self.assertEqual(len(self.calls), 2)
         summary = json.loads((self.output / 'matrix_summary.json').read_text())
         self.assertEqual(len(summary['runs']), 2)
-        self.assertEqual(len(summary['pending']), 4)
+        self.assertEqual(summary['pending'], [])
         self.assertEqual(summary['report_status']['verdict'], 'inconclusive')
+        matrix = json.loads((self.output / 'matrix.json').read_text())
+        self.assertEqual(matrix['cases'][2]['status'], 'pending')
+        report = (self.output / 'matrix_report.html').read_text().split('<script', 1)[0]
+        self.assertNotIn('Pending planned cases', report)
+        self.assertNotIn(matrix['cases'][2]['matrix_case_id'], report)
 
     def test_android_uses_android_queue_fields_despite_legacy_cocos_platform(self):
         summary = test_ios_upload_boundary.UploadBoundaryTests().settled_sdk()
@@ -85,14 +99,12 @@ class CocosCompareTests(unittest.TestCase):
         queue['pending_worker_count'] = 1
         with self.assertRaises(RuntimeError): require_settled_upload(run, summary)
 
-    def test_startup_failure_still_produces_a_partial_status_report(self):
+    def test_startup_failure_keeps_manifest_without_comparison_report(self):
         with patch.object(self, 'case', side_effect=RuntimeError('Synthetic startup failure')):
             self.assertEqual(self.execute(), 1)
-        summary = json.loads((self.output / 'matrix_summary.json').read_text())
-        self.assertEqual(len(summary['runs']), 0)
-        self.assertEqual(len(summary['pending']), 5)
-        self.assertEqual(len(summary['excluded']), 1)
-        self.assertTrue((self.output / 'matrix_report.html').is_file())
+        self.assertFalse((self.output / 'matrix_summary.json').exists())
+        self.assertFalse((self.output / 'matrix_report.html').exists())
+        self.assertEqual(json.loads((self.output / 'matrix.json').read_text())['cases'][0]['status'], 'failed')
 
 
 if __name__ == '__main__': unittest.main()

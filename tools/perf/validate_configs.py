@@ -140,9 +140,13 @@ def validate(config):
             boundary = execution.get('process_boundary')
             if boundary is not None:
                 require(isinstance(boundary, dict) and boundary.get('version') == 1
-                    and boundary.get('policy') == 'settled_preserved_process_v1'
+                    and ((boundary.get('policy') == 'settled_preserved_process_v1' and boundary.get('history_settled') is True)
+                         or (boundary.get('policy') == 'forced_preserved_process_v1' and boundary.get('history_settled') is False
+                             and boundary.get('pending_upload_policy') == 'force'
+                             and isinstance(boundary.get('carryover_run_ids'), list) and bool(boundary['carryover_run_ids'])
+                             and all(isinstance(identifier, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,159}', identifier)
+                                     for identifier in boundary['carryover_run_ids'])))
                     and isinstance(boundary.get('launch_id'), str)
-                    and boundary.get('history_settled') is True
                     and boundary.get('sdk_storage_retained') is True, 'invalid process settlement evidence')
             if 'native_platform' in execution:
                 require(execution['native_platform'] in ('ios', 'android'), 'invalid native platform')

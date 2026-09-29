@@ -12,15 +12,15 @@ from pathlib import Path
 import re
 import sys
 
-from report_presentation import throughput_availability
+from report_presentation import throughput_availability, UPLOAD_ACCEPTANCE_NOTE
 from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows
 from generate_report import (METRICS, comparison, display, load_run, numeric,
                              read_json, redact, summarize_frames, summarize_resources, summarize_resource_phases, table)
 
-from report_presentation import cards, chart_grid, document, format_bytes, resource_charts, stress_charts, timelines
+from report_presentation import (RESOURCE_CHARTS, bars, cards, chart_grid, chart_number, document,
+                                 comparison_timelines, resource_charts, stress_charts)
 from ios_report_presentation import SCENARIOS, CHARTS as IOS_CHARTS, chart as ios_chart, align_samples, grid as ios_grid, scenario_rows
-from cocos_report_presentation import scenario_panels as cocos_panels, panel_specs, render_specs, timeline_grid
-from ios_perf_transport import summarize as summarize_transport
+from cocos_report_presentation import scenario_panels as cocos_panels, panel_specs, render_specs
 
 from report_details import cocos_scene_statistics, cocos_scene_table
 from replay_evidence import replay_statistics, replay_table
@@ -259,9 +259,6 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
         dimensions = status_dimensions(data['run'], data['summary'],
                                        {'reasons': stats['reasons']})
         observed_statuses[identifier] = dimensions
-        traffic = traffic_record(record['path'], data['run'], data['stress'], dimensions)
-        if traffic is not None:
-            sdk_traffic.append(traffic)
         if not stats['valid']:
             excluded.append({'run_id': identifier, 'path': str(record['path']),
                              'reason': '; '.join(stats['reasons']), 'metrics': stats['metrics'],
@@ -269,6 +266,9 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
                              'metric_coverage_ms': stats['metric_coverage_ms'],
                              'status_dimensions': dimensions})
             continue
+        traffic = traffic_record(record['path'], data['run'], data['stress'], dimensions)
+        if traffic is not None:
+            sdk_traffic.append(traffic)
         manifest_reference = link_value(links, identifier)
         reference = manifest_reference or data['run'].get('baseline_run_id')
         if not reference:
@@ -305,7 +305,6 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
                'upload_status': (data['summary'].get('upload_completion') or {}).get('status')}
         from upload_settlement import read_recovery_attempts
         row['upload_recovery_attempts'] = read_recovery_attempts(record['path'])
-        row['sdk_transport'] = summarize_transport(data.get('sdk_transport_receipts', []), identifier)
         run_rows.append(row)
         groups[canonical].append(row)
     summaries = []
@@ -403,8 +402,8 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
             'recommendation': None, 'thresholds': thresholds,
             'report_status': parent_status, 'run_report_status': run_status,
             'groups': summaries, 'runs': run_rows, 'sdk_traffic': sdk_traffic,
-            'traffic_case_order': {identifier: record['matrix_order']
-                                   for identifier, record in records.items()},
+            'traffic_case_order': {row['run_id']: records[row['run_id']]['matrix_order']
+                                   for row in run_rows},
             'pending': pending, 'excluded': excluded}
 
 
@@ -417,6 +416,24 @@ def condition_label(condition):
         state = 'on' if condition.get('replay_enabled') is True and condition.get('scenario') != 'baseline' else 'off' if condition.get('replay_enabled') is False or condition.get('scenario') == 'baseline' else 'unrecorded'
         label += f" / {engine.get('scene', '?')} / game {engine.get('target_fps', '?')} FPS {engine.get('quality', '?')} / Replay {state} · {replay.get('captureFps', '?')} FPS {replay.get('imagePolicy', {}).get('quality', '?')}"
     return label
+
+
+def chart_case_label(index, condition):
+    """Stable short name shared by the matrix's charts and tables."""
+    return f'C{index} {condition.get("scenario") or "unknown"}'
+
+
+def replay_state(condition):
+    if condition.get('scenario') == 'baseline':
+        return 'off'
+    if condition.get('platform') == 'cocos':
+        enabled = condition.get('replay_enabled')
+    else:
+        modules = (condition.get('applied_config') or {}).get('modules') or {}
+        enabled = modules.get('replay_initialized')
+        if not isinstance(enabled, bool):
+            enabled = (condition.get('config') or {}).get('enable_session_replay')
+    return 'on' if enabled is True else 'off' if enabled is False else 'unrecorded'
 
 
 def ios_scenario_panels(groups):
@@ -448,19 +465,27 @@ def ios_scenario_panels(groups):
                               if (group['conditions'].get('config') or {}).get('rate_per_second') == light_rate]
             identifier, group = candidates[0] if len(candidates) == 1 else (None, None)
             selected.append(group)
-            overview.append({'scenario': scenario, 'configuration': identifier,
+            overview.append({'scenario': scenario, 'configuration': f'{identifier} {scenario}' if identifier else None,
                              'rate': (group['conditions'].get('config') or {}).get('rate_per_second') if group else None,
                              'scope': 'Recorded configuration' if group else 'Missing or ambiguous configuration; see exact groups below'})
         panels.append((overview, selected))
     return panels
 
 
+def ios_panel_rows(overview, selected):
+    rows = scenario_rows(selected)
+    for row, item in zip(rows, overview):
+        if item['configuration']:
+            row['chart_id'] = item['configuration']
+    return rows
+
+
 def ios_scenario_charts(groups):
-    return ''.join('<div class="chart-grid">' + ''.join(ios_chart(spec, scenario_rows(selected)) for spec in IOS_CHARTS['resources'] if not any(item['key'].startswith('network_') for item in spec['series'])) + '</div>' for _, selected in ios_scenario_panels(groups))
+    return ''.join('<div class="chart-grid">' + ''.join(ios_chart(spec, ios_panel_rows(overview, selected)) for spec in IOS_CHARTS['resources'] if not any(item['key'].startswith('network_') for item in spec['series'])) + '</div>' for overview, selected in ios_scenario_panels(groups))
 
 
-def ios_overhead_charts(selected):
-    rows = scenario_rows(selected)[1:]
+def ios_overhead_charts(selected, overview=None):
+    rows = (ios_panel_rows(overview, selected) if overview else scenario_rows(selected))[1:]
     charts = []
     for spec in IOS_CHARTS['overhead']:
         if any(numeric(row.get(series['key'])) for row in rows for series in spec['series']):
@@ -479,7 +504,7 @@ def ios_resource_observations(groups):
             continue
         metrics = group['metrics']
         memory = metrics.get('memory_phys_footprint_bytes', {}).get('median')
-        rows.append({'configuration': f'C{index} · {condition.get("scenario")}',
+        rows.append({'configuration': chart_case_label(index, condition),
                      'rate': (condition.get('config') or {}).get('rate_per_second'),
                      'cpu': metrics.get('cpu_process_pct_total', {}).get('median'),
                      'memory': memory / 1048576 if numeric(memory) else None,
@@ -509,7 +534,7 @@ def ios_network_observations(groups):
             continue
         scenario = condition.get('scenario')
         rate = (condition.get('config') or {}).get('rate_per_second')
-        row = {'chart_id': f'C{index} · {scenario} · {rate}/s'}
+        row = {'chart_id': chart_case_label(index, condition)}
         for direction in ('rx', 'tx'):
             key = f'network_workload_{direction}_bytes_per_sec'
             row[key] = group['metrics'].get(key, {}).get('median')
@@ -517,18 +542,26 @@ def ios_network_observations(groups):
         rows.append(row)
     if not rows:
         return ''
-    spec = next(spec for spec in IOS_CHARTS['timelines'] if spec['title'] == 'Workload HTTP Network')
-    spec = {**spec, 'title': 'Observed Workload HTTP Network',
-            'note': 'Per-configuration medians of measured-phase duration-weighted rates. Includes workload HTTP headers and encoded bodies; excludes SDK uploads and socket/TLS overhead.'}
+    note = ('Per-configuration medians of measured-phase duration-weighted rates. Includes workload HTTP '
+            'headers and encoded bodies; excludes SDK uploads and socket/TLS overhead.')
     return ('<h3>Observed Workload HTTP Network</h3>'
             '<p class="data-note">Observations remain visible without eligible baseline pairs. Different rates or configurations are not isolated SDK overhead; missing measurements remain N/A. Configuration IDs refer to the exact groups above.</p>'
-            + chart_grid(ios_chart(spec, rows[start:start + 3]) for start in range(0, len(rows), 3))
+            + chart_grid(bars('Observed Workload HTTP Network',
+                              [row['chart_id'] for row in rows[start:start + 3]],
+                              [{'label': label, 'color': color,
+                                'values': [row[f'network_workload_{direction}_bytes_per_sec'] for row in rows[start:start + 3]]}
+                               for direction, label, color in (('rx', 'Workload HTTP RX/s', '#0891b2'),
+                                                               ('tx', 'Workload HTTP TX/s', '#be123c'))],
+                              ' B/s', note, show_missing=True)
+                         for start in range(0, len(rows), 3))
             + table(rows, [('chart_id', 'Configuration'), ('tx_kib_s', 'Workload TX KiB/s'), ('rx_kib_s', 'Workload RX KiB/s')]))
 
 
 def ios_network_comparison(summary, evidence):
     """Use recorded baseline links, never a single light baseline for both rates."""
     runs = {row['run_id']: row for row in summary['runs']}
+    case_labels = {group['group_id']: chart_case_label(index, group['conditions'])
+                   for index, group in enumerate(summary['groups'], 1) if group.get('group_id')}
     groups = [group for group in summary['groups'] if group['conditions'].get('platform') == 'ios'
               and group['conditions'].get('scenario') in ('sdk_light', 'sdk_medium')]
     if not groups:
@@ -538,10 +571,9 @@ def ios_network_comparison(summary, evidence):
     spec = next(spec for spec in IOS_CHARTS['timelines'] if spec['title'] == 'Workload HTTP Network')
     for group in groups:
         scenario = group['conditions']['scenario']
-        rate = group['conditions']['config']['rate_per_second']
         pairs = [(runs[identifier], runs[runs[identifier]['pair']['baseline_run_id']])
                  for identifier in group['run_ids'] if runs[identifier]['pair']['eligible']]
-        out += [f'<h4>{display(scenario)} · {display(rate)} requests/s · {len(pairs)} matched pairs</h4>']
+        out += [f'<h4>{display(case_labels.get(group.get("group_id"), scenario))} · {len(pairs)} matched pairs</h4>']
         rejected = [{'run_id': identifier, 'reason': '; '.join(runs[identifier]['pair']['reasons'])}
                     for identifier in group['run_ids'] if not runs[identifier]['pair']['eligible']]
         if rejected:
@@ -551,21 +583,31 @@ def ios_network_comparison(summary, evidence):
             continue
         rows = []
         for index, label in ((1, 'baseline'), (0, scenario)):
-            row = {'chart_id': f'{label} · {rate}/s', 'scenario': label}
+            identities = {case_labels.get(pair[index].get('group_id'), label) for pair in pairs}
+            chart_id = next(iter(identities)) if len(identities) == 1 else label
+            row = {'chart_id': chart_id, 'scenario': label}
             for direction in ('rx', 'tx'):
                 key = f'network_workload_{direction}_bytes_per_sec'
                 row[key] = repeated([pair[index]['metrics'].get(key) for pair in pairs])['median']
                 row[direction + '_kib_s'] = row[key] / 1024 if numeric(row[key]) else None
             rows.append(row)
-        out += [ios_chart({**spec, 'title': f'{scenario} vs matched baseline · {rate}/s'}, rows),
-                table(rows, [('chart_id', 'Scenario / target rate'), ('tx_kib_s', 'Workload TX KiB/s'), ('rx_kib_s', 'Workload RX KiB/s')])]
+        out += [chart_grid([bars(f'{case_labels.get(group.get("group_id"), scenario)} vs matched baseline',
+                                 [row['chart_id'] for row in rows],
+                                 [{'label': label, 'color': color,
+                                   'values': [row[f'network_workload_{direction}_bytes_per_sec'] for row in rows]}
+                                  for direction, label, color in (('rx', 'Workload HTTP RX/s', '#0891b2'),
+                                                                  ('tx', 'Workload HTTP TX/s', '#be123c'))],
+                                 ' B/s', spec['note'], show_missing=True)]),
+                table(rows, [('chart_id', 'Configuration'), ('tx_kib_s', 'Workload TX KiB/s'), ('rx_kib_s', 'Workload RX KiB/s')])]
         delta = repeated([pair[0]['pair']['metrics'].get('network_workload_tx_bytes_per_sec_delta') for pair in pairs])['median']
         out.append('<p>配对业务 TX 增量中位数：' + display(delta / 1024 if numeric(delta) else None)
                    + ' KiB/s。该差值不是 SDK 自身上传量；SDK 会为业务请求添加 Trace 请求头。</p>')
         for index, (sdk, baseline) in enumerate(pairs, 1):
             if sdk['run_id'] not in evidence or baseline['run_id'] not in evidence:
                 continue
-            samples = [(label, row['run_id'], evidence[row['run_id']]['resource_samples'])
+            samples = [(label, row['run_id'], [
+                {**sample, 'case_label': case_labels.get(row.get('group_id'), label)}
+                for sample in evidence[row['run_id']]['resource_samples']])
                        for label, row in (('baseline', baseline), (scenario, sdk))]
             out += [f'<details><summary>{display(scenario)} · pair {index} · workload timeline</summary>',
                     table([{'scenario': label, 'run_id': identifier} for label, identifier, _ in samples], [('scenario', 'Scenario'), ('run_id', 'Source run')]),
@@ -590,10 +632,10 @@ def ios_network_comparison(summary, evidence):
     return ''.join(out)
 
 
-def ios_timeline_panels(selected, evidence, renderer=None, sample_source='resource_samples', transform=None):
+def ios_timeline_panels(selected, evidence, renderer=None, sample_source='resource_samples', transform=None, labels=None):
     repetitions = defaultdict(list)
     single = all(not g or len(g['run_ids']) <= 1 for g in selected)
-    for scenario, group in zip(SCENARIOS, selected):
+    for scenario_index, (scenario, group) in enumerate(zip(SCENARIOS, selected)):
         for identifier in group['run_ids'] if group else []:
             if identifier not in evidence:
                 continue
@@ -601,8 +643,10 @@ def ios_timeline_panels(selected, evidence, renderer=None, sample_source='resour
             case = str(data['run'].get('matrix_case_id') or '')
             match = re.search(r'(?:^|-)r([0-9]+)(?:-|$)', case)
             repetition = ('Repetition ' + match[1]) if match else 'Repetition 1' if single else 'Unassigned repetition: ' + identifier
-            samples = data[sample_source]
-            repetitions[repetition].append((scenario, identifier, transform(samples) if transform else samples))
+            samples = transform(data[sample_source]) if transform else data[sample_source]
+            if labels and labels[scenario_index]:
+                samples = [{**sample, 'case_label': labels[scenario_index]} for sample in samples]
+            repetitions[repetition].append((scenario, identifier, samples))
     if not repetitions:
         repetitions['Repetition 1'] = []
     result = []
@@ -619,6 +663,8 @@ def ios_timeline_panels(selected, evidence, renderer=None, sample_source='resour
 
 
 def render(summary, paths=(), lang="en"):
+    if not summary['runs']:
+        raise ValueError('No completed runs with usable measurements')
     # Only accepted run identities can supply presentation evidence. Raw samples
     # remain outside the statistical JSON schema and each timeline has its own clock.
     accepted = {row['run_id'] for row in summary['runs']}
@@ -632,32 +678,32 @@ def render(summary, paths=(), lang="en"):
             evidence[data['run']['run_id']] = data
     overview = []
     for index, group in enumerate(summary['groups'], 1):
-        metric = group['metrics']
-        memory = 'N/A'
-        for key, divisor, label in [('memory_phys_footprint_bytes', 1048576, 'footprint'),
-                                    ('memory_pss_kb', 1024, 'PSS'), ('memory_resident_bytes', 1048576, 'RSS')]:
-            value = metric.get(key, {}).get('median')
-            if numeric(value):
-                memory = (f'{value:,} KiB ({value/divisor:.2f} MiB)' if key == 'memory_pss_kb'
-                          else format_bytes(value)) + f' {label}'
-                break
-        overview.append({'id': f'C{index}', 'condition': condition_label(group['conditions']), 'runs': group['valid_repetitions'],
-                         'cpu': metric.get('cpu_process_pct_total', {}).get('median'),
-                         'fps': metric.get('render_fps', {}).get('median'), 'memory': memory,
+        condition = group['conditions']
+        config = condition.get('config') or {}
+        case_ids = [str(evidence[identifier]['run']['matrix_case_id'])
+                    for identifier in group['run_ids']
+                    if identifier in evidence and evidence[identifier]['run'].get('matrix_case_id')]
+        overview.append({'id': chart_case_label(index, condition), 'condition': condition_label(condition),
+                         'source_case_ids': ', '.join(case_ids) or None,
+                         'rate': config.get('rate_per_second'), 'threads': config.get('thread_count'),
+                         'measured_seconds': config.get('duration_seconds'),
+                         'warmup_seconds': config.get('warmup_seconds'),
+                         'replay': replay_state(condition), 'runs': group['valid_repetitions'],
                          'status': group['status'].replace('_', ' ')})
     platforms = ' / '.join(sorted({str(g['conditions'].get('platform', 'unknown')).upper() for g in summary['groups']})) or 'No valid platform evidence'
     groups = {key: [] for key in ('summary', 'environment', 'cases', 'performance',
                                   'comparisons', 'specialized', 'correctness', 'evidence')}
     sections = groups['summary']
+    from pending_uploads import CARRYOVER_REASON
+    if any(row['status_dimensions'].get('sources', {}).get('measurement') == CARRYOVER_REASON for row in summary['runs']):
+        sections.append('<p class="notice">' + display(CARRYOVER_REASON) + '</p>')
     evaluation = summary['report_status'].get('acceptance_evaluation')
     gate_value = 'Evaluated' if evaluation else 'Not evaluated'
     gate_detail = (f"{evaluation['profile_id']} · {evaluation['threshold_version']}" if evaluation
                    else 'Review flags do not establish SDK causality or acceptance')
     sections += [f'<p class="muted">{display(platforms)} · <span>Repeated-run comparison</span></p>',
-                ('<div class="data-note">Values are medians of independent runs with identical recorded conditions, not pooled samples. Simulator/debug data is functional evidence only. Missing measurements are N/A; API returns and workload HTTP success do not prove SDK ingestion.</div>'
-                 if summary['runs'] else '<div class="data-note">Planned configurations await raw run evidence. Missing measurements are N/A.</div>'),
-                cards([('Valid runs', len(summary['runs']), f"{len(summary['excluded'])} excluded / unavailable"),
-                       *([('Pending planned cases', len(summary['pending']), 'Awaiting execution; no measurement')] if summary['pending'] else []),
+                '<div class="data-note">Values are medians of independent runs with identical recorded conditions, not pooled samples. Simulator/debug data is functional evidence only. Missing measurements are N/A; API returns and workload HTTP success do not prove SDK ingestion.</div>',
+                cards([('Valid runs', len(summary['runs']), 'Completed workloads with usable measurements'),
                        ('Configurations', len(summary['groups']), 'Each chart label maps to an exact configuration below'),
                        ('Analytical workload pairs', sum(g['paired_repetitions'] for g in summary['groups']), 'Matched workload; exploratory deltas'),
                        ('Strict delivery pairs', sum(g.get('strict_paired_repetitions', 0) for g in summary['groups']), 'Requires verified whole-round delivery'),
@@ -666,8 +712,6 @@ def render(summary, paths=(), lang="en"):
                 '<nav><a href="#overview">Scenario Overview</a><a href="#sdk-traffic-matrix">SDK Traffic Comparison</a><a href="#stress">Stress Evidence</a><a href="#resources">Resource Evidence</a><a href="#compatibility">Compatibility</a><a href="#raw">Raw Tables</a><a href="#json">Raw JSON</a></nav>']
     if any(group['conditions'].get('evidence_kind') == 'synthetic_report_fixture' for group in summary['groups']):
         sections.insert(1, '<p class="notice">Synthetic report fixtures only. These values are not device measurements.</p>')
-    if summary['pending'] and not summary['groups']:
-        sections.insert(1, '<p class="notice">This is a plan only. No performance measurements have been collected.</p>')
     if any(group['conditions'].get('platform') == 'android' and
            (group['conditions'].get('config') or {}).get('compress') is False for group in summary['groups']):
         sections.append('<p class="data-note">Android SDK intake compression is disabled in these runs. Results apply to this configuration.</p>')
@@ -676,24 +720,43 @@ def render(summary, paths=(), lang="en"):
     if any(row.get('workflow_status') == 'failed' for row in summary['runs']):
         sections.append('<p class="notice">Measured workloads completed, but upload settlement failed for some runs. Measurements are retained as exploratory evidence; upload completion remains unverified.</p>')
     groups['environment'].append(table([
-        {'id': f'C{index}', 'platform': c.get('platform'), 'device': c.get('device'),
+        {'id': chart_case_label(index, c), 'platform': c.get('platform'), 'device': c.get('device'),
          'sdk': {'framework_sdk': c.get('sdk_version'), 'native_sdk': c.get('native_sdk_versions')} if c.get('platform') == 'cocos' else c.get('sdk_version'), 'build': c.get('build_identity'),
          'collector': (c.get('measurement_contract') or {}).get('collector_version')}
         for index, group in enumerate(summary['groups'], 1) for c in [group['conditions']]
     ], [('id', 'Configuration'), ('platform', 'Platform'), ('device', 'Device'),
         ('sdk', 'SDK version'), ('build', 'Build identity'), ('collector', 'Collector version')]))
     sections = groups['cases']
-    sections += ['<h3>Configuration Overview</h3>', table(overview, [('id', 'Chart ID'), ('condition', 'Configuration'), ('runs', 'Runs'), ('cpu', 'CPU % / all cores'), ('fps', 'Measured FPS'), ('memory', 'Native memory'), ('status', 'Evidence scope')]),
-                 '<p class="muted">Compare matched workloads on the same device. Footprint, RSS and PSS are distinct memory measures. Different chart IDs may have different devices or workloads; juxtaposition does not establish comparability.</p>']
-    overview_rows = [{**group['metrics'], 'label': f"C{index} · {condition_label(group['conditions'])}",
+    sections += ['<h3>Configuration Overview</h3>', table(overview, [
+        ('id', 'Case'), ('source_case_ids', 'Source case ID'),
+        ('condition', 'Configuration'), ('rate', 'Target sample/s'),
+        ('threads', 'Threads'), ('measured_seconds', 'Measured seconds'),
+        ('warmup_seconds', 'Warmup seconds'), ('replay', 'Replay state'),
+        ('runs', 'Runs'), ('status', 'Evidence scope')]),
+                 '<p class="muted">Case labels identify the configurations above. Compare only matched workloads on the same device. Footprint, RSS and PSS are distinct memory measures; adjacent cases alone do not establish comparability.</p>']
+    overview_rows = [{**group['metrics'], 'label': chart_case_label(index, group['conditions']),
                       'target': (group['conditions'].get('config') or {}).get('rate_per_second'),
                       'runs': group['valid_repetitions']} for index, group in enumerate(summary['groups'], 1)]
     sections.append('<h3 id="overview">Scenario Overview</h3>' + scenario_table(overview_rows, repeated=True))
+    traffic_labels = {}
+    for index, group in enumerate(summary['groups'], 1):
+        base_label = chart_case_label(index, group['conditions'])
+        run_ids = group['run_ids']
+        for repetition, identifier in enumerate(run_ids, 1):
+            traffic_labels[identifier] = base_label + (f' [r{repetition}]' if len(run_ids) > 1 else '')
     sections = groups['performance']
-    sections.append(sdk_traffic_matrix_report(summary.get('sdk_traffic', []), summary.get('pending', []),
-                                              lang, summary.get('traffic_case_order')))
-    sections.extend(sdk_traffic_report(item, lang, include_charts=False)
-                    for item in summary.get('sdk_traffic', []))
+    completed_traffic = [item for item in summary.get('sdk_traffic', []) if item['run_id'] in accepted]
+    traffic_pairs = {row['run_id']: row['pair'] for row in summary['runs']}
+    traffic_chart = sdk_traffic_matrix_report(completed_traffic,
+                                              lang, summary.get('traffic_case_order'), part='chart',
+                                              case_labels=traffic_labels, baseline_pairs=traffic_pairs)
+    sections.append(sdk_traffic_matrix_report(completed_traffic,
+                                              lang, summary.get('traffic_case_order'), part='table',
+                                              case_labels=traffic_labels, baseline_pairs=traffic_pairs))
+    traffic_details = ''.join(sdk_traffic_report(item, lang, include_charts=False)
+                              for item in completed_traffic)
+    if traffic_details:
+        sections.append('<details><summary>Per-run SDK transport evidence</summary>' + traffic_details + '</details>')
     sections += ['<h3>Resource costs by phase</h3>', '<p class="muted">' + PHASE_NOTE + '</p>', table(phase_resource_rows(summary['runs']), PHASE_COLUMNS)]
     sections.append('<h3 id="stress">Stress Evidence</h3>')
     sections += ['<h3>Per-run throughput provenance</h3>',
@@ -707,57 +770,80 @@ def render(summary, paths=(), lang="en"):
     panels = ios_scenario_panels(summary['groups'])
     cocos = cocos_panels(summary['groups'])
     def cocos_heading(panel):
-        rows = [{'scenario': name, 'configuration': identifier,
-                 'rate': (group['conditions'].get('config') or {}).get('rate_per_second') if group else None}
-                for name, identifier, group in zip(SCENARIOS, panel['identifiers'], panel['selected'])]
-        return ('<h3>' + display(panel['title']) + '</h3>'
-                + table(rows, [('scenario', 'Scenario'), ('configuration', 'Configuration'), ('rate', 'Target sample/s')]))
-    for overview, selected in panels:
-        sections += [table(overview, [('scenario', 'Scenario'), ('configuration', 'Configuration'), ('rate', 'Target sample/s')]),
-                     '<p class="muted">Non-network overview charts use baseline → sdk_light → sdk_medium. Network comparisons use matched baselines at each load. Baseline uses the light-load SDK-off configuration. The medium-load control remains in the detail tables and matched-pair deltas.</p>',
-                     ios_grid('stress', scenario_rows(selected))]
+        labels = [f'{identifier} {name}' for name, identifier in zip(SCENARIOS, panel['identifiers']) if identifier]
+        return '<h3>' + display(' / '.join(labels) or 'No matching cases') + '</h3>'
+    comparison_panels = []
+    for panel_overview, selected in panels:
+        labels = [item['configuration'] or item['scenario'] for item in panel_overview]
+        comparison_panels.append((labels, selected, '<h3>' + display(' / '.join(
+            item['configuration'] for item in panel_overview if item['configuration']) or 'No matching cases') + '</h3>'))
     for panel in cocos:
-        sections += [cocos_heading(panel),
-                     '<p class="muted">Non-network overview charts use baseline → sdk_light → sdk_medium. Network comparisons use matched baselines at each load. Baseline uses the light-load SDK-off configuration. The medium-load control remains in the detail tables and matched-pair deltas.</p>',
-                     '<div class="cocos-comparison">' + render_specs(panel_specs(panel, 'stress')) + '</div>']
-    other = [(f'C{index}', group) for index, group in enumerate(summary['groups'], 1) if group['conditions'].get('platform') not in ('ios', 'cocos')]
+        labels = [f'{identifier} {name}' if identifier else name
+                  for name, identifier in zip(SCENARIOS, panel['identifiers'])]
+        comparison_panels.append((labels, panel['selected'], cocos_heading(panel)))
+    other = [(chart_case_label(index, group['conditions']), group)
+             for index, group in enumerate(summary['groups'], 1)
+             if group['conditions'].get('platform') not in ('ios', 'cocos')]
     batches = [other[start:start + 8] for start in range(0, len(other), 8)]
     for batch in batches:
-        labels = []
-        for label, group in batch:
-            c = group['conditions']; rate = (c.get('config') or {}).get('rate_per_second')
-            tier = 'medium' if c['scenario'] == 'sdk_medium' or rate == (c.get('workload') or {}).get('medium_rate_per_second') else 'light'
-            scene = (c.get('requested_engine') or {}).get('scene', '?')
-            state = 'on' if c.get('replay_enabled') else 'off'
-            labels.append(f"{label} {c['scenario']}\n{tier} {rate} sample/s\n{scene} Replay {state}")
-        metrics = [{key: value['median'] for key, value in group['metrics'].items()} for _, group in batch]
-        targets = [(group['conditions'].get('config') or {}).get('rate_per_second') for _, group in batch]
-        sections.append(stress_charts(labels, metrics, targets))
+        comparison_panels.append(([label for label, _ in batch], [group for _, group in batch], ''))
+    for labels, selected, heading in comparison_panels:
+        metrics = [{key: value.get('median') for key, value in group['metrics'].items()} if group else {}
+                   for group in selected]
+        targets = [(group['conditions'].get('config') or {}).get('rate_per_second') if group else None
+                   for group in selected]
+        scenarios = [group['conditions'].get('scenario') if group else label.split(' ', 1)[-1]
+                     for label, group in zip(labels, selected)]
+        sections.append(heading + stress_charts(labels, metrics, targets, scenarios))
     sections += ['<h3 id="resources">Resource Evidence</h3>', '<h3>Scenario Comparison</h3>',
                  '<p class="muted">Mean bars show medians of per-run duration-weighted means; peak bars show the highest measured sample across valid completed runs. Per-configuration tables retain ranges and valid counts.</p>']
-    sections.append(ios_scenario_charts(summary['groups']))
+    sections.append('<p class="muted">Bars show measured values. Orange Δ labels show paired median differences against each SDK case’s linked baseline; missing pairs have no Δ label.</p>')
+    for panel_index, (labels, selected, heading) in enumerate(comparison_panels):
+        metrics = [{key: value.get('median') for key, value in group['metrics'].items()} if group else {}
+                   for group in selected]
+        paired = [{key: value.get('median') for key, value in group['paired_deltas'].items()} if group else {}
+                  for group in selected]
+        native_platforms = {group['conditions'].get('native_platform') or group['conditions'].get('platform')
+                            for group in selected if group}
+        native_platform = next(iter(native_platforms)) if len(native_platforms) == 1 else None
+        sections.append(heading + resource_charts(labels, metrics, paired_metrics=paired,
+            prepend_charts=[traffic_chart] if panel_index == 0 and traffic_chart else None,
+            cpu_wide=False, native_platform=native_platform))
+    if traffic_chart and not comparison_panels:
+        sections.append(chart_grid([traffic_chart]))
     sections.append(ios_network_observations(summary['groups']))
     sections.append(ios_network_comparison(summary, evidence))
-    for panel in cocos:
-        sections += [cocos_heading(panel), '<div class="cocos-comparison">' + render_specs(panel_specs(panel, 'resources')) + '</div>']
-    for batch in batches:
-        sections.append(resource_charts([label for label, _ in batch], [{key: value['median'] for key, value in group['metrics'].items()} for _, group in batch]))
     sections = groups['comparisons']
     sections += ['<h3>Estimated Overhead vs Baseline</h3>',
                  '<p class="muted">Deltas require explicitly linked, comparable baseline runs. CPU absolute deltas use percentage points. Same-process cache isolation cannot supply accepted overhead.</p>']
     if any(g['conditions'].get('cache_isolation') == 'preserved' and g['paired_repetitions'] for g in summary['groups']):
         sections.append('<p class="data-note">Preserved-storage pairs show exploratory differences after queue settlement and fresh-process launch. SDK caches remain on disk; these differences do not establish strict isolated overhead or confirmed backend delivery.</p>')
-    for _, selected in panels:
-        sections.append(ios_overhead_charts(selected))
-    sections.append(ios_resource_observations(summary['groups']))
-    for panel in cocos:
-        selected = panel['selected'][1:]
-        sections += [cocos_heading(panel), resource_charts(list(SCENARIOS[1:]),
-                     [{key: value['median'] for key, value in group['paired_deltas'].items()} if group else {} for group in selected], delta=True)]
-    for batch in batches:
-        sections.append(resource_charts([label for label, _ in batch], [{key: value['median'] for key, value in group['paired_deltas'].items()} for _, group in batch], delta=True))
+    for labels, selected, heading in comparison_panels:
+        rows = []
+        for label, group in zip(labels, selected):
+            if not group or group['conditions'].get('scenario') == 'baseline':
+                continue
+            for key, title, unit, scale in RESOURCE_CHARTS:
+                if key.startswith('network_'):
+                    continue
+                stat = group['paired_deltas'].get(key + '_delta', {})
+                value = stat.get('median')
+                if not numeric(value):
+                    continue
+                scaled = value * scale
+                suffix = ' pp' if unit == '%' else unit
+                rows.append({'configuration': label, 'metric': title,
+                             'median': ('+' if scaled > 0 else '') + chart_number(scaled, suffix),
+                             'pairs': stat.get('count')})
+        sections.append(heading + ('<p class="muted">Measured values and paired differences share one chart per metric in Resource Evidence above.</p>'
+                                   if rows else '<p class="muted">N/A — no eligible paired measurements for these cases.</p>')
+                        + table(rows, [('configuration', 'Configuration'), ('metric', 'Metric (CPU absolute = pp)'),
+                                       ('median', 'Median'), ('pairs', 'Pairs')]))
+    baseline_group_ids = {group['group_id'] for group in summary['groups']
+                          if group['conditions'].get('scenario') == 'baseline'}
     rejected = [{'run_id': row['run_id'], 'reason': '; '.join(row['pair']['reasons'])}
-                for row in summary['runs'] if not row['pair']['eligible']]
+                for row in summary['runs']
+                if not row['pair']['eligible'] and row['group_id'] not in baseline_group_ids]
     sections.append(table(rejected, [('run_id', 'Unavailable baseline comparison'), ('reason', 'Reason')]))
     sections = groups['specialized']
     if any(g['conditions'].get('platform') == 'cocos' for g in summary['groups']):
@@ -766,42 +852,46 @@ def render(summary, paths=(), lang="en"):
             sections += [cocos_heading(panel), '<div class="cocos-comparison">' + render_specs(panel_specs(panel, 'frames')) + '</div>']
         sections.append(cocos_scene_table(overview_rows))
         sections.append(replay_table(overview_rows))
+        from cocos_report_presentation import frame_rows, frame_timeline_grid
+        for panel in cocos:
+            sections += ['<h3>Cocos Frame and Scene Timelines</h3>',
+                         '<div class="cocos-comparison">' + ios_timeline_panels(panel['selected'], evidence, frame_timeline_grid,
+                             sample_source='frame_samples', transform=frame_rows,
+                             labels=[f'{identifier} {name}' if identifier else None
+                                     for name, identifier in zip(SCENARIOS, panel['identifiers'])]) + '</div>']
     sections = groups['correctness']
-    sections += ['<h3>Per-run status dimensions</h3>', table([
+    sections += ['<h3>Per-run status dimensions</h3>',
+                 '<p class="data-note">' + UPLOAD_ACCEPTANCE_NOTE + '</p>', table([
         {'run_id': row['run_id'], 'workflow_status': row.get('workflow_status'),
          'upload_status': row.get('upload_status'),
-         'recovery_status': (row.get('upload_recovery_attempts') or [{}])[-1].get('status'),
+         'recovery_status': (row['upload_recovery_attempts'][-1].get('status')
+                             if row.get('upload_recovery_attempts') else 'No recovery attempted'),
          **row['status_dimensions']} for row in summary['runs']
     ], [('run_id', 'Run'), ('execution', 'Execution'), ('measurement', 'Measurement'),
         ('delivery', 'Delivery'), ('workflow_status', 'Workflow status'),
         ('upload_status', 'Original upload settlement'), ('recovery_status', 'Later recovery'),
         ('verdict', 'Verdict')])]
-    failed_rows = [{'label': row.get('run_id'), **row['metrics']} for row in summary.get('excluded', []) if row.get('metrics')]
-    if failed_rows:
-        sections += ['<h3>Excluded Run Load Evidence</h3>', events_table(failed_rows)]
     sections = groups['performance']
     sections += ['<h3>Disk Evidence</h3>', disk_table(overview_rows),
                  '<h3>Network and Availability</h3>', network_table(overview_rows)]
     sections = groups['evidence']
-    sections += ['<h3>Time Series</h3>', '<p class="muted">Measured phase only. Each run uses its own elapsed clock; curves are not joined across runs. Legend values are the last sample, not the run average.</p>']
-    if panels:
-        sections.append('<p class="muted">Aligned measured phases: baseline → sdk_light → sdk_medium, one panel per recorded repetition. Warmup, cooldown and gaps are omitted; this is not wall-clock time. Paths break at run boundaries and never interpolate between runs.</p>')
-    for _, selected in panels:
-        sections.append(ios_timeline_panels(selected, evidence, ios_overview_timelines))
-    for panel in cocos:
-        from cocos_report_presentation import frame_rows, frame_timeline_grid
-        native = next((g['conditions'].get('native_platform') for g in panel['selected'] if g), None)
-        sections += [cocos_heading(panel), '<p class="muted">Aligned measured phases: baseline → sdk_light → sdk_medium. Warmup and gaps are omitted; this is not wall-clock time.</p>',
-                     '<div class="cocos-comparison">' + ios_timeline_panels(panel['selected'], evidence, lambda rows: timeline_grid(rows, native)) + '</div>']
-        sections += ['<h3>Cocos Frame and Scene Timelines</h3>',
-                     '<div class="cocos-comparison">' + ios_timeline_panels(panel['selected'], evidence, frame_timeline_grid,
-                         sample_source='frame_samples', transform=frame_rows) + '</div>']
-    for index, group in enumerate(summary['groups'], 1):
-        if group['conditions'].get('platform') == 'ios':
-            continue
-        for identifier in group['run_ids']:
-            if identifier in evidence:
-                sections.append(f'<details><summary>C{index} · {display(identifier)}</summary>' + timelines(evidence[identifier]) + '</details>')
+    sections += ['<h3>Time Series</h3>', '<p class="muted">Measured phase only. Each case starts at its own first measured sample (0 s); runs are independent, and curves never join across runs. Legend values are the last sample, not the run average.</p>']
+    for labels, selected, heading in comparison_panels:
+        repetitions = max((len(group['run_ids']) for group in selected if group), default=0)
+        for repetition in range(repetitions):
+            runs = []
+            identities = []
+            for label, group in zip(labels, selected):
+                if not group or repetition >= len(group['run_ids']):
+                    continue
+                identifier = group['run_ids'][repetition]
+                if identifier in evidence:
+                    runs.append((label, evidence[identifier]))
+                    identities.append({'case': label, 'run_id': identifier})
+            if runs:
+                sections.append(heading + (f'<h4>Repetition {repetition + 1}</h4>' if repetitions > 1 else '')
+                                + table(identities, [('case', 'Case'), ('run_id', 'Run ID')])
+                                + comparison_timelines(runs))
     if not evidence:
         sections.append('<p class="muted">N/A — raw run inputs were not supplied for time series.</p>')
     groups['correctness'] += ['<h3>SDK Inner Log Signals</h3>', '<p class="muted">N/A — no Android-style structured SDK log signal summary is recorded by these native adapters. Raw logs, when present, remain in the exported run directory.</p>']
@@ -809,7 +899,7 @@ def render(summary, paths=(), lang="en"):
                  '<details><summary>Review lines</summary>' + table([{'parameter': key, 'value': value} for key, value in summary['thresholds'].items()], [('parameter', 'Parameter'), ('value', 'Value')]) + '</details>']
     for index, group in enumerate(summary['groups'], 1):
         c = group['conditions']
-        sections += [f'<h3>C{index} · {display(condition_label(c))}</h3>',
+        sections += [f'<h3>{display(chart_case_label(index, c))}</h3>',
                      f'<p>Status: {display(group["status"])} · runs: {group["valid_repetitions"]} · analytical pairs: {group["paired_repetitions"]} · strict pairs: {group.get("strict_paired_repetitions", 0)} · independent baselines: {group["independent_baselines"]}</p>',
                      f'<p>{display("; ".join(group["concerns"]))}</p>',
                      '<details><summary>Exact configuration and environment</summary><pre>' + display(c) + '</pre></details>',
@@ -840,8 +930,6 @@ def render(summary, paths=(), lang="en"):
                     groups['comparisons'].append(table(rejected, [('run_id', 'Replay pair excluded'), ('reason', 'Reason')]))
     compatibility = [{'source_run': identifier, **row} for identifier, data in evidence.items() for row in data['compatibility']]
     stress = [{'source_run': identifier, **row} for identifier, data in evidence.items() for row in data['stress']]
-    groups['correctness'] += ['<h3>SDK Transport Receipts</h3>',
-                              table([{'run_id': row['run_id'], **row.get('sdk_transport', {})} for row in summary['runs']], [('run_id', 'Run'), ('status', 'Evidence'), ('received_unique_count', 'Locally received unique events'), ('duplicate_count', 'Duplicates'), ('failed_response_event_count', 'Failed response events'), ('scope', 'Scope')])]
     groups['specialized'] += ['<h3 id="compatibility">Compatibility</h3>',
                               table(compatibility, [('source_run', 'Run'), ('case_id', 'Case'), ('status', 'Status'), ('reason', 'Evidence / limitation'), ('details', 'Observed values')])]
     sections += ['<h3 id="raw">Raw Tables</h3>', '<details><summary>Stress raw rows</summary>',
@@ -850,9 +938,9 @@ def render(summary, paths=(), lang="en"):
                      ('http_duration_p95_ns', 'HTTP P95 ns'), ('http_duration_p99_ns', 'HTTP P99 ns'),
                      ('api_call_p95_ns', 'Legacy api_call P95 ns'), ('api_call_p99_ns', 'Legacy api_call P99 ns'),
                      ('api_call_scope', 'Legacy api_call scope'), ('rum_error_count', 'RUM errors')]), '</details>',
-                 '<h3>Pending planned cases</h3>', table(summary['pending'], [('matrix_case_id', 'Case'), ('path', 'Source'), ('case_status', 'Status')]),
-                 '<h3>Excluded / unavailable runs</h3>', table(summary['excluded'], [('run_id', 'Run'), ('path', 'Source'), ('reason', 'Reason')]),
-                 '<h3 id="json">Raw JSON</h3>', '<details><summary>Matrix summary</summary><pre>' + display(summary) + '</pre></details>',
+                 '<h3 id="json">Raw JSON</h3>', '<details><summary>Matrix summary</summary><pre>'
+                 + display({key: value for key, value in summary.items() if key not in ('pending', 'excluded')})
+                 + '</pre></details>',
                  '<details><summary>Run configuration and environment</summary><pre>' + display([data['run'] for data in evidence.values()]) + '</pre></details>']
     return document('SDK Performance Report', ['<h1>SDK Performance Report</h1>', *assemble_sections(groups)], lang=lang)
 
@@ -946,13 +1034,16 @@ def main():
         profile = read_json(args.acceptance_profile)
         if not isinstance(profile, dict) or profile.get('schema_version') != 1:
             parser.error('Acceptance profile must be a schema_version 1 object')
-    summary = summarize(paths, links, thresholds, planned_excluded=planned,
+    summary = summarize(paths, links, thresholds,
                         acceptance_profile=profile)
+    if not summary['runs']:
+        print('No completed runs with usable measurements; no comparison report generated')
+        return 1
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / 'matrix_summary.json').write_text(json.dumps(summary, indent=2, ensure_ascii=False) + '\n')
     (args.output / 'matrix_report.html').write_text(render(summary, paths, args.lang))
-    print(f"{len(summary['groups'])} groups, {len(summary['pending'])} pending, {len(summary['excluded'])} excluded; {args.output / 'matrix_report.html'}")
-    return 0 if summary['groups'] else 1
+    print(f"{len(summary['groups'])} groups; {args.output / 'matrix_report.html'}")
+    return 0
 
 
 if __name__ == '__main__':

@@ -10,23 +10,24 @@ import sys
 import time
 import http_fixture
 from upload_settlement import require_settled_upload
+from pending_uploads import CARRYOVER_REASON, require_closed_workload, require_finished_workload
 
 
-def paired_cases(work):
+def paired_cases(work, tiers=('light', 'medium')):
     return [{'matrix_case_id': f'{tier}-{scenario}-r{repeat}', 'scenario': scenario,
              'profile': 'profiles/core.json', 'rate': work[tier + '_rate_per_second'],
              'repetition': repeat, 'status': 'pending'}
             for repeat in range(1, work['repetitions'] + 1)
-            for tier in ('light', 'medium') for scenario in ('baseline', 'sdk_' + tier)]
+            for tier in tiers for scenario in ('baseline', 'sdk_' + tier)]
 
 
-def cocos_cases(work):
+def cocos_cases(work, tiers=('light', 'medium')):
     return [{'matrix_case_id': f'{tier}-{variant}-r{repeat}',
              'scenario': 'baseline' if variant == 'baseline' else 'sdk_' + tier,
              'replay_enabled': variant == 'replay', 'profile': 'profiles/core.json',
              'rate': work[tier + '_rate_per_second'], 'repetition': repeat, 'status': 'pending'}
             for repeat in range(1, work['repetitions'] + 1)
-            for tier in ('light', 'medium') for variant in ('baseline', 'sdk', 'replay')]
+            for tier in tiers for variant in ('baseline', 'sdk', 'replay')]
 
 
 def execute_compare(args, profile, run_case, fixture_context=None, case_factory=None):
@@ -43,10 +44,12 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
     manifest = output / 'matrix.json'
     if manifest.exists():
         raise RuntimeError('Comparison output already contains a matrix; choose a new --output')
-    cases = (case_factory or paired_cases)(profile['workload'])
+    tiers = tuple(getattr(args, 'tiers', None) or ('light', 'medium'))
+    cases = (case_factory or paired_cases)(profile['workload'], tiers)
     (output / 'profiles').mkdir(exist_ok=True)
     (output / 'profiles/core.json').write_text(json.dumps(profile, indent=2) + '\n')
-    matrix = {'schema_version': 1, 'platform': args.platform, 'suite': 'core', 'simulator': args.target == 'simulator',
+    matrix = {'schema_version': 1, 'platform': args.platform, 'suite': 'core', 'tiers': list(tiers),
+              'simulator': args.target == 'simulator',
               'device_id': selected_device, 'target': args.target,
               'performance_eligible': False, 'isolation': 'settled_preserved_process_v1',
               'status': 'running', 'cases': cases}
@@ -59,13 +62,10 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
     def report():
         paths = [Path(c['run_dir']) for c in cases if c.get('run_dir')]
         links = {c['run_id']: c['baseline_run_id'] for c in cases if c.get('baseline_run_id') and c.get('run_id')}
-        missing = [{'path': c['matrix_case_id'], 'case_status': c['status'],
-                    'matrix_case_id': c['matrix_case_id'], 'platform': matrix['platform'],
-                    'native_platform': matrix.get('native_platform'), 'reason': c.get('reason', 'Case not collected')}
-                   for c in cases if not c.get('run_dir')]
-        summary = summarize(paths, links, allowed_platforms=(matrix['platform'],), planned_excluded=missing)
-        (output / 'matrix_summary.json').write_text(json.dumps(summary, indent=2) + '\n')
-        (output / 'matrix_report.html').write_text(render(summary, paths, lang='zh'))
+        summary = summarize(paths, links, allowed_platforms=(matrix['platform'],))
+        if summary['runs']:
+            (output / 'matrix_summary.json').write_text(json.dumps(summary, indent=2) + '\n')
+            (output / 'matrix_report.html').write_text(render(summary, paths, lang='zh'))
     save()
     baseline = None
     replay_control = None
@@ -100,6 +100,13 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
                     code = run_case(child, profile, source_environment=environment)
                 result = json.loads(captured.getvalue())
                 case.update(result)
+                pending_completed = (result.get('workload_status') == 'completed'
+                    and (result.get('upload_completion') or {}).get('next_round_blocked') is True
+                    and getattr(args, 'pending_upload_policy', 'fail') != 'fail')
+                if code and not pending_completed:
+                    boundary = result.get('upload_completion') or {}
+                    raise RuntimeError(result.get('reason') or boundary.get('reason')
+                                       or 'Case failed before comparison; inspect its retained run evidence')
                 directory = Path(result['run_dir']).resolve()
                 if not directory.is_relative_to((output / 'runs').resolve()):
                     raise RuntimeError('Collected case is outside this comparison')
@@ -116,32 +123,42 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
                     matrix['build_identity'] = build_identity
                 if run['build_identity'] != build_identity or child.device != selected_device:
                     raise RuntimeError('Device or app build changed during this comparison')
-                if (code or run['run_id'] in seen or run.get('matrix_case_id') != case['matrix_case_id']
+                if ((code and not pending_completed) or run['run_id'] in seen or run.get('matrix_case_id') != case['matrix_case_id']
                         or run.get('scenario') != case['scenario']
                         or run.get('config', {}).get('rate_per_second') != case['rate']
                         or run.get('baseline_run_id') != case.get('baseline_run_id')
                         or run.get('replay_control_run_id') != case.get('replay_control_run_id')
                         or ('replay_enabled' in case and bool(run.get('config', {}).get('enable_session_replay')) != case['replay_enabled'])):
                     raise RuntimeError('Case failed or collected evidence differs from the planned case')
-                require_settled_upload(run, data['summary'])
+                try:
+                    require_settled_upload(run, data['summary'])
+                except RuntimeError:
+                    if getattr(args, 'pending_upload_policy', 'fail') == 'fail':
+                        raise
+                    require_finished_workload(run, data['summary'])
+                    if getattr(args, 'pending_upload_policy', None) == 'force':
+                        require_closed_workload(run, data['summary'])
+                    case['delivery_status'] = 'pending'
                 seen.add(run['run_id'])
                 if case['scenario'] == 'baseline':
                     baseline = data
                     replay_control = None
                 else:
                     pairing = comparison(data, baseline)
-                    if not pairing['eligible']:
+                    if not pairing['eligible'] and pairing['reasons'] != [CARRYOVER_REASON]:
                         raise RuntimeError('Baseline pairing rejected: ' + '; '.join(pairing['reasons']))
                     if case.get('replay_enabled'):
                         pairing = comparison(data, replay_control, kind='replay_increment')
-                        if not pairing['eligible']:
+                        if not pairing['eligible'] and pairing['reasons'] != [CARRYOVER_REASON]:
                             raise RuntimeError('Replay pairing rejected: ' + '; '.join(pairing['reasons']))
                     else:
                         replay_control = data
                 case['status'] = 'completed'
                 save()
             except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
-                case.update(status='failed', reason=str(error))
+                state = ('upload_pending' if case.get('workload_status') == 'completed'
+                         and case.get('delivery_status') == 'pending' else 'failed')
+                case.update(status=state, reason=str(error))
                 matrix['status'] = 'failed'
                 save()
                 report()

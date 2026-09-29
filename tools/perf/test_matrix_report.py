@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from generate_matrix_report import ios_network_comparison, ios_network_observations, ios_overhead_charts, ios_resource_observations, ios_scenario_charts, ios_scenario_panels, render, replay_statistics, summarize
+from generate_matrix_report import ios_network_comparison, ios_network_observations, ios_overhead_charts, ios_resource_observations, ios_scenario_charts, ios_scenario_panels, render, replay_state, replay_statistics, summarize
 from ios_report_presentation import scenario_rows
 from test_measurement_contract import CONTRACT
 
@@ -79,12 +79,38 @@ class MatrixReportTests(unittest.TestCase):
 
     def test_chinese_matrix_headings_are_present_without_javascript(self):
         path = self.run_fixture('zh-matrix')
-        visible = render(summarize([path]), lang='zh').split('<script', 1)[0]
+        (path / 'sdk_transport_receipts.jsonl').write_text(json.dumps({
+            'run_id': 'zh-matrix', 'response_status': 200, 'response_sent': True,
+            'performance_events': [{'run_id': 'zh-matrix', 'phase': 'measured',
+                                    'measurement': 'log', 'producer': 0, 'index': 1}]}) + '\n')
+        summary = summarize([path])
+        visible = render(summary, lang='zh').split('<script', 1)[0]
         self.assertIn('<h2>汇总</h2>', visible)
         self.assertIn('<h3>各运行状态维度</h3>', visible)
-        self.assertIn('<h3>SDK 传输回执</h3>', visible)
-        self.assertIn('<h4>CPU 使用率</h4>', visible)
+        self.assertNotIn('sdk_transport', summary['runs'][0])
+        self.assertNotIn('SDK 传输回执', visible)
+        self.assertIn('<h4>进程 CPU：全核与单核口径</h4>', visible)
         self.assertNotIn('<h3>SDK Transport Receipts</h3>', visible)
+
+    def test_report_omits_unexecuted_and_excluded_manifest_entries(self):
+        completed = self.run_fixture('completed')
+        summary = summarize([completed], planned_excluded=[
+            {'matrix_case_id': 'future-case', 'path': 'future-case', 'case_status': 'pending'},
+            {'matrix_case_id': 'failed-case', 'path': 'failed-case', 'case_status': 'failed',
+             'reason': 'No run output'},
+        ])
+        self.assertEqual(len(summary['pending']), 1)
+        self.assertEqual(len(summary['excluded']), 1)
+        html = render(summary, [completed], lang='zh').split('<script', 1)[0]
+        for phrase in ('待执行计划用例', '排除 / 不可用运行', 'future-case', 'failed-case'):
+            self.assertNotIn(phrase, html)
+
+    def test_plan_only_cannot_render_comparison_report(self):
+        summary = summarize([], planned_excluded=[
+            {'matrix_case_id': 'future-case', 'path': 'future-case', 'case_status': 'pending'},
+        ])
+        with self.assertRaisesRegex(ValueError, 'No completed runs'):
+            render(summary)
 
     def test_completed_throughput_recomputes_raw_count_and_records_source(self):
         path = self.run_fixture('throughput')
@@ -220,8 +246,8 @@ class MatrixReportTests(unittest.TestCase):
         self.assertEqual([row['cpu_total_pct_peak'] for row in rows], [15, 37, 45])
         self.assertEqual([row['footprint_bytes']/1048576 for row in rows], [10, 21, 30])
         self.assertEqual([row['footprint_peak_bytes']/1048576 for row in rows], [15, 37, 45])
-        self.assertIn('sdk_light: 37.00%', text)
-        self.assertIn('sdk_light: 37.00 MiB', text)
+        self.assertIn('C3 sdk_light: 37.00%', text)
+        self.assertIn('C3 sdk_light: 37.00 MiB', text)
         self.assertEqual(text.count('<svg'), 3)  # Network has its own matched-load section.
         self.assertEqual(len(summary['groups']), 4)
 
@@ -258,15 +284,17 @@ class MatrixReportTests(unittest.TestCase):
         summary = summarize(paths)
         self.assertTrue(all(not row['pair']['eligible'] for row in summary['runs']))
         observed = ios_network_observations(summary['groups'])
-        for scenario, rate, tx in [('baseline', 20, 512), ('sdk_light', 20, 1024), ('sdk_medium', 80, 4096)]:
-            self.assertIn(f'{scenario} · {rate}/s: {tx:.2f} B/s', observed)
+        for index, scenario, value in [(1, 'baseline', '512.00 B/s'),
+                                       (2, 'sdk_light', '1.02 KB/s'),
+                                       (3, 'sdk_medium', '4.10 KB/s')]:
+            self.assertIn(f'C{index} {scenario} · Workload HTTP TX/s: {value}', observed)
         self.assertNotIn('999999999', observed)
         comparison = ios_network_comparison(summary, {})
         self.assertNotIn('vs matched baseline', comparison)
         self.assertIn('no eligible baseline pairs', comparison)
         self.assertIn('Linked valid baseline not supplied', comparison)
         rendered = render(summary, paths, lang='zh')
-        self.assertIn('sdk_medium · 80/s: 4096.00 B/s', rendered)
+        self.assertIn('C3 sdk_medium · Workload HTTP TX/s: 4.10 KB/s', rendered)
         self.assertIn('业务 HTTP 网络观测值', rendered)
         self.assertIn('未提供关联的有效基线', rendered)
         # A link alone must not bypass cache-isolation/fixture prerequisites.
@@ -282,7 +310,7 @@ class MatrixReportTests(unittest.TestCase):
                              'network_total_rx_bytes_per_sec': {'median': 999999999}}}
         text = ios_network_observations([group])
         self.assertEqual(text.count('<title>'), 1)
-        self.assertIn('baseline · 20/s: 0.00 B/s', text)
+        self.assertIn('C1 baseline · Workload HTTP TX/s: 0.00 B/s', text)
         self.assertIn('N/A', text)
         self.assertNotIn('999999999', text)
 
@@ -317,18 +345,22 @@ class MatrixReportTests(unittest.TestCase):
         rows, groups = [], []
         for scenario, rate, baseline_tx, sdk_tx in [('sdk_light', 20, 1024, 2048), ('sdk_medium', 80, 4096, 8192)]:
             baseline_id, sdk_id = 'base-' + scenario, scenario
-            for identifier, tx in [(baseline_id, baseline_tx), (sdk_id, sdk_tx)]:
-                rows.append({'run_id': identifier, 'metrics': {
+            for identifier, tx, group_id in [(baseline_id, baseline_tx, baseline_id), (sdk_id, sdk_tx, sdk_id)]:
+                rows.append({'run_id': identifier, 'group_id': group_id, 'metrics': {
                     'network_workload_tx_bytes_per_sec': tx,
                     'network_workload_rx_bytes_per_sec': 512,
                     'network_total_tx_bytes_per_sec': 999999999},
                     'pair': {'eligible': identifier == sdk_id, 'baseline_run_id': baseline_id,
                              'metrics': {'network_workload_tx_bytes_per_sec_delta': sdk_tx-baseline_tx}}})
-            groups.append({'conditions': {'platform': 'ios', 'scenario': scenario, 'config': {'rate_per_second': rate}}, 'run_ids': [sdk_id]})
+            groups.append({'group_id': baseline_id, 'conditions': {'platform': 'ios', 'scenario': 'baseline',
+                           'config': {'rate_per_second': rate}}, 'run_ids': [baseline_id]})
+            groups.append({'group_id': sdk_id, 'conditions': {'platform': 'ios', 'scenario': scenario,
+                           'config': {'rate_per_second': rate}}, 'run_ids': [sdk_id]})
         text = ios_network_comparison({'runs': rows, 'groups': groups}, {})
-        self.assertIn('baseline · 80/s: 4096.00 B/s', text)
-        self.assertIn('sdk_medium · 80/s: 8192.00 B/s', text)
-        self.assertNotIn('baseline · 80/s: 1024.00 B/s', text)
+        medium_chart = text.split('<h4>C4 sdk_medium ·', 1)[1].split('<h4>SDK 上传', 1)[0]
+        self.assertIn('C3 baseline · Workload HTTP TX/s: 4.10 KB/s', medium_chart)
+        self.assertIn('C4 sdk_medium · Workload HTTP TX/s: 8.19 KB/s', medium_chart)
+        self.assertNotIn('C1 baseline · Workload HTTP TX/s: 1.02 KB/s', medium_chart)
         self.assertNotIn('999999999', text)
         self.assertIn('N/A（不是零）', text)
         self.assertIn('未采集 SDK 请求字节数', text)
@@ -462,17 +494,107 @@ class MatrixReportTests(unittest.TestCase):
             text = render(result, paths)
         self.assertEqual(result, original)
         calls = {call.args[0]: call for call in chart.call_args_list}
-        cpu = calls['Scenario CPU']
-        self.assertEqual(cpu.args[1], ['baseline\n20 samples/s', 'sdk_light\n20 samples/s', 'sdk_medium\n80 samples/s'])
+        cpu = calls['Process CPU by denominator']
+        self.assertEqual(cpu.args[1], ['C1 baseline', 'C2 sdk_light', 'C3 sdk_medium'])
         self.assertEqual(cpu.args[2][0]['values'], [10, 4, None])
-        delta = calls['Process CPU / all active cores delta vs baseline']
-        self.assertEqual(delta.args[2][0]['values'], [-6, None])
+        self.assertEqual(cpu.args[2][0]['annotations'], [None, 'Δ -6.00 pp', None])
+        self.assertNotIn('Process CPU by denominator delta vs baseline', calls)
         self.assertIn('metric-grid', text)
         sections = ['id="stress"', 'id="resources"', 'id="compatibility"', 'id="raw"', 'id="json"']
         self.assertEqual([text.index(section) for section in sections], sorted(text.index(section) for section in sections))
 
+    def test_common_matrix_charts_use_the_same_components_on_all_hosts(self):
+        titles = ('Stress Throughput: Target vs Actual', 'Stress Completion Ratio',
+                  'SDK Call Group Tail Duration', 'SDK Generated Calls', 'Process CPU by denominator')
+        for platform in ('android', 'ios', 'cocos'):
+            def host(run):
+                run['platform'] = platform
+                run['native_platform'] = 'android' if platform == 'android' else 'ios'
+            baseline = self.run_fixture(platform + '-base', changes=host)
+            sdk = self.run_fixture(platform + '-sdk', baseline=platform + '-base', changes=host)
+            html = render(summarize([baseline, sdk]), [baseline, sdk])
+            core = html.split('id="section-performance"', 1)[1].split('</section>', 1)[0]
+            with self.subTest(platform=platform):
+                self.assertTrue(all(f'<h4>{title}</h4>' in core for title in titles))
+                self.assertIn('C1 baseline', core)
+                self.assertIn('C2 sdk_light', core)
+                self.assertIn('class="chart-grid"', core)
+                if platform != 'android':
+                    self.assertNotIn('<h4>Android PSS</h4>', core)
+                self.assertEqual('<h4>Physical footprint</h4>' in core, platform != 'android')
+                evidence = html.split('id="section-evidence"', 1)[1].split('</section>', 1)[0]
+                self.assertNotIn('Cocos Frame and Scene Timelines', evidence)
+                if platform == 'cocos':
+                    specialized = html.split('id="section-specialized"', 1)[1].split('</section>', 1)[0]
+                    self.assertIn('Cocos Frame and Scene Timelines', specialized)
+
+    def test_android_comparison_uses_one_observation_chart_with_paired_delta_labels(self):
+        def android(run):
+            run.update(platform='android', native_platform='android')
+        paths = [self.run_fixture('base', cpu=10, changes=android),
+                 self.run_fixture('sdk', cpu=18, baseline='base', changes=android)]
+        summary = summarize(paths)
+        self.assertEqual(len(summary['groups']), 2)
+        with patch('report_presentation.build_grouped_bar_chart', return_value='') as chart:
+            rendered = render(summary, paths, lang='zh')
+        cpu = [call for call in chart.call_args_list
+               if call.args[0] == 'Process CPU by denominator']
+        self.assertEqual(len(cpu), 1)
+        self.assertEqual(cpu[0].args[1], ['C1 baseline', 'C2 sdk_light'])
+        self.assertEqual(cpu[0].args[2][0]['values'], [10, 18])
+        self.assertEqual(cpu[0].args[2][0]['annotations'], [None, 'Δ +8.00 pp'])
+        self.assertEqual(cpu[0].args[2][1]['label'], 'One core')
+        self.assertFalse(cpu[0].kwargs['wide'])
+        delta = [call for call in chart.call_args_list
+                 if call.args[0] == 'Process CPU by denominator delta vs baseline']
+        self.assertEqual(delta, [])
+        self.assertIn('实测值与配对差值共用', rendered)
+        comparison = rendered.split('id="section-comparisons"', 1)[1].split('id="section-specialized"', 1)[0]
+        self.assertNotIn('未提供关联的有效基线', comparison)
+
+        actual = render(summary, paths, lang='zh')
+        scenario = actual.split('<h3>场景对比</h3>', 1)[1].split('id="section-comparisons"', 1)[0]
+        self.assertLess(scenario.index('<h4>UID 与 SDK HTTP 正文流量</h4>'),
+                        scenario.index('<h4>进程 CPU：全核与单核口径</h4>'))
+        traffic = scenario.split('<h4>UID 与 SDK HTTP 正文流量</h4>', 1)[1].split('</svg>', 1)[0]
+        self.assertIn('C1 baseline</text>', traffic)
+        self.assertIn('C2 sdk_light</text>', traffic)
+        self.assertNotIn('sample/s</text>', traffic)
+        self.assertNotIn('chart-card-wide', scenario)
+        performance = actual.split('id="section-performance"', 1)[1].split('<h3>场景对比</h3>', 1)[0]
+        self.assertIn('id="sdk-traffic-matrix-evidence"', performance)
+        self.assertNotIn('<h4>UID 与 SDK HTTP 正文流量</h4>', performance)
+
+    def test_android_stress_labels_use_replay_initialization(self):
+        def android(run):
+            run.update(platform='android', native_platform='android')
+            run['requested_config'].pop('replay_enabled')
+            run['config']['enable_session_replay'] = True
+            if run['scenario'] != 'baseline':
+                run['applied_config'] = {'modules': {'replay_initialized': True}}
+
+        paths = [self.run_fixture('base', changes=android),
+                 self.run_fixture('sdk', baseline='base', changes=android)]
+        summary = summarize(paths)
+        self.assertEqual([replay_state(group['conditions']) for group in summary['groups']], ['off', 'on'])
+        rendered = render(summary, paths, lang='zh')
+        cases = rendered.split('id="section-cases"', 1)[1].split('id="section-performance"', 1)[0]
+        self.assertRegex(cases, r'(?s)<tr><td>C1 baseline</td>.*?<td>off</td>.*?</tr>')
+        self.assertRegex(cases, r'(?s)<tr><td>C2 sdk_light</td>.*?<td>on</td>.*?</tr>')
+        stress = rendered.split('id="stress"', 1)[1].split('id="resources"', 1)[0]
+        self.assertNotIn('Replay off', stress)
+        self.assertNotIn('Replay on', stress)
+        self.assertEqual(replay_state({'platform': 'android', 'scenario': 'sdk_light',
+                                       'config': {'enable_session_replay': True},
+                                       'applied_config': {'modules': {'replay_initialized': False}}}), 'off')
+
     def test_timelines_keep_run_clocks_separate_and_exclude_failed_runs(self):
-        paths = [self.run_fixture('first'), self.run_fixture('second'), self.run_fixture('failed')]
+        def android(run):
+            run.update(platform='android', native_platform='android')
+
+        paths = [self.run_fixture('first', changes=android),
+                 self.run_fixture('second', cpu=20, baseline='first', changes=android),
+                 self.run_fixture('failed', changes=android)]
         for path in paths:
             file = path / 'resource_samples.jsonl'
             measured = json.loads(file.read_text()); measured['elapsed_ms'] = 2000
@@ -482,10 +604,25 @@ class MatrixReportTests(unittest.TestCase):
         with patch('report_presentation.build_time_series_chart', return_value='') as chart:
             render(summarize(paths), paths)
         cpu_calls = [call for call in chart.call_args_list if call.args[0] == 'Process CPU / all active cores']
-        self.assertEqual(len(cpu_calls), 2)
-        self.assertEqual([{row['run_id'] for row in call.args[1]} for call in cpu_calls], [{'first'}, {'second'}])
-        self.assertTrue(all(row['phase'] == 'measured' and row['cpu_process_pct_total'] == 10
-                            for call in cpu_calls for row in call.args[1]))
+        self.assertEqual(len(cpu_calls), 1)
+        self.assertEqual(cpu_calls[0].args[1], [])
+        series = cpu_calls[0].args[2]
+        self.assertEqual([item['label'] for item in series], ['C1 baseline', 'C2 sdk_light'])
+        self.assertEqual([{row['run_id'] for row in item['rows']} for item in series],
+                         [{'first'}, {'second'}])
+        self.assertEqual([item['rows'][0]['elapsed_ms'] for item in series], [0, 0])
+        self.assertEqual([item['rows'][0]['cpu_process_pct_total'] for item in series], [10, 20])
+        self.assertTrue(all(row['phase'] == 'measured' for item in series for row in item['rows']))
+        self.assertTrue(cpu_calls[0].kwargs['show_missing'])
+
+        rendered = render(summarize(paths), paths)
+        evidence = rendered.split('id="section-evidence"', 1)[1].split('<h3>Summary and Scenario Breakdown', 1)[0]
+        cpu_chart = evidence.split('<h4>Process CPU / all active cores</h4>', 1)[1].split('</div></div>', 1)[0]
+        self.assertEqual(cpu_chart.count('<polyline'), 2)
+        self.assertIn('C1 baseline', cpu_chart)
+        self.assertIn('C2 sdk_light', cpu_chart)
+        self.assertIn('Time since first measured sample (s)', cpu_chart)
+        self.assertNotIn('failed', evidence)
 
 
 if __name__ == '__main__':

@@ -11,7 +11,8 @@ export interface PerfExecution {
   baseline_run_id?: string;
   replay_control_run_id?: string;
   process_boundary?: { version: number; policy: string; launch_id: string;
-    history_settled: boolean; sdk_storage_retained: boolean; previous_run_id: string | null };
+    history_settled: boolean; sdk_storage_retained: boolean; previous_run_id: string | null;
+    pending_upload_policy?: string; carryover_run_ids?: string[] };
   native_platform?: 'ios' | 'android';
   upload_drain?: { version: number; soft_seconds: number; step_seconds: number;
     hard_seconds: number; sample_seconds: number; empty_samples: number };
@@ -93,9 +94,15 @@ export function validateProfile(value: unknown): PerfProfile {
       integer(d.empty_samples, 2, 10, 'upload empty samples');
     }
     if (e.native_platform !== undefined && !['ios', 'android'].includes(e.native_platform)) throw new Error('Invalid native platform');
-    if (e.process_boundary && (e.process_boundary.version !== 1 || e.process_boundary.policy !== 'settled_preserved_process_v1' ||
-        typeof e.process_boundary.launch_id !== 'string' || !e.process_boundary.history_settled || !e.process_boundary.sdk_storage_retained))
-      throw new Error('Invalid process settlement evidence');
+    if (e.process_boundary) {
+      const b = e.process_boundary;
+      const settled = b.policy === 'settled_preserved_process_v1' && b.history_settled === true;
+      const forced = b.policy === 'forced_preserved_process_v1' && b.history_settled === false &&
+        b.pending_upload_policy === 'force' && Array.isArray(b.carryover_run_ids) && b.carryover_run_ids.length > 0 &&
+        b.carryover_run_ids.every(id => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$/.test(id));
+      if (b.version !== 1 || typeof b.launch_id !== 'string' || !b.sdk_storage_retained || (!settled && !forced))
+        throw new Error('Invalid process settlement evidence');
+    }
     for (const id of [e.matrix_case_id, e.baseline_case_id, e.baseline_run_id, e.replay_control_run_id]) {
       if (id !== undefined && (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,159}$/.test(id))) throw new Error('Invalid matrix case identity');
     }

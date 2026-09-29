@@ -58,6 +58,9 @@ def recover_uploads(args):
             summary = json.loads((base / 'summary.json').read_text())
     if run.get('run_id') != args.run_id or summary.get('run_id') != args.run_id or summary.get('workload_status') != 'completed':
         raise RuntimeError('Original run identity or workload completion is unverified')
+    recorded_pid = (run.get('isolation_evidence') or {}).get('process_id')
+    if recorded_pid is not None and str(recorded_pid) != process_id:
+        raise RuntimeError('Original uploader process exited; cold recovery is unsupported')
     attempt = str(uuid.uuid4())
     request = {'run_id': args.run_id, 'attempt_id': attempt, 'upload_drain': policy}
     if args.target == 'simulator':
@@ -68,8 +71,19 @@ def recover_uploads(args):
             local.write_text(json.dumps(request))
             core.transfer('to', args.device, local, f'Library/Application Support/ft-perf/{args.run_id}/upload-recovery-request.json')
     deadline = time.monotonic() + policy['hard_seconds'] + 60
+    from pending_uploads import RecoveryProgress
+    progress = RecoveryProgress(args.run_id, policy['hard_seconds'])
+    def sample_text():
+        if args.target == 'simulator':
+            path = run_directory / 'upload-recovery-drain.jsonl'
+            return path.read_text() if path.is_file() else ''
+        with __import__('tempfile').TemporaryDirectory(prefix='ft-perf-ios-progress-') as temporary:
+            path = Path(temporary) / 'samples.jsonl'
+            core.transfer('from', args.device, f'Library/Application Support/ft-perf/{args.run_id}/upload-recovery-drain.jsonl', path)
+            return path.read_text()
     row = None
     while time.monotonic() < deadline:
+        progress.update(sample_text)
         if args.target == 'simulator':
             path = run_directory / 'upload-recovery.jsonl'
             raw = path.read_text() if path.is_file() else ''
@@ -172,7 +186,7 @@ def validate_operation(p, args):
             p.error('--resume and --preflight require --target device')
         overrides = ('profile', 'seconds', 'warmup_seconds', 'cooldown', 'repetitions',
                      'light_rate', 'medium_rate', 'threads', 'log_sample_rate', 'trace_sample_rate',
-                     'scenario', 'output')
+                     'scenario', 'output', 'pending_upload_policy')
         if (any(getattr(args, key) is not None for key in overrides)
                 or args.baseline_rate_explicit or args.fresh_install or args.plan_only):
             p.error('Recovery/preflight cannot override workload, profiles, output or installation policy')

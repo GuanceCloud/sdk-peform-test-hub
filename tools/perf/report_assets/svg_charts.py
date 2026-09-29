@@ -77,23 +77,25 @@ def scenario_bands(rows, x_min, x_max, left, top, plot_width, plot_height):
     return "\n".join(parts)
 
 
-def build_time_series_chart(title, rows, series, y_formatter, include_zero=True):
+def build_time_series_chart(title, rows, series, y_formatter, include_zero=True,
+                            show_missing=False, x_label=None):
     all_points = []
     prepared = []
     for item in series:
-        points = series_points(rows, item["key"], item.get("scale", 1.0))
+        # A comparison series may have its own elapsed clock and sample rows.
+        points = series_points(item.get("rows", rows), item["key"], item.get("scale", 1.0))
+        prepared.append((item, points))
         if points:
-            prepared.append((item, points))
             all_points.extend(points)
     if not all_points:
         return ""
 
     width = 640
-    height = 300
+    height = 320 if x_label else 300
     left = 72
     right = 24
     top = 34
-    bottom = 44
+    bottom = 64 if x_label else 44
     plot_width = width - left - right
     plot_height = height - top - bottom
     x_values = [point[0] for point in all_points]
@@ -134,11 +136,15 @@ def build_time_series_chart(title, rows, series, y_formatter, include_zero=True)
         x = x_pos(value)
         parts.append(f'<line x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{top + plot_height}" stroke="#f3f4f6" stroke-width="1"/>')
         parts.append(svg_text(x, top + plot_height + 24, fmt_seconds(value), anchor="middle"))
+    if x_label:
+        parts.append(svg_text(width / 2, height - 10, x_label, anchor="middle"))
 
     parts.append(f'<line x1="{left}" y1="{top + plot_height}" x2="{width - right}" y2="{top + plot_height}" stroke="#c9ced6" stroke-width="1"/>')
     parts.append(f'<line x1="{left}" y1="{top}" x2="{left}" y2="{top + plot_height}" stroke="#c9ced6" stroke-width="1"/>')
 
     for item, points in prepared:
+        if not points:
+            continue
         coords = " ".join(f"{x_pos(x):.1f},{y_pos(y):.1f}" for x, y in points)
         color = item["color"]
         parts.append(f'<polyline fill="none" stroke="{color}" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round" points="{coords}"/>')
@@ -148,10 +154,12 @@ def build_time_series_chart(title, rows, series, y_formatter, include_zero=True)
     parts.append("</svg>")
     parts.append('<div class="legend">')
     for item, points in prepared:
-        last_value = points[-1][1]
+        if not points and not show_missing:
+            continue
+        last_value = y_formatter(points[-1][1]) if points else 'N/A'
         parts.append(
             f'<span><i style="background:{item["color"]}"></i>'
-            f'{html.escape(item["label"])} <strong>{html.escape(y_formatter(last_value))}</strong></span>'
+            f'{html.escape(item["label"])} <strong>{html.escape(last_value)}</strong></span>'
         )
     parts.append("</div></div>")
     return "\n".join(parts)
@@ -167,7 +175,7 @@ def as_float(value, default=None):
     return result if math.isfinite(result) else default
 
 
-def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_missing=False):
+def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_missing=False, wide=False):
     prepared = []
     all_values = []
     for item in series:
@@ -187,8 +195,8 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_mi
 
     # Compact charts fit a half-width card. Dense groups retain enough room for
     # labels and scroll only the plot, leaving its heading and legend visible.
-    slot_width = (300 if len(prepared) >= 4 else 190) if show_missing else 160
-    width = max(640, len(labels) * slot_width)
+    slot_width = max(320, len(prepared) * 100) if show_missing and len(prepared) >= 3 else 190 if show_missing else 260 if wide else 160
+    width = max(840 if wide else 640, len(labels) * slot_width)
     height = 330
     left = 76
     right = 24
@@ -209,11 +217,12 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_mi
         return top + plot_height - (value - y_min) / (y_max - y_min) * plot_height
 
     parts = [
-        '<div class="chart-card">',
+        '<div class="chart-card chart-card-wide">' if wide else '<div class="chart-card">',
         f'<h4>{html.escape(title)}</h4>',
         '<div class="chart-plot">',
         f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(title)}"'
-        + (f' style="min-width:{width}px"' if width > 640 else '') + '>',
+        + f' style="max-width:{width}px;margin-inline:auto;'
+        + (f'min-width:{width}px;' if width > 640 else '') + '">',
     ]
     for i in range(5):
         value = y_min + (y_max - y_min) * i / 4
@@ -226,7 +235,7 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_mi
     parts.append(f'<line x1="{left}" y1="{top}" x2="{left}" y2="{top + plot_height}" stroke="#c9ced6" stroke-width="1"/>')
 
     group_width = plot_width / len(labels)
-    bar_gap = 22 if show_missing and len(prepared) >= 4 else 6
+    bar_gap = 44 if show_missing and len(prepared) >= 3 else 40 if wide else 6
     bar_width = max(5, min(42 if show_missing else 30, (group_width - 18) / len(prepared) - bar_gap))
     total_bar_width = len(prepared) * bar_width + (len(prepared) - 1) * bar_gap
 
@@ -250,7 +259,11 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_mi
                 y = zero
             partial = item.get('partial', [])
             value_text = ('≥ ' if label_index < len(partial) and partial[label_index] else '') + y_formatter(value)
+            annotations = item.get('annotations', [])
+            annotation = annotations[label_index] if label_index < len(annotations) else None
             tooltip = f'{label} · {item["label"]}: {value_text}'
+            if annotation:
+                tooltip += f' · {annotation}'
             parts.append(
                 f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_width:.1f}" height="{height_px:.1f}" '
                 f'rx="2" fill="{item["color"]}"><title>{html.escape(tooltip)}</title></rect>'
@@ -263,6 +276,9 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_mi
                     caption = '≥ ' + caption
             parts.append(svg_text(x + bar_width / 2, y - 7 if value >= 0 else y + height_px + 12,
                                   caption, size=11 if show_missing else 9, anchor="middle"))
+            if annotation:
+                parts.append(svg_text(x + bar_width / 2, y - 21 if value >= 0 else y + height_px + 26,
+                                      annotation, size=10, color="#ea580c", anchor="middle"))
 
     parts.append("</svg></div>")
     parts.append('<div class="legend">')
@@ -276,6 +292,80 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_mi
         parts.append(f'<p class="chart-note">{html.escape(note)}</p>')
     parts.append("</div>")
     return "\n".join(parts)
+
+
+def build_traffic_chart(title, labels, series, byte_formatter, note, axis_label):
+    """UID, paired UID deltas and SDK body bytes share one signed byte scale."""
+    if not labels or not series:
+        return ""
+    width = max(640, len(labels) * 300)
+    height, left, right, top, bottom = 350, 76, 24, 42, 94
+    plot_width = width - left - right
+    plot_height = height - top - bottom
+    values = [[as_float(raw) if item.get('signed') else numeric_value({'value': raw}, 'value')
+               for raw in item.get('values', [])]
+              for item in series]
+    known = [value for group in values for value in group if value is not None]
+    if not known:
+        return (f'<div class="chart-card"><h4>{html.escape(title)}</h4><p>N/A</p>'
+                f'<p class="chart-note">{html.escape(note)}</p></div>')
+    lower = min(0, min(known)) * 1.08
+    upper = max(0, max(known)) * 1.08
+    if upper == lower:
+        upper = lower + 1
+
+    def y_pos(value):
+        return top + plot_height - (value - lower) / (upper - lower) * plot_height
+
+    zero_y = y_pos(0)
+    parts = ['<div class="chart-card">', f'<h4>{html.escape(title)}</h4>',
+             '<div class="chart-plot">',
+             f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(title)}"'
+             + f' style="max-width:{width}px;margin-inline:auto;'
+             + (f'min-width:{width}px;' if width > 640 else '') + '">',
+             svg_text(left, 22, axis_label, size=10, color="#475569")]
+    for tick in range(5):
+        value = lower + (upper - lower) * tick / 4
+        y = y_pos(value)
+        parts.append(f'<line x1="{left}" y1="{y:.1f}" x2="{width-right}" y2="{y:.1f}" stroke="#edf0f3"/>')
+        parts.append(svg_text(left - 7, y + 4, byte_formatter(value), anchor="end"))
+    parts.append(f'<line x1="{left}" y1="{top}" x2="{left}" y2="{top+plot_height}" stroke="#c9ced6"/>')
+    parts.append(f'<line x1="{left}" y1="{zero_y:.1f}" x2="{width-right}" y2="{zero_y:.1f}" stroke="#c9ced6"/>')
+
+    group_width = plot_width / len(labels)
+    bar_width, bar_gap = 24, 30
+    for label_index, label in enumerate(labels):
+        center = left + (label_index + .5) * group_width
+        applicable = [(item, values[index][label_index] if label_index < len(values[index]) else None)
+                      for index, item in enumerate(series)
+                      if not (label_index < len(item.get('not_applicable', []))
+                              and item['not_applicable'][label_index])]
+        total_width = len(applicable) * bar_width + max(0, len(applicable) - 1) * bar_gap
+        start = center - total_width / 2
+        for line_index, line in enumerate(str(label).split('\n')):
+            parts.append(svg_text(center, top + plot_height + 20 + line_index * 13, line,
+                                  size=10, color="#3c4043", anchor="middle"))
+        for item_index, (item, value) in enumerate(applicable):
+            x = start + item_index * (bar_width + bar_gap)
+            if value is None:
+                parts.append(svg_text(x + bar_width / 2, zero_y - 7, 'N/A', size=9, anchor='middle'))
+                continue
+            y = y_pos(max(value, 0))
+            bar_height = abs(zero_y - y_pos(value))
+            partial = item.get('partial', [])
+            prefix = ('≥ ' if label_index < len(partial) and partial[label_index] else
+                      '+' if item.get('signed') and value > 0 else '')
+            caption = prefix + byte_formatter(value)
+            parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_width}" height="{max(1, bar_height):.1f}" '
+                         f'rx="2" fill="{item["color"]}"><title>'
+                         + html.escape(f'{label} · {item["label"]}: {caption}') + '</title></rect>')
+            parts.append(svg_text(x + bar_width / 2, y - 7 if value >= 0 else y + bar_height + 12,
+                                  caption, size=10, anchor='middle'))
+    parts.extend(['</svg></div>', '<div class="legend">'])
+    for item in series:
+        parts.append(f'<span><i style="background:{item["color"]}"></i>{html.escape(item["label"])}</span>')
+    parts.extend(['</div>', f'<p class="chart-note">{html.escape(note)}</p>', '</div>'])
+    return '\n'.join(parts)
 
 
 def metric_card(label, value, detail=""):

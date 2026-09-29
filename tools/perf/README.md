@@ -62,6 +62,7 @@ settles. Validate its protocol with
 | `--mode single\|compare\|matrix\|compatibility\|network` | Test operation |
 | `--scenario` | Workload selected in single mode |
 | `--suite` | Configuration variants selected in matrix mode, default core |
+| `--tiers light` / `--tiers medium` | Restrict compare to selected workload tiers; also supported by Cocos matrix |
 | `--profile` | Adapter configuration; SDK-specific settings remain here |
 | `--duration-seconds` | Measured duration per case, excluding warmup/cooldown |
 | `--warmup-seconds` | Warmup per case |
@@ -74,12 +75,15 @@ settles. Validate its protocol with
 | `--plan-only` | Generate a matrix plan without launching a device |
 | `--output` | Output location; the adapter prints actual result paths |
 
-`single` executes one workload. `compare` describes SDK-off/on workloads at light and
+`single` executes one workload. By default, `compare` describes SDK-off/on workloads at light and
 medium rates. Native iOS uses four cases per repetition, with a separate baseline at each rate;
-native Android now uses the same one-device, four-process scheduler (runtime
+native Android uses the same one-device, four-process scheduler (runtime
 validation pending). Historical Android comparisons used one process. Cocos uses
 the same scheduler with six cases per repetition (two rates, each with SDK-off,
 SDK without Replay and SDK with Replay) and one owned process per case.
+Use `--tiers light` with `--mode compare` for only the light-load matched pair;
+the scheduler still owns case links, queue settlement, and the combined report.
+Cocos retains its Replay-off control and Replay-on case for the selected tier.
 Native iOS simulator `compare` automatically executes four fresh-process cases
 with preserved storage and a fixed loopback HTTP fixture, links matching baselines,
 and writes a combined report. These are exploratory differences; preserved caches
@@ -144,7 +148,7 @@ transports are internal modules. See `ios/README.md` for recovery constraints.
 | Compatibility | Run platform-specific functional checks | Android dependency/API probes differ from iOS UIKit/WKWebView navigation |
 | Memory / network | Preserve source and units | Android PSS/UID traffic are not iOS footprint/device or workload traffic |
 | Report | Preserve every case ID and repetition, never merge light/medium baselines | Native host compare emits one parent report with linked per-process runs |
-| Finalization | Not counted as measured duration | iOS completes after observed queue settlement, retains SDK storage and records delivery unknown; Android uses the same queue-settlement policy, with runtime validation pending |
+| Finalization | Not counted as measured duration | Hosts retain SDK storage after observed queue settlement. Shared reports confirm upload when matching SDK transport success and a complete empty queue boundary are present; backend ingestion is outside test scope. |
 
 SDK switch details remain in platform profiles: FileDataStore is Android-specific;
 Replay privacy and iOS cache controls must not be silently reinterpreted on Android.
@@ -216,8 +220,9 @@ python3 tools/perf/generate_word_report.py perf-results/android/<launch-id>/run 
 
 Pass multiple raw run directories for grouped repetitions. The adapter reads
 Android's recorded scenario/rate and `sample_count` fields without relabeling
-missing requested settings as applied values. It retains invalid/excluded runs
-in the adjacent `.analysis.json`; formal acceptance is evaluated only with an
+missing requested settings as applied values. The DOCX includes only completed
+workloads with usable measurements; invalid input reasons remain in the adjacent
+`.analysis.json`. No DOCX is produced when none qualify. Formal acceptance is evaluated only with an
 explicit versioned profile and complete evidence.
 For native and Cocos Android/iOS hosts, shared HTML and Word preserve the normalized SDK traffic
 model from `sdk_diagnostics.json` for readable pending runs and display its
@@ -266,12 +271,31 @@ retains a separate table of observed resource values; it does not relabel those
 values as SDK overhead or bypass baseline eligibility.
 
 HTML charts use two equal columns on viewports wider than 1000 px, including
-Cocos comparisons and SDK traffic panels. Narrow screens use one column; an
-unpaired chart keeps its half-width slot on desktop. Compact SVG canvases keep
-axis labels legible, and dense plots scroll within their cards. The complete
-matrix traffic overview retains full width to preserve all planned cases in one
-chart. Print layouts also use two columns. These are presentation changes only;
-regenerate HTML from retained inputs to update existing reports.
+Cocos comparisons and the matrix scenario comparison. Narrow screens use one
+column; an unpaired chart keeps its half-width slot on desktop. Compact SVG
+canvases keep axis labels legible, and dense plots scroll within their cards.
+The matrix scenario comparison places UID and SDK HTTP body traffic in one chart
+with one shared left byte axis. Each SDK case includes a UID delta bar immediately
+after its UID bar, computed against its validated paired baseline. Negative deltas
+remain signed; missing pairs or partial UID observations give N/A. The raw traffic
+table and Word overview include the same delta. SDK body and UID scopes remain
+distinct even though their axis scale is shared.
+Matrix charts and summary tables use `C1 baseline`, `C2 sdk_light`, and the same
+short label pattern for further cases. The opening configuration overview maps
+those labels to load, phase durations, threads, Replay state, and source case IDs;
+chart axes omit repeated configuration text.
+Print layouts also use two columns. Regenerate HTML from retained inputs to
+update existing reports.
+These layouts and labels are implemented in the maintained shared generators,
+not in a saved HTML file. Android, native iOS, and Cocos matrix runs invoke
+`tools/perf/generate_matrix_report.py`; future reports from those entry points
+use the same stress, common resource, traffic-unit, case-label, and overlaid
+measured-phase timeline components. iOS workload HTTP and Cocos frame/scene
+observations remain additional scoped metrics, with Cocos frame charts in
+Specialized Results. Existing report files
+remain historical snapshots until explicitly regenerated. A platform can omit
+a chart when it has no corresponding measurement, but missing values retain
+the shared N/A semantics and its exact configuration remains in the overview.
 
 The current Android and iOS/Cocos single-run HTML, iOS/Cocos matrix HTML, and
 iOS App comparison HTML and native `PerfReport` preview renderer use the eight-section order in
@@ -352,9 +376,15 @@ SDK traffic details in single/matrix HTML and shared Word expose the same
 diagnostic whole-session and per-phase durations, measured Replay body-byte
 subtotal, and run-identity-checked `upload_completion.json` evidence. A queue
 probe that is unreadable leaves backlog and delivery unverified; drain timeout
-alone is not evidence of an HTTP upload failure. Queue settlement does not prove
-backend ingestion. Missing settlement evidence does not alter the four normalized
-status dimensions or turn unavailable bytes into zero.
+alone is not evidence of an HTTP upload failure. The shared report core marks
+delivery `confirmed` when matching run evidence records SDK upload success and
+complete queue settlement with no rejection or discard. Validated v3/v4 boundaries
+and identity-verified v4 recovery are supported. Queue emptiness alone, workload
+HTTP success, and unverified status claims remain insufficient. Backend ingestion
+receipts are not required. Historical summaries remain unchanged; their evidence
+is evaluated during report generation. Performance acceptance still requires its
+own measurement and threshold checks. No recovery attempt is displayed explicitly
+as such instead of implying missing upload evidence.
 Word resource comparisons reuse the shared metric catalog for units, including
 UID rates, collector duration, file descriptors, and observed peaks.
 
@@ -416,14 +446,17 @@ single-run, matrix HTML and Word entry points consume the same `sdk_traffic`
 records, including Cocos hosts. iOS GuanceSDK `1.6.8-alpha.8` Diagnostics uses the
 same schema-1 counters and phase-window envelope as Android FTDiagnostics;
 `collector_source` and `collector_version` retain the actual collector provenance.
-The matrix HTML renders one traffic overview chart for its planned cases; the
-Word report uses the same case projection in an overview table. Workload labels
+The matrix HTML compares UID traffic across completed cases and shows a separate
+SDK-channel chart for completed SDK cases; the evidence table retains only runs
+with usable completed-workload measurements. The Word report uses the same case
+projection in an overview table. Interrupted or unexecuted cases remain in the
+execution manifest; if no run qualifies, no comparison report is generated. Workload labels
 use the applied `config.rate_per_second`; the legacy baseline selector is only a
 fallback when the applied rate is absent. A new platform
 must feed raw semantic `bytes` or `B/s` values to `sdk_traffic_bar` / `bars` in
 `report_presentation.py`, not format chart units in its adapter. The shared
-renderer chooses B/KiB/MiB from the chart's observed range; exact byte counts
-remain in the table. Run
+renderer formats each traffic tick, bar label, tooltip, and overview card as
+B/KB/MB/GB using 1000-based conversion; exact byte counts remain in the table. Run
 `python3 -m unittest test_report_details test_sdk_traffic test_cocos_sdk_traffic test_report_entry_parity`
 from `tools/perf` when changing traffic normalization or presentation. These
 fixtures check native Android/iOS and Cocos hosts, including missing, partial,
@@ -513,3 +546,48 @@ Regenerate historical matrices into a new ignored output directory with the
 existing HTML/Word commands; do not rewrite the original runs to add newer host
 metadata. HTML and Word companion analysis must agree on phase/capture values,
 missingness, pairing and report status.
+
+### Starting after unfinished uploads
+
+New host-driven performance runs accept `--pending-upload-policy wait|fail|force`. The default
+is `wait`. Canonical v2 profiles can set `pending_upload_policy`; precedence is
+explicit CLI, profile, then shared default. This policy applies to native Android,
+native iOS and Cocos launches, including boundaries inside supported comparisons.
+It does not bypass capability, workload, configuration or installation checks.
+
+- `wait`: observe the previous uploader again using the existing upload-only
+  recovery path. Progress on stderr reports elapsed time, queued records, Replay
+  files and in-flight requests every five seconds where observable. Unknown counts
+  remain unknown. The resolved `upload_drain` policy bounds observation. Once
+  verified, launch the requested test automatically.
+- `fail`: stop immediately when prior uploads have not settled.
+- `force`: start a fresh process with retained SDK storage after verifying that
+  previous measured workloads and producers have finished. Record the pending
+  run IDs and `forced_preserved_process_v1` in the new run's process boundary.
+  No cache is cleared and no original summary is rewritten. This does not promise
+  preservation of an old process's in-memory queues. Reports mark carryover,
+  suppress affected overhead comparisons and keep acceptance inconclusive.
+
+For example, append one of these options to an existing supported run command:
+
+```sh
+--pending-upload-policy wait
+--pending-upload-policy fail
+--pending-upload-policy force
+```
+
+Force never permits overlapping measured workloads. Missing summaries, mismatched
+identities or unverified producer closure still block launch. It also cannot be
+combined with `--fresh-install`. A completed SDK-off baseline cannot settle an
+older SDK queue. A later verified shared-queue drain may cover explicitly recorded
+carryover; the original results remain unchanged.
+
+Automatic waiting requires the original uploader to remain alive; cold recovery
+is still unsupported. A timeout does not silently select force. The runner retains
+collected evidence and the comparison plan, and reports how to retry or explicitly
+choose force. A single run whose own upload tail remains pending still returns a
+nonzero exit status; its completed measured workload can be retained by a
+comparison while the next launch applies the selected policy. General comparison
+checkpoint resume and a destructive reset command are not introduced by this
+policy; after a stopped comparison, use a new output directory. Native manual UI
+starts retain their own lifecycle restrictions; these options are host CLI controls.

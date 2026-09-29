@@ -28,7 +28,7 @@ class CocosSdkTrafficTests(unittest.TestCase):
         record = traffic_record(path, run, events, {})
         self.assertEqual(record['load_rate_per_second'], 80)
         for lang in ('en', 'zh'):
-            rows = matrix_traffic_presentation([record], [], lang)['rows']
+            rows = matrix_traffic_presentation([record], lang)['rows']
             self.assertIn('80 sample/s', rows[0][0])
         run['config'].pop('rate_per_second')
         self.assertEqual(traffic_record(path, run, events, {})['load_rate_per_second'], 20)
@@ -91,11 +91,15 @@ class CocosSdkTrafficTests(unittest.TestCase):
                     word = build_analysis([path])
                     expected = load_sdk_traffic(path, events)
                     self.assertEqual(single['sdk_traffic'], expected)
-                    self.assertEqual(matrix['sdk_traffic'][0], single['sdk_traffic_evidence'])
                     self.assertEqual(word['sdk_traffic'], matrix['sdk_traffic'])
+                    if variant == 'invalid':
+                        self.assertEqual(matrix['sdk_traffic'], [])
+                    else:
+                        self.assertEqual(matrix['sdk_traffic'][0], single['sdk_traffic_evidence'])
                     self.assertEqual(single['identity'], {'platform': native, 'framework': 'cocos', 'raw_platform': 'cocos'})
                     self.assertEqual(word['report_status'], matrix['report_status'])
-                    self.assertEqual(single['status_dimensions'], matrix['sdk_traffic'][0]['status_dimensions'])
+                    if variant != 'invalid':
+                        self.assertEqual(single['status_dimensions'], matrix['sdk_traffic'][0]['status_dimensions'])
                     self.assertEqual(single['status_dimensions']['delivery'], 'pending')
                     self.assertNotEqual(single['status_dimensions']['verdict'], 'pass')
                     self.assertEqual(expected['windows'][0]['aggregate']['observed_total_bytes'], 840)
@@ -112,7 +116,11 @@ class CocosSdkTrafficTests(unittest.TestCase):
                     self.assertEqual(bool(matrix['excluded']), variant == 'invalid')
                     label = 'Cocos / ' + ('Android' if native == 'android' else 'iOS') + ' SDK transport traffic'
                     self.assertIn(label, (path / 'report.html').read_text())
-                    self.assertIn(label, render(matrix, [path]))
+                    if variant == 'invalid':
+                        with self.assertRaisesRegex(ValueError, 'No completed runs'):
+                            render(matrix, [path])
+                    else:
+                        self.assertIn(label, render(matrix, [path]))
                     self.assertIn('native_sdk_versions', (path / 'report.html').read_text())
                     if variant != 'invalid':
                         versions = matrix['groups'][0]['conditions']['native_sdk_versions']

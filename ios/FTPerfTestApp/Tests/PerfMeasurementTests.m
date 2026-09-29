@@ -159,7 +159,7 @@
         NSDictionary *expected = fixture[@"expected"][key];
         for (NSString *field in expected) XCTAssertEqualObjects(result[key][field], expected[field]);
     }
-    XCTAssertTrue([result[@"unproved_pass"][@"sources"][@"delivery"] containsString:@"whole-round completion adapter unavailable"]);
+    XCTAssertTrue([result[@"unproved_pass"][@"sources"][@"delivery"] containsString:@"verified SDK upload and queue evidence missing"]);
 }
 - (void)testBundledCoreChecksPairContractsOffline {
     NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"contract_pairs" withExtension:@"json"];
@@ -334,7 +334,7 @@
         [runner setValue:[@{@"start_time_ms":@1, @"performance_eligible":@NO} mutableCopy] forKey:@"metadata"];
         [runner finish:@"completed"];
         NSDictionary *summary = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:[store.directory URLByAppendingPathComponent:@"summary.json"]] options:0 error:nil];
-        XCTAssertEqualObjects(summary[@"status"], @"failed");
+        XCTAssertEqualObjects(summary[@"status"], @"upload_pending");
         XCTAssertEqualObjects(summary[@"workload_status"], @"completed");
         XCTAssertEqualObjects(summary[@"upload_completion"][@"status"], state);
         XCTAssertEqualObjects(summary[@"upload_completion"][@"next_round_blocked"], @YES);

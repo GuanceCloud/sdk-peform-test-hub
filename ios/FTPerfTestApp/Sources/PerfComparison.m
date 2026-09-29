@@ -212,12 +212,12 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback) {
         row[@"delivery_status"]=summary[@"delivery_status"] ?: NSNull.null;
         row[@"verdict"]=summary[@"verdict"] ?: NSNull.null;
         NSMutableDictionary *statusRun=[NSMutableDictionary new], *statusSummary=[NSMutableDictionary new];
-        for (NSString *key in @[@"scenario",@"threshold_version"]) if (metadata[key]) statusRun[key]=metadata[key];
+        for (NSString *key in @[@"run_id",@"platform",@"native_platform",@"scenario",@"threshold_version"]) if (metadata[key]) statusRun[key]=metadata[key];
         NSDictionary *config=[metadata[@"config"] isKindOfClass:NSDictionary.class] ? metadata[@"config"] : @{};
         if (config[@"scenario"]) statusRun[@"config"]=@{@"scenario":config[@"scenario"]};
         NSDictionary *effective=[metadata[@"effective_config"] isKindOfClass:NSDictionary.class] ? metadata[@"effective_config"] : @{};
         if (effective[@"sdk_initialized"]) statusRun[@"effective_config"]=@{@"sdk_initialized":effective[@"sdk_initialized"]};
-        for (NSString *key in @[@"status",@"workload_status",@"measurement_status",@"delivery_status",@"verdict",@"threshold_version"])
+        for (NSString *key in @[@"run_id",@"status",@"workload_status",@"measurement_status",@"delivery_status",@"verdict",@"threshold_version",@"upload_completion"])
             if (summary[key]) statusSummary[key]=summary[key];
         statusInputs[row[@"case_id"]]=@{@"run":statusRun,@"summary":statusSummary};
         NSMutableDictionary *strictEvidence=[statusInputs[row[@"case_id"]] mutableCopy];

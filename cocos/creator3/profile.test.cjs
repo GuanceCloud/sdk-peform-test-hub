@@ -54,3 +54,18 @@ test('logical concurrency is independent from the single engine thread', () => {
   }
   const p=profile(); delete p.workload.producer_count; delete p.workload.max_inflight_samples; validateProfile(p);
 });
+
+test('forced continuation records retained carryover without claiming settlement', () => {
+  const p = profile();
+  p.execution = {scenario:'sdk_light', replay_enabled:false, baseline_rate_per_second:20,
+    process_boundary:{version:1, policy:'forced_preserved_process_v1', launch_id:'launch',
+      history_settled:false, sdk_storage_retained:true, previous_run_id:'prior',
+      pending_upload_policy:'force', carryover_run_ids:['prior']}};
+  validateProfile(p);
+  for (const patch of [{history_settled:true}, {carryover_run_ids:[]},
+      {pending_upload_policy:'wait'}, {sdk_storage_retained:false}, {carryover_run_ids:['../outside']}]) {
+    const invalid = structuredClone(p);
+    Object.assign(invalid.execution.process_boundary, patch);
+    assert.throws(() => validateProfile(invalid), /process settlement/);
+  }
+});

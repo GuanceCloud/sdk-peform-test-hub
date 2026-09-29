@@ -9,11 +9,10 @@ import statistics
 import subprocess
 import sys
 
-from report_presentation import throughput_availability
+from report_presentation import throughput_availability, UPLOAD_ACCEPTANCE_NOTE
 from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows
 from report_presentation import bars, byte_field, cards, chart_grid, document, format_bytes, status_cards, stress_charts, timelines
 from report_sections import SECTIONS, assemble_sections
-from ios_perf_transport import summarize as summarize_transport
 from replay_evidence import replay_statistics, replay_table
 from sdk_traffic import traffic_record, render_report as sdk_traffic_report
 
@@ -183,7 +182,7 @@ def load_run(path):
             device['simulator_source_artifact'] = '../../launch.json'
             normalization_sources.append('../../launch.json')
     artifact_rows = {name: read_lines(path / (name + '.jsonl')) for name in
-                     ('stress', 'resource_samples', 'frame_samples', 'replay_samples', 'compatibility', 'sdk_transport_receipts')}
+                     ('stress', 'resource_samples', 'frame_samples', 'replay_samples', 'compatibility')}
     for name, rows in artifact_rows.items():
         if any(row.get('run_id') != run['run_id'] for row in rows):
             raise ValueError(f'{name}: rows from another run are not comparable')
@@ -210,10 +209,11 @@ def load_run(path):
     recovery = latest_valid_recovery(run['run_id'], read_recovery_attempts(path))
     if recovery and summary.get('workload_status') == 'completed':
         # Normalize only in memory; the original timeout remains in summary.json
-        # and upload_completion. Local settlement changes delivery to unknown,
-        # never to confirmed server ingestion.
+        # and upload_completion. The shared core checks transport success as well
+        # as queue settlement; recovery never revises measured performance.
         summary = {**summary, 'delivery_status': 'unknown',
                    'local_upload_settlement': 'recovered',
+                   'latest_upload_recovery': recovery,
                    'latest_upload_recovery_attempt_id': recovery['attempt_id']}
         normalization_sources.append('upload-recovery.jsonl')
     if report_identity(run)['platform'] == 'android':
@@ -333,6 +333,7 @@ def generate(path, baseline_path=None, lang="en"):
                 'cocos_scene_statistics': cocos_scene_statistics(data['frame_samples']) if run.get('platform') == 'cocos' else {},
                 'aggregation': 'single_run_duration_weighted_mean_and_peak', 'run_id': run['run_id'], 'resource_statistics': resources, 'frame_statistics': frames, 'comparison': pair,
                 'workload_status': summary.get('workload_status', summary.get('status')),
+                'process_boundary': run.get('process_boundary'),
                 'upload_completion': summary.get('upload_completion'),
                 'upload_recovery_attempts': recovery_attempts,
                 'local_upload_settled_after_recovery': any(
@@ -346,7 +347,6 @@ def generate(path, baseline_path=None, lang="en"):
     evidence['throughput_provenance'] = []
     evidence['replay_statistics'] = replay_statistics(data['replay_samples'])
     evidence['resource_phases'] = summarize_resource_phases(data['resource_samples'])
-    evidence['sdk_transport'] = summarize_transport(data['sdk_transport_receipts'], run['run_id'])
     traffic = traffic_record(path, run, data['stress'], evidence['status_dimensions'])
     if traffic is not None:
         evidence['sdk_traffic'] = traffic['model']
@@ -368,11 +368,15 @@ def generate(path, baseline_path=None, lang="en"):
                           '<p><strong>Report verdict:</strong> <span>' + display(evidence['report_status']['verdict']) +
                           '</span> · <span>' + display(' | '.join(evidence['report_status']['reasons'])) + '</span></p>',
                           '<div class="data-note">Simulator/debug runs are functional evidence only. Missing measurements are N/A. API returns and workload HTTP success do not prove SDK ingestion.</div>']
+    if (run.get('process_boundary') or {}).get('policy') == 'forced_preserved_process_v1':
+        from pending_uploads import CARRYOVER_REASON
+        groups['summary'].append('<p class="notice">' + display(CARRYOVER_REASON) + '</p>')
     if run.get('evidence_kind') == 'synthetic_report_fixture':
         groups['summary'].insert(0, '<p class="notice">Synthetic report fixtures only. These values are not device measurements.</p>')
     boundary = summary.get('upload_completion')
     if isinstance(boundary, dict):
         groups['correctness'] += ['<h3>Upload boundary</h3>',
+                     '<p class="data-note">' + UPLOAD_ACCEPTANCE_NOTE + '</p>',
                      table([{'workload_status': summary.get('workload_status'), **boundary}],
                            [('workload_status', 'Workload status'), ('status', 'Delivery status'),
                             ('workload_end_time_ms', 'Workload ended (epoch ms)'), ('pending_event_count', 'Pending events'),
@@ -386,7 +390,7 @@ def generate(path, baseline_path=None, lang="en"):
                     'process_mode': row.get('process_mode')} for row in recovery_attempts],
                   [('attempt_id', 'Attempt'), ('status', 'Recovery'),
                    ('queue_status', 'Local queue'), ('process_mode', 'Process')]),
-            '<p class="data-note">The original timeout remains recorded. A later empty local queue does not establish server ingestion or revise measured performance.</p>']
+            '<p class="data-note">The original timeout remains recorded. Verified recovery can confirm upload success and queue settlement without revising measured performance.</p>']
     upload_errors_path = path / 'sdk-upload-errors.jsonl'
     if upload_errors_path.exists():
         upload_errors = [json.loads(line) for line in upload_errors_path.read_text().splitlines() if line.strip()]
@@ -419,6 +423,7 @@ def generate(path, baseline_path=None, lang="en"):
                 'repetition': row.get('repetition'),
                 **throughput})
             metrics.append({'label': f"{row.get('scenario', 'unknown')} · {target if numeric(target) else 'N/A'} sample/s",
+                            'scenario': row.get('scenario'),
                             'target': target, 'runs': 1,
                             **{key: stats['avg'] for key, stats in resources.items()},
                             **extra_metrics(row, resources, data['resource_samples'], run.get('platform')),
@@ -435,7 +440,8 @@ def generate(path, baseline_path=None, lang="en"):
                    ('count_source', 'Count source'),
                    ('rate_availability', 'Rate availability'),
                    ('ratio_availability', 'Ratio availability')]),
-            stress_charts([row['label'] for row in metrics], metrics, [row['target'] for row in metrics])]
+            stress_charts([row['label'] for row in metrics], metrics, [row['target'] for row in metrics],
+                          [row['scenario'] for row in metrics])]
         groups['evidence'] += ['<h3>Measurement definitions</h3>', table([contract(run)], [(key, key) for key in contract(run)]),
             table([{'timing': name, **stats} for row in complete for name, stats in duration_statistics(row, run.get('platform')).items()], [('timing', 'Timing'), ('scope', 'Scope'), ('count', 'Count'), ('quantile_method', 'Quantile method'), ('relative_error_bound', 'Relative error bound'), ('absolute_error_floor_ns', 'Absolute error floor ns'), ('availability_reason', 'Availability / provenance')]),
             ]
@@ -471,7 +477,6 @@ def generate(path, baseline_path=None, lang="en"):
                      frame_timeline_grid(segments(frame_rows(data['frame_samples'])))]
         groups['specialized'].append(cocos_scene_table([{'label': run.get('scenario'), **evidence['cocos_scene_statistics']}]))
         groups['specialized'].append(replay_table([{'label': run.get('scenario'), **evidence['replay_statistics']}]))
-    groups['correctness'] += ['<h3>SDK Transport Receipts</h3>', table([evidence['sdk_transport']], [(key, key) for key in ('status', 'source', 'received_unique_count', 'duplicate_count', 'failed_response_event_count', 'by_measurement', 'scope')])]
     if traffic is not None:
         groups['performance' if not compatibility_only else 'correctness'].append(sdk_traffic_report(traffic, lang))
     groups['specialized'] += ['<h3 id="compatibility">Compatibility</h3>', table(data['compatibility'], [('case_id', 'Case'), ('status', 'Status'), ('reason', 'Evidence / limitation'), ('details', 'Observed values')])]

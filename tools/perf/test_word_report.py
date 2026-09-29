@@ -65,6 +65,14 @@ class WordReportTests(unittest.TestCase):
         self.assertEqual(analysis['runs'][0]['status_dimensions']['delivery'], 'pending')
         self.assertEqual(analysis['report_status']['verdict'], 'inconclusive')
 
+    @unittest.skipUnless(importlib.util.find_spec('docx'), 'python-docx optional Word dependency unavailable')
+    def test_word_charts_support_sdk_only_series_with_a_baseline(self):
+        baseline = self.fixture.run_fixture('chart-baseline')
+        sdk = self.fixture.run_fixture('chart-sdk', baseline='chart-baseline')
+        output = self.root / 'paired-charts.docx'
+        render_docx(build_analysis([baseline, sdk]), output)
+        self.assertTrue(output.is_file())
+
     def test_units_keep_cpu_points_memory_and_ratios_distinct(self):
         values = {'median': 1048576, 'min': 524288, 'max': 2097152, 'count': 3}
         self.assertEqual(metric_row('memory_phys_footprint_bytes_delta', values, 'en')[1:4], ['MiB', '1.000', '0.500 – 2.000'])
@@ -85,6 +93,19 @@ class WordReportTests(unittest.TestCase):
         self.assertTrue(all(len(row['sha256']) == 64 for row in result['source_files']))
         self.assertEqual(result['acceptance_gate'], 'not_evaluated')
         self.assertIsNone(result['recommendation'])
+
+    @unittest.skipUnless(importlib.util.find_spec('docx'), 'python-docx optional Word dependency unavailable')
+    def test_word_opening_configuration_uses_shared_case_label(self):
+        from docx import Document
+        path = self.fixture.run_fixture('case', changes=lambda run: run.update(matrix_case_id='light-baseline-r1'))
+        analysis = build_analysis([path])
+        self.assertEqual(analysis['source_case_ids']['case'], 'light-baseline-r1')
+        output = self.root / 'case-overview.docx'
+        render_docx(analysis, output, 'en')
+        report = Document(output)
+        self.assertIn('Configuration Overview', [paragraph.text for paragraph in report.paragraphs])
+        rows = [' | '.join(cell.text for cell in row.cells) for table in report.tables for row in table.rows]
+        self.assertTrue(any('C1 baseline' in row and 'light-baseline-r1' in row and 'off' in row for row in rows))
 
     def test_shared_resource_comparison_units_are_not_lost_in_word(self):
         from generate_report import METRICS
@@ -242,8 +263,8 @@ class WordReportTests(unittest.TestCase):
                          [en for _, en, _ in SECTIONS])
         paragraphs = '\n'.join(p.text for p in document.paragraphs)
         self.assertIn('Android SDK transport traffic: pending-android', paragraphs)
-        self.assertIn('C1 Device and versions', paragraphs)
-        self.assertIn('C1 Case and configuration', paragraphs)
+        self.assertIn('C1 baseline · Device and versions', paragraphs)
+        self.assertIn('C1 baseline · Case and configuration', paragraphs)
         self.assertIn('≥ 140.00 B', paragraphs)
         self.assertIn('Delivery status is reported separately from workload completion', paragraphs)
         self.assertIn('Delivery: pending', paragraphs)
@@ -263,7 +284,9 @@ class WordReportTests(unittest.TestCase):
         stopped = build_analysis([path])
         self.assertFalse(stopped['groups'])
         self.assertEqual(stopped['excluded'][0]['run_id'], 'pending-android')
-        self.assertEqual(stopped['excluded_run_context'][0]['run_id'], 'pending-android')
+        self.assertNotIn('excluded_run_context', stopped)
+        with self.assertRaisesRegex(ValueError, 'No completed runs'):
+            render_docx(stopped, self.root / 'stopped.docx')
 
     @unittest.skipUnless(importlib.util.find_spec('docx'), 'python-docx optional Word dependency unavailable')
     def test_malformed_android_traffic_is_reported_as_unavailable(self):
@@ -334,12 +357,11 @@ class WordReportTests(unittest.TestCase):
         paths, links, planned = collect_inputs([], [manifest])
         self.assertEqual(paths, [path]); self.assertEqual(links, {'run': 'base1'}); self.assertEqual(len(planned), 1)
         analysis = build_analysis(paths, links, planned)
-        self.assertEqual(analysis['report_status']['planned_count'], 2)
+        self.assertEqual(analysis['report_status']['planned_count'], 1)
         self.assertEqual(analysis['report_status']['excluded_count'], 0)
-        self.assertEqual(len(analysis['pending']), 1)
+        self.assertEqual(analysis['pending'], [])
         self.assertEqual(analysis['excluded'], [])
-        self.assertEqual(analysis['report_status']['measurement'], 'invalid')
-        self.assertEqual(analysis['pending'][0]['platform'], 'cocos')
+        self.assertEqual(analysis['report_status']['measurement'], 'exploratory')
         second = self.root/'matrix2.json'
         second.write_text(json.dumps({'cases': [{'run_dir': 'run', 'baseline_run_id': 'base2'}]}))
         with self.assertRaisesRegex(ValueError, 'conflicting baseline'):
@@ -370,23 +392,23 @@ class WordReportTests(unittest.TestCase):
         self.assertIn('报告结论：结论未定', paragraphs)
         self.assertIn('未配置版本化验收阈值', paragraphs)
         self.assertIn('N/A', paragraphs)
-        self.assertGreaterEqual(len(doc.inline_shapes), 6)
+        # SDK-only call charts are omitted for an SDK-off baseline.
+        self.assertGreaterEqual(len(doc.inline_shapes), 4)
         status = next(table for table in doc.tables if table.cell(0, 0).text == '运行')
         self.assertEqual(status.cell(1, 4).text, '不适用')
         with ZipFile(output) as archive:
             self.assertNotIn('Android SDK 机型性能瓶颈分析报告', archive.read('word/document.xml').decode())
 
     @unittest.skipUnless(importlib.util.find_spec('docx'), 'python-docx optional Word dependency unavailable')
-    def test_failed_input_produces_diagnostic_document_with_nonzero_exit(self):
+    def test_failed_input_does_not_produce_comparison_document(self):
         path = self.fixture.run_fixture('failed')
         (path/'summary.json').write_text(json.dumps({'run_id': 'failed', 'status': 'interrupted'}))
         output = self.root/'failed.docx'
         with patch('builtins.print'):
             result = main([str(path), '--output', str(output)])
         self.assertEqual(result, 1)
-        evidence = json.loads(output.with_suffix('.analysis.json').read_text())
-        self.assertFalse(evidence['groups']); self.assertEqual(len(evidence['excluded']), 1)
-        self.assertTrue(output.is_file())
+        self.assertFalse(output.is_file())
+        self.assertFalse(output.with_suffix('.analysis.json').is_file())
 
 
 if __name__ == '__main__':

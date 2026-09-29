@@ -21,6 +21,14 @@ def arguments(extra):
 
 
 class RunnerParityTests(unittest.TestCase):
+    def test_compare_tier_selection_uses_shared_arguments(self):
+        self.assertEqual(arguments(['--mode', 'compare', '--tiers', 'light']).tiers, ['light'])
+        for extra in (['--tiers', 'light'], ['--mode', 'compare', '--tiers', 'light', 'light'],
+                      ['--mode', 'matrix', '--tiers', 'light']):
+            with self.subTest(extra=extra), patch('sys.stderr', new_callable=io.StringIO), \
+                    self.assertRaises(SystemExit):
+                arguments(extra)
+
     def test_recovery_launch_has_no_performance_mode_and_keeps_device(self):
         args = arguments([])
         args.recover_uploads = True

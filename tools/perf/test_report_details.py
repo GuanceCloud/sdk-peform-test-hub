@@ -48,12 +48,41 @@ def write_fixture(root, identifier, scenario='baseline', rate=20, cpu_offset=0):
 
 
 class ReportDetailTests(unittest.TestCase):
-    def test_semantic_byte_units_use_binary_chart_labels(self):
+    def test_cpu_denominators_share_one_wide_chart_with_separate_deltas(self):
+        from report_presentation import resource_charts
+        chart = resource_charts(['C1', 'C2'], [
+            {'cpu_process_pct_total': 8.7, 'cpu_process_pct_single_core': 34.8},
+            {'cpu_process_pct_total': 26.9, 'cpu_process_pct_single_core': 107.6}],
+            paired_metrics=[{}, {'cpu_process_pct_total_delta': 18.2,
+                                  'cpu_process_pct_single_core_delta': 72.8}])
+        self.assertEqual(chart.count('aria-label="Process CPU by denominator"'), 1)
+        self.assertIn('class="chart-card chart-card-wide"', chart)
+        self.assertIn('All active cores', chart)
+        self.assertIn('One core', chart)
+        self.assertIn('Δ +18.20 pp', chart)
+        self.assertIn('Δ +72.80 pp', chart)
+        self.assertNotIn('aria-label="Process CPU / all active cores"', chart)
+        self.assertNotIn('aria-label="Process CPU / one core"', chart)
+
+    def test_sdk_only_stress_charts_omit_baseline(self):
+        from report_presentation import stress_chart_data
+        specs = stress_chart_data(['baseline', 'sdk_light'], [
+            {'actual_rate_per_second': 20, 'sdk_api_duration_p95_ms': None, 'log_count': 0},
+            {'actual_rate_per_second': 19, 'sdk_api_duration_p95_ms': .33, 'log_count': 1200}],
+            [20, 20], scenarios=['baseline', 'sdk_light'])
+        by_title = {spec['title']: spec for spec in specs}
+        self.assertEqual(by_title['Stress Throughput: Target vs Actual']['labels'], ['baseline', 'sdk_light'])
+        self.assertEqual(by_title['SDK Call Group Tail Duration']['labels'], ['sdk_light'])
+        self.assertEqual(by_title['SDK Call Group Tail Duration']['series'][0]['values'], [.33])
+        self.assertEqual(by_title['SDK Generated Calls']['labels'], ['sdk_light'])
+        self.assertEqual(by_title['SDK Generated Calls']['series'][0]['values'], [1200])
+
+    def test_semantic_byte_units_use_adaptive_chart_labels(self):
         from report_presentation import bars, chart_unit
         series = [{'label': 'UID', 'color': '#64748b', 'values': [1348908, None]}]
         original = copy.deepcopy(series)
         chart = bars('Traffic', ['baseline', 'pending'], series, 'bytes', show_missing=True)
-        self.assertIn('1.29 MiB', chart)
+        self.assertIn('1.35 MB', chart)
         self.assertIn('N/A', chart)
         self.assertNotIn('bytes</text>', chart)
         self.assertEqual(series, original)
@@ -84,6 +113,26 @@ class ReportDetailTests(unittest.TestCase):
         small = bars('CPU', ['a'], [{'label': 'CPU', 'color': '#123456', 'values': [0.0001]}], '%')
         self.assertIn('0.0001%', small)
         self.assertIn('>0.0001</text>', small)
+
+    def test_comparison_timeline_marks_missing_run_without_zero_line(self):
+        from report_presentation import comparison_timelines
+        first = {'run': {'scenario': 'baseline'},
+                 'resource_samples': [{'phase': 'measured', 'elapsed_ms': 11000,
+                                       'cpu_process_pct_total': 10,
+                                       'disk_sdk_database_bytes': 1}], 'frame_samples': []}
+        second = {'run': {'scenario': 'sdk_light'},
+                  'resource_samples': [{'phase': 'measured', 'elapsed_ms': 12000,
+                                        'memory_pss_kb': 1024,
+                                        'disk_sdk_database_bytes': 2048}], 'frame_samples': []}
+        original = copy.deepcopy((first, second))
+        chart = comparison_timelines([('C1 baseline', first), ('C2 sdk_light', second)])
+        cpu = chart.split('<h4>Process CPU / all active cores</h4>', 1)[1].split('</div></div>', 1)[0]
+        self.assertEqual(cpu.count('<polyline'), 1)
+        self.assertIn('C2 sdk_light <strong>N/A</strong>', cpu)
+        storage = chart.split('<h4>SDK SQLite + sidecars</h4>', 1)[1].split('</div></div>', 1)[0]
+        self.assertNotIn('C1 baseline', storage)
+        self.assertIn('C2 sdk_light', storage)
+        self.assertEqual((first, second), original)
 
     def test_async_load_evidence_keeps_issued_completed_and_rejected_separate(self):
         path = Path(__file__).resolve().parents[2] / 'android/ft-perf-test-app/tools/perf/generate_perf_report.py'

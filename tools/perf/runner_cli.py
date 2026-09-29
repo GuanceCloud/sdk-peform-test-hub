@@ -25,8 +25,6 @@ def add_android_arguments(parser):
 def add_cocos_arguments(parser):
     parser.add_argument('--ios-gate', type=Path, help='Optional verified iOS acceptance evidence; absent means exploratory Cocos execution')
     parser.add_argument('--replay', choices=('on', 'off'), help='Replay switch for a single Cocos run')
-    parser.add_argument('--tiers', nargs='+', choices=('light', 'medium'),
-                        help='Cocos matrix workload tiers; default depends on the suite')
     parser.add_argument('--wait-seconds', type=int, help='Collection deadline override; execution only')
 
 
@@ -44,6 +42,8 @@ def add_common_arguments(parser, default_platform=None, default_framework='nativ
                         help='single: one workload; compare: SDK off/on; matrix: suite variants; compatibility/network: functional checks')
     parser.add_argument('--profile', type=Path)
     parser.add_argument('--suite', help='Configuration suite for matrix mode; supported values depend on the adapter')
+    parser.add_argument('--tiers', nargs='+', choices=('light', 'medium'),
+                        help='Workload tiers for compare; also supported by Cocos matrix (default: both)')
     parser.add_argument('--scenario', choices=('baseline', 'sdk_light', 'sdk_medium'),
                         help='Workload for single mode')
     parser.add_argument('--duration-seconds', '--seconds', dest='seconds', type=int,
@@ -58,6 +58,8 @@ def add_common_arguments(parser, default_platform=None, default_framework='nativ
     parser.add_argument('--threads', type=int, help='Producer thread count, 1–8')
     parser.add_argument('--log-sample-rate', type=int, help='Log sampling percentage, integer 0–100 on every platform')
     parser.add_argument('--trace-sample-rate', type=int, help='Trace sampling percentage, integer 0–100 on every platform')
+    parser.add_argument('--pending-upload-policy', choices=('wait', 'fail', 'force'),
+                        help='Previous uploads: wait and recover (default), fail immediately, or force marked exploratory continuation')
     parser.add_argument('--fresh-install', action='store_true',
                         help='Back up history and reinstall before launch; matrix mode does this per case')
     parser.add_argument('--plan-only', action='store_true', help='Generate a matrix plan without device access')
@@ -87,6 +89,8 @@ def normalize(parser, args):
             parser.error('--recover-uploads conflicts with --mode')
         args.mode = 'recover-uploads'
     if args.mode == 'recover-uploads':
+        if args.pending_upload_policy is not None:
+            parser.error('--pending-upload-policy applies to new tests, not upload-only recovery')
         if not args.run_id:
             parser.error('--mode recover-uploads requires --run-id')
         if args.scenario or args.suite or args.fresh_install or args.plan_only:
@@ -96,8 +100,13 @@ def normalize(parser, args):
         parser.error('--run-id requires --mode recover-uploads')
     if args.suite and args.mode != 'matrix':
         parser.error('--suite requires --mode matrix')
-    if getattr(args, 'tiers', None) and args.mode != 'matrix':
-        parser.error('--tiers requires --mode matrix')
+    if args.tiers:
+        if args.mode not in ('compare', 'matrix'):
+            parser.error('--tiers requires --mode compare or Cocos matrix')
+        if args.mode == 'matrix' and args.framework != 'cocos':
+            parser.error('--tiers in matrix mode requires --framework cocos')
+        if len(args.tiers) != len(set(args.tiers)):
+            parser.error('--tiers must not repeat a tier')
     if args.scenario and args.mode != 'single':
         parser.error('--scenario requires --mode single')
     if args.mode == 'matrix' and not args.suite:
@@ -108,6 +117,8 @@ def normalize(parser, args):
         parser.error('--repetitions and --cooldown-seconds require compare or matrix mode')
     if args.baseline_rate is not None and (args.mode != 'single' or args.scenario != 'baseline'):
         parser.error('--baseline-rate requires --mode single --scenario baseline')
+    if args.mode in ('compatibility', 'network') and args.pending_upload_policy is not None:
+        parser.error('--pending-upload-policy applies only to performance modes')
     if args.mode in ('compatibility', 'network') and any(getattr(args, key) is not None for key in
             ('seconds', 'warmup_seconds', 'light_rate', 'medium_rate', 'threads')):
         parser.error('Workload duration/rate/thread overrides apply only to performance modes')

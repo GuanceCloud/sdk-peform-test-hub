@@ -41,3 +41,13 @@ def require_disposable_storage(run, summary):
     if (not baseline or boundary.get('run_id') != run.get('run_id')
             or not explicitly_safe):
         raise RuntimeError('Whole-round SDK delivery is unconfirmed; retain SDK storage and stop before the next case')
+
+
+def prepare_history(args, root):
+    from pending_uploads import apply_policy, history_rows
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location('ios_upload_recovery', Path(__file__).with_name('run.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return apply_policy(args, history_rows(root), module.recover_uploads)

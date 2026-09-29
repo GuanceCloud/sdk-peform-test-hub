@@ -221,11 +221,23 @@
 }
 - (void)startRun {
     if (self.active || [self anyRunning]) return;
+    NSString *boundaryText = NSProcessInfo.processInfo.environment[@"FT_PERF_PROCESS_BOUNDARY"];
+    NSDictionary *launchBoundary = boundaryText.length ? [NSJSONSerialization JSONObjectWithData:[boundaryText dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil] : nil;
+    BOOL hostBoundary = [launchBoundary isKindOfClass:NSDictionary.class]
+        && [launchBoundary[@"launch_id"] isEqual:NSProcessInfo.processInfo.environment[@"FT_PERF_LAUNCH_ID"]];
     for (NSURL *directory in RunStore.history) {
         NSData *data = [NSData dataWithContentsOfURL:[directory URLByAppendingPathComponent:@"summary.json"]];
         NSDictionary *summary = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         if ([summary[@"status"] isEqual:@"upload_pending"] || [summary[@"upload_completion"][@"status"] isEqual:@"unverified"] || [summary[@"upload_completion"][@"next_round_blocked"] boolValue]) {
-            [self startError:@"A previous run has unfinished or failed uploads. Its SDK storage is retained; inspect the upload boundary and error records before another test."]; return;
+            BOOL closed = [summary[@"workload_status"] isEqual:@"completed"] && [summary[@"upload_completion"][@"producer_closed"] boolValue];
+            NSArray *settled = launchBoundary[@"settled_history_run_ids"];
+            NSArray *carryover = launchBoundary[@"carryover_run_ids"];
+            BOOL recovered = hostBoundary && [settled isKindOfClass:NSArray.class] && [settled containsObject:summary[@"run_id"]];
+            BOOL forced = hostBoundary && [launchBoundary[@"policy"] isEqual:@"forced_preserved_process_v1"]
+                && [launchBoundary[@"pending_upload_policy"] isEqual:@"force"]
+                && [carryover isKindOfClass:NSArray.class] && [carryover containsObject:summary[@"run_id"]];
+            if (closed && (recovered || forced)) continue;
+            [self startError:@"Previous uploads are unfinished. Use the host runner with --pending-upload-policy wait to recover, or force for marked exploratory data."]; return;
         }
     }
     NSError *error; if (![self.config validateConnection:&error]) { [self startError:error.localizedDescription]; return; }
@@ -323,6 +335,9 @@
         self.stateLabel.textColor = UIColor.systemOrangeColor;
         self.status.text = uploadBoundary[@"reason"] ?: @"Workload ended, but SDK uploads did not settle. Storage is retained; inspect the upload drain and HTTP error records.";
         self.startButton.enabled = NO;
+    }
+    if ([summary[@"carryover_warning"] isKindOfClass:NSString.class]) {
+        self.resultSummary.text = [self.resultSummary.text stringByAppendingFormat:@"\n%@", summary[@"carryover_warning"]];
     }
     UIButtonConfiguration *configuration = self.startButton.configuration; configuration.title = @"Start another test"; self.startButton.configuration = configuration;
     UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification,self.stateLabel.text);

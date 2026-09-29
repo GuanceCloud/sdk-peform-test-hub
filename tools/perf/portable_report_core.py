@@ -106,18 +106,44 @@ def paired_deltas(pairs):
 def selected_status_evidence(run, summary):
     # Status decisions need only these public evidence fields. Avoid passing
     # credentials or arbitrary run metadata into the Node adapter.
-    run_keys = ('scenario', 'threshold_version')
+    run_keys = ('run_id', 'platform', 'native_platform', 'scenario', 'threshold_version')
     summary_keys = ('status', 'workload_status', 'measurement_status',
                     'delivery_status', 'verdict', 'threshold_version')
     run = run if isinstance(run, dict) else {}
     summary = summary if isinstance(summary, dict) else {}
+    def boundary_fields(boundary):
+        boundary = boundary if isinstance(boundary, dict) else {}
+        result = {key: boundary[key] for key in (
+            'version', 'run_id', 'policy', 'status', 'next_round_blocked',
+            'producer_closed', 'consecutive_empty_samples', 'queue_coverage') if key in boundary}
+        for name, keys in (
+            ('drain_policy', ('version', 'soft_seconds', 'step_seconds', 'hard_seconds', 'sample_seconds', 'empty_samples')),
+            ('queue_snapshot', ('readable', 'empty', 'storage_record_count', 'database_record_count',
+                                'replay_pending_file_count', 'inflight_request_count', 'pending_worker_count',
+                                'upload_success_count', 'upload_failure_count', 'upload_rejected_count',
+                                'discard_count', 'http_400_count'))):
+            value = boundary.get(name)
+            result[name] = {key: value[key] for key in keys if key in value} if isinstance(value, dict) else {}
+            if name == 'drain_policy' and isinstance(value, dict) and set(value) != set(keys):
+                result[name] = {}  # Preserve invalid policy shape without forwarding unknown fields.
+        return result
+
+    selected_summary = {key: summary[key] for key in ('run_id', *summary_keys) if key in summary}
+    selected_summary['upload_completion'] = boundary_fields(summary.get('upload_completion'))
+    recovery = summary.get('latest_upload_recovery')
+    if isinstance(recovery, dict):
+        selected_summary['latest_upload_recovery'] = {
+            **{key: recovery[key] for key in ('run_id', 'status', 'identity_verified', 'config_verified',
+                                             'storage_owner_verified') if key in recovery},
+            'upload_completion': boundary_fields(recovery.get('upload_completion'))}
     return {'run': {**{key: run[key] for key in run_keys if key in run},
+                    'process_boundary': {'policy': (run.get('process_boundary') or {}).get('policy')},
                     'config': {'scenario': run['config']['scenario']}
                     if isinstance(run.get('config'), dict) and 'scenario' in run['config'] else {},
                     'effective_config': {'sdk_initialized': run['effective_config']['sdk_initialized']}
                     if isinstance(run.get('effective_config'), dict)
                     and 'sdk_initialized' in run['effective_config'] else {}},
-            'summary': {key: summary[key] for key in summary_keys if key in summary}}
+            'summary': selected_summary}
 
 
 def status_dimensions(cases):

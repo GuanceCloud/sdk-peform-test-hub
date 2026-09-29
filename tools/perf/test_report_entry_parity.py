@@ -3,8 +3,8 @@ import json
 import unittest
 
 from generate_ios_network_report import generate as generate_network
-from generate_matrix_report import summarize
-from generate_report import generate
+from generate_matrix_report import summarize, render
+from generate_report import generate, load_run
 from generate_word_report import build_analysis
 import test_matrix_report as matrix_fixtures
 
@@ -102,6 +102,50 @@ class ReportEntryParityTests(unittest.TestCase):
                          grouped['excluded'][0]['status_dimensions'])
         self.assertEqual(network['report_status'], grouped['report_status'])
         self.assertEqual(network['status_dimensions_by_run'][path.name]['measurement'], 'invalid')
+
+    def test_successful_upload_and_recovery_are_shared_without_rewriting_history(self):
+        from test_upload_settlement_v4 import boundary
+        for recovery in (False, True):
+            with self.subTest(recovery=recovery):
+                path = self.run_fixture('android', 'settled-' + str(recovery), baseline='sdk-off')
+                completed = boundary()
+                completed['run_id'] = path.name
+                completed['queue_snapshot']['upload_success_count'] = 441
+                summary = {'run_id': path.name, 'status': 'completed', 'workload_status': 'completed',
+                           'delivery_status': 'unknown', 'measurement_status': 'exploratory',
+                           'verdict': 'inconclusive', 'upload_completion': completed}
+                if recovery:
+                    attempt = {'run_id': path.name, 'attempt_id': 'recovery-1', 'status': 'completed',
+                               'identity_verified': True, 'config_verified': True,
+                               'storage_owner_verified': True, 'upload_completion': completed}
+                    (path / 'upload-recovery.jsonl').write_text(json.dumps(attempt) + '\n')
+                    summary.update(status='upload_pending', delivery_status='pending',
+                                   upload_completion={'version': 4, 'run_id': path.name, 'status': 'timeout'})
+                raw = json.dumps(summary)
+                (path / 'summary.json').write_text(raw)
+                single = generate(path, lang='zh')
+                grouped = summarize([path], allowed_platforms=('android', 'ios', 'cocos'))
+                word = build_analysis([path])
+                dimensions = single['status_dimensions']
+                self.assertEqual(dimensions['delivery'], 'confirmed')
+                self.assertEqual(dimensions['verdict'], 'inconclusive')
+                self.assertEqual(grouped['runs'][0]['status_dimensions'], dimensions)
+                self.assertEqual(word['runs'][0]['status_dimensions'], dimensions)
+                self.assertEqual(word['report_status']['delivery'], 'confirmed')
+                html = render(grouped, [path], lang='zh')
+                for content in (html, (path / 'report.html').read_text()):
+                    self.assertIn('上传正常', content)
+                    self.assertIn('本测试不要求后端入库回执', content)
+                self.assertIn('初次上传排空', html)
+                self.assertIn('后续恢复', html)
+                if not recovery:
+                    self.assertIn('未执行恢复', html)
+                else:
+                    self.assertEqual(load_run(path)['summary']['upload_completion']['status'], 'timeout')
+                    attempt['identity_verified'] = False
+                    (path / 'upload-recovery.jsonl').write_text(json.dumps(attempt) + '\n')
+                    self.assertEqual(generate(path)['status_dimensions']['delivery'], 'pending')
+                self.assertEqual((path / 'summary.json').read_text(), raw)
 
     def test_matched_pair_and_repetitions_use_the_same_raw_values(self):
         baseline = self.run_fixture('ios', 'ios-off', cpu=10)

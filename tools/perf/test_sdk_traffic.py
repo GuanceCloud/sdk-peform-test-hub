@@ -10,7 +10,7 @@ import unittest
 from zipfile import ZipFile
 from xml.etree import ElementTree as ET
 
-from sdk_traffic import load_sdk_traffic, normalize_window, presentation, comparison_charts, scenario_totals, traffic_totals_chart, uid_network_chart, traffic_record, render_report, matrix_traffic_presentation, render_matrix_report, evidence_presentation
+from sdk_traffic import load_sdk_traffic, normalize_window, presentation, comparison_charts, scenario_totals, traffic_totals_chart, traffic_display_charts, uid_network_chart, traffic_record, render_report, matrix_traffic_presentation, render_matrix_report, evidence_presentation
 
 ROOT = Path(__file__).resolve().parents[2]
 RENDERERS = ROOT / 'android/ft-perf-test-app/tools/perf'
@@ -36,7 +36,7 @@ class SdkTrafficTests(unittest.TestCase):
         notes = ' '.join(evidence_presentation(record, 'en')['notes'])
         self.assertIn('Whole diagnostic session: 80.224 s', notes)
         self.assertIn('sdk_light / measured: 60.068 s', notes)
-        self.assertIn('232,804 B = 0.222019 MiB', notes)
+        self.assertIn('232,804 B (232.80 KB)', notes)
         self.assertIn('not saved-image payload or a compression ratio', notes)
         self.assertEqual(measured['rows'][2]['tx']['value'], 229864)
         end['counters'].pop('replay.upload_end.response_body_bytes.samples')
@@ -83,17 +83,24 @@ class SdkTrafficTests(unittest.TestCase):
                                        check=True, capture_output=True)
                         model = json.loads((root / 'report_summary.json').read_text())['sdk_traffic']
                         rendered = (root / 'report.html').read_text()
-                        title = traffic_totals_chart(model, lang)['title']
-                        chart = re.search(r'<div class="chart-card">\s*<h4>' + re.escape(title)
-                                          + r'</h4>.*?</svg>.*?<div class="legend">.*?</div>', rendered, re.S)
-                        self.assertIsNotNone(chart, 'Default report lost the four-series SVG chart')
-                        chart = chart.group()
-                        self.assertEqual(chart.count('<rect '), 9)
-                        self.assertEqual(chart.count('>N/A</text>'), 3)
-                        self.assertEqual(re.findall(r'</i>([^<]+)</span>', chart), ['UID', 'RUM', 'Log', 'Replay'])
+                        groups = [g for g in model['scenario_totals'] if g.get('case_id') is not None]
+                        specs = traffic_display_charts(traffic_totals_chart(model, lang),
+                                                       [g['scenario'] for g in groups], lang)
+                        cards = []
+                        for chart_spec in specs:
+                            match = re.search(r'<div class="chart-card">\s*<h4>' + re.escape(chart_spec['title'])
+                                              + r'</h4>.*?</svg>.*?<div class="legend">.*?</div>', rendered, re.S)
+                            self.assertIsNotNone(match)
+                            cards.append(match.group())
+                        uid, sdk = cards
+                        self.assertEqual(re.findall(r'</i>([^<]+)</span>', uid), ['UID'])
+                        self.assertEqual(re.findall(r'</i>([^<]+)</span>', sdk), ['RUM', 'Log', 'Replay'])
                         for label in ('baseline [r1]', 'light [r1]', 'medium [r1]'):
-                            self.assertIn(label, chart)
-                        self.assertIn('≥ ', chart)
+                            self.assertIn(label, uid)
+                        self.assertNotIn('>baseline [r1]</text>', sdk)
+                        self.assertIn('light [r1]', sdk)
+                        self.assertIn('medium [r1]', sdk)
+                        self.assertIn('≥ ', sdk)
                         self.assertIn('场景 UID 网络' if lang == 'zh' else 'Scenario UID Network', rendered)
                         self.assertIn('各测试场景 SDK 平均流速' if lang == 'zh' else 'Average SDK traffic rate by test scenario', rendered)
                         self.assertEqual([g['uid_rate']['avg'] for g in model['scenario_totals']], [250, 500, 750])
@@ -230,7 +237,6 @@ class SdkTrafficTests(unittest.TestCase):
         self.assertIn('case &lt;1&gt; · TX: 0.00 B', html)
         self.assertIn('RX</span>', html)
         missing = renderer.build_sdk_traffic_charts({'windows': []}, 'zh')
-        self.assertIn('各测试场景 SDK 平均流速', missing)
         self.assertIn('N/A', missing)
         self.assertNotIn('<rect ', missing)
 
@@ -296,7 +302,7 @@ class SdkTrafficTests(unittest.TestCase):
                 self.assertIn('<h3 id="sdk-traffic-synthetic-traffic">', rendered)
                 self.assertIn('light-replay-r1 · synthetic-traffic', rendered)
 
-    def test_matrix_traffic_shows_baseline_light_medium_and_pending_together(self):
+    def test_matrix_traffic_shows_completed_cases_only(self):
         records = []
         for case_id, scenario, replay_enabled, uid, replay in (
                 ('light-baseline-r1', 'baseline', False, 1000, None),
@@ -313,24 +319,88 @@ class SdkTrafficTests(unittest.TestCase):
                             'load_rate_per_second': 80 if case_id.startswith('medium') else 20,
                             'model': {'scenario_totals': [{'case_id': scenario, 'scenario': scenario,
                                                            'metrics': metrics}]}})
-        pending = [{'matrix_case_id': 'medium-replay-r1', 'scenario': 'sdk_medium',
-                    'replay_enabled': True, 'rate': 80, 'case_status': 'pending'}]
-        view = matrix_traffic_presentation(records, pending, 'en')
-        self.assertEqual(len(view['chart']['labels']), 6)
+        view = matrix_traffic_presentation(records, 'en')
+        self.assertEqual(len(view['chart']['labels']), 5)
         self.assertEqual([series['label'] for series in view['chart']['series']], ['UID', 'RUM', 'Log', 'Replay'])
-        self.assertEqual(view['chart']['series'][0]['values'], [1000, 2000, 3000, 4000, 5000, None])
-        self.assertEqual(view['chart']['series'][3]['values'], [None, None, 230, None, None, None])
+        self.assertEqual(view['chart']['series'][0]['values'], [1000, 2000, 3000, 4000, 5000])
+        self.assertEqual(view['chart']['series'][3]['values'], [None, None, 230, None, None])
         self.assertIn('Baseline', view['chart']['labels'][0])
         self.assertIn('Light', view['chart']['labels'][2])
-        self.assertIn('Medium', view['chart']['labels'][5])
-        html = render_matrix_report(records, pending, 'en')
+        self.assertIn('Medium', view['chart']['labels'][4])
+        self.assertEqual([series['label'] for series in view['display_chart']['series']],
+                         ['UID', 'UID Δ vs baseline', 'RUM', 'Log', 'Replay'])
+        self.assertEqual(len(view['display_chart']['labels']), 5)
+        self.assertEqual(view['display_chart']['series'][1]['not_applicable'],
+                         [True, False, False, True, False])
+        html = render_matrix_report(records, 'en')
         self.assertEqual(html.count('<svg '), 1)
-        self.assertIn('medium-replay-r1 (pending)', html)
+        self.assertIn('Traffic · shared left axis', html)
+        self.assertNotIn('right axis', html)
+        self.assertNotIn('medium-replay-r1', html)
         self.assertIn('230.00 B', html)
+        short = matrix_traffic_presentation(records, 'en', case_labels={
+            'light-baseline-r1-run': 'C1 baseline', 'light-sdk-r1-run': 'C2 sdk_light'})
+        self.assertEqual(short['display_chart']['labels'][:2], ['C1 baseline', 'C2 sdk_light'])
+        self.assertEqual([row[0] for row in short['rows'][:2]], ['C1 baseline', 'C2 sdk_light'])
+        self.assertNotIn('sample/s', short['display_chart']['labels'][0])
+        records[0]['model']['scenario_totals'][0]['metrics']['replay'] = {'value': 777, 'status': 'complete'}
+        baseline_observed = matrix_traffic_presentation(records, 'en')
+        self.assertEqual(baseline_observed['rows'][0][-1], '777.00 B')
+        self.assertIsNone(baseline_observed['display_chart']['series'][4]['values'][0])
+        self.assertNotIn('baseline-r1 · Replay:', render_matrix_report(records, 'en'))
         records[0]['model']['scenario_totals'][0]['metrics']['uid']['value'] = 1348908
-        svg = render_matrix_report(records, pending, 'en').split('<svg ', 1)[1].split('</svg>', 1)[0]
-        self.assertIn(' MiB', svg)
+        svg = render_matrix_report(records, 'en').split('<svg ', 1)[1].split('</svg>', 1)[0]
+        self.assertIn(' MB', svg)
         self.assertNotIn('bytes', svg)
+
+    def test_matrix_uid_delta_uses_validated_pair_and_shared_axis(self):
+        from report_presentation import matrix_traffic_bar
+
+        def record(identifier, scenario, uid):
+            return {'run_id': identifier, 'scenario': scenario,
+                    'model': {'scenario_totals': [{'case_id': identifier, 'scenario': scenario,
+                              'metrics': {'uid': {'value': uid, 'status': 'complete'},
+                                          'rum': {'value': 500, 'status': 'complete'}}}]}}
+
+        records = [record('base', 'baseline', 1000), record('other', 'baseline', 9000),
+                   record('sdk', 'sdk_light', 1500)]
+        pairs = {'sdk': {'eligible': True, 'baseline_run_id': 'base'}}
+        view = matrix_traffic_presentation(records, 'en', baseline_pairs=pairs)
+        spec = view['display_chart']
+        self.assertEqual(spec['series'][1]['values'], [None, None, 500])
+        self.assertEqual(view['rows'][2][3], '+500.00 B')
+        rendered = matrix_traffic_bar(spec)
+        svg = ET.fromstring('<svg' + rendered.split('<svg', 1)[1].split('</svg>', 1)[0] + '</svg>')
+        bars = {rect.find('title').text: rect for rect in svg.findall('rect')}
+        delta = next(rect for title, rect in bars.items() if 'UID Δ vs baseline' in title)
+        rum = next(rect for title, rect in bars.items() if ' · RUM:' in title)
+        uid = next(rect for title, rect in bars.items() if 'sdk · UID:' in title)
+        self.assertEqual(delta.get('height'), rum.get('height'))
+        self.assertEqual(delta.get('y'), rum.get('y'))
+        self.assertLess(float(uid.get('x')), float(delta.get('x')))
+        self.assertLess(float(delta.get('x')), float(rum.get('x')))
+        self.assertNotIn('right axis', rendered)
+
+        # Negative differences extend below zero and retain their signed value.
+        records[2]['model']['scenario_totals'][0]['metrics']['uid']['value'] = 500
+        view = matrix_traffic_presentation(records, 'en', baseline_pairs=pairs)
+        self.assertEqual(view['display_chart']['series'][1]['values'][-1], -500)
+        self.assertEqual(view['rows'][-1][3], '-500.00 B')
+        rendered = matrix_traffic_bar(view['display_chart'])
+        self.assertIn('UID Δ vs baseline: -500.00 B', rendered)
+
+        # Pair eligibility, completeness and baseline identity are required independently.
+        for invalid in ('ineligible', 'missing', 'partial', 'wrong_scenario', 'duplicate'):
+            with self.subTest(invalid=invalid):
+                candidates, links = copy.deepcopy(records), copy.deepcopy(pairs)
+                if invalid == 'ineligible': links['sdk']['eligible'] = False
+                if invalid == 'missing': links['sdk']['baseline_run_id'] = 'absent'
+                if invalid == 'partial': candidates[0]['model']['scenario_totals'][0]['metrics']['uid']['status'] = 'partial'
+                if invalid == 'wrong_scenario': candidates[0]['model']['scenario_totals'][0]['scenario'] = 'sdk_light'
+                if invalid == 'duplicate': candidates.append(copy.deepcopy(candidates[0]))
+                unavailable = matrix_traffic_presentation(candidates, 'en', baseline_pairs=links)
+                self.assertIsNone(unavailable['display_chart']['series'][1]['values'][2])
+                self.assertEqual(unavailable['rows'][2][3], 'N/A')
 
     def test_matrix_traffic_presentation_contract_across_native_and_cocos_hosts(self):
         from report_presentation import sdk_traffic_bar
@@ -357,21 +427,45 @@ class SdkTrafficTests(unittest.TestCase):
                                     'identity': identity, 'scenario': scenario,
                                     'model': {'scenario_totals': [{'case_id': case_id,
                                                                    'scenario': scenario, 'metrics': metrics}]}})
-                pending = [{'matrix_case_id': 'medium-replay-r1', 'scenario': 'sdk_medium',
-                            'case_status': 'pending', 'platform': raw_platform}]
-                view = matrix_traffic_presentation(records, pending, 'en')
-                html = render_matrix_report(records, pending, 'en')
-                svg = html.split('<svg ', 1)[1].split('</svg>', 1)[0]
-                self.assertEqual(html.count('<svg '), 1)
-                self.assertIn('1.29 MiB', svg)
-                self.assertIn('≥ 0.22 MiB', svg)
-                self.assertNotIn('bytes', svg)
+                view = matrix_traffic_presentation(records, 'en')
+                html = render_matrix_report(records, 'en')
+                svgs = [part.split('</svg>', 1)[0] for part in html.split('<svg ')[1:]]
+                self.assertEqual(len(svgs), 1)
+                self.assertIn('1.35 MB', svgs[0])
+                self.assertIn('≥ 232.80 KB', svgs[0])
+                self.assertNotIn('baseline-r1 · Replay:', svgs[0])
+                self.assertTrue(all('bytes' not in svg for svg in svgs))
                 self.assertEqual(view['rows'][1][-1], '≥ 232,804.00 B')
                 self.assertEqual(view['rows'][-1][-1], 'N/A')
-                self.assertIn('medium-replay-r1 (pending)', html)
+                self.assertNotIn('medium-replay-r1', html)
                 self.assertIn('≥ 232,804.00 B', html)
 
-    def test_matrix_traffic_keeps_interleaved_pending_manifest_order(self):
+    def test_traffic_chart_uses_per_value_units_and_spaced_labels(self):
+        from report_presentation import sdk_traffic_bar
+        values = (1, 1500, 1_500_000, 1_500_000_000)
+        spec = {'title': 'Traffic', 'labels': ['case 1', 'case 2'], 'unit': 'bytes',
+                'series': [{'label': label, 'color': '#123456',
+                            'values': [value, None], 'partial': [index == 3, False]}
+                           for index, (label, value) in enumerate(zip(('UID', 'RUM', 'Log', 'Replay'), values))]}
+        html = sdk_traffic_bar(spec)
+        for label in ('1.00 B', '1.50 KB', '1.50 MB', '≥ 1.50 GB'):
+            self.assertIn(label, html)
+        self.assertIn('N/A', html)
+        self.assertNotIn(' bytes', html)
+        bar_x = [float(value) for value in re.findall(
+            r'<rect x="([\d.]+)" y="[\d.]+" width="[\d.]+" height="[\d.]+" rx="2"', html)]
+        self.assertEqual(len(bar_x), 4)
+        self.assertGreaterEqual(min(right - left for left, right in zip(bar_x, bar_x[1:])), 80)
+        sdk_only = {**spec, 'series': spec['series'][1:]}
+        sdk_x = [float(value) for value in re.findall(
+            r'<rect x="([\d.]+)" y="[\d.]+" width="[\d.]+" height="[\d.]+" rx="2"',
+            sdk_traffic_bar(sdk_only))]
+        self.assertGreaterEqual(min(right - left for left, right in zip(sdk_x, sdk_x[1:])), 80)
+        rate = copy.deepcopy(spec)
+        rate['unit'] = 'B/s'
+        self.assertIn('1.50 KB/s', sdk_traffic_bar(rate))
+
+    def test_matrix_traffic_excludes_invalid_and_unexecuted_manifest_cases(self):
         from generate_matrix_report import collect_inputs, summarize
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -392,13 +486,11 @@ class SdkTrafficTests(unittest.TestCase):
             ]}))
             paths, links, planned = collect_inputs([], [manifest])
             summary = summarize(paths, links, planned_excluded=planned)
-            self.assertEqual(summary['traffic_case_order'], {'synthetic-traffic': 1})
-            self.assertNotIn('matrix_order', summary['sdk_traffic'][0])
-            view = matrix_traffic_presentation(
-                summary['sdk_traffic'], summary['pending'], 'en', summary['traffic_case_order'])
-            self.assertEqual([label.split('\n')[-1] for label in view['chart']['labels']],
-                             ['baseline-pending (pending)', 'light-observed',
-                              'medium-pending (pending)'])
+            self.assertEqual(summary['traffic_case_order'], {})
+            self.assertEqual(summary['sdk_traffic'], [])
+            self.assertEqual(len(summary['pending']), 2)
+            self.assertIsNone(matrix_traffic_presentation(
+                summary['sdk_traffic'], 'en', summary['traffic_case_order']))
 
     def test_windows_reject_missing_start_and_cross_run_export(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -137,6 +137,7 @@ def run_case(args, profile, source_environment=None):
     launch_id = str(uuid.uuid4())
     previous_run_id = None
     history_settled = False
+    process_boundary = None
     if not args.fresh_install and not (args.compatibility or args.network_probe):
         apps = installed_apps(args.device)
         if BUNDLE in apps:
@@ -144,7 +145,8 @@ def run_case(args, profile, source_environment=None):
             history = container / 'Library/Application Support/ft-perf'
             # A newly installed host may not have a history directory yet.
             if history.exists():
-                require_settled_history(history)
+                from upload_boundary import prepare_history
+                process_boundary = prepare_history(args, history)
                 summaries = list(history.glob('*/summary.json'))
                 if summaries:
                     previous_run_id = json.loads(max(summaries, key=lambda p: p.stat().st_mtime).read_text())['run_id']
@@ -172,7 +174,7 @@ def run_case(args, profile, source_environment=None):
         environment['SIMCTL_CHILD_FT_PERF_PROCESS_BOUNDARY'] = json.dumps({
             'version': 1, 'policy': 'settled_preserved_process_v1',
             'history_settled': True, 'previous_run_id': previous_run_id,
-            'launch_id': launch_id, 'sdk_storage_retained': True})
+            'sdk_storage_retained': True, **(process_boundary or {}), 'launch_id': launch_id})
     status_path = container / 'Documents' / ('ft-perf-launch-' + launch_id + '.json')
     mode_args = ['--network-probe'] if args.network_probe else ['--compatibility'] if args.compatibility else []
     command('xcrun', 'simctl', 'launch', '--terminate-running-process', args.device, BUNDLE,

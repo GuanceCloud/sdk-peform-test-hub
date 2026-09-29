@@ -35,6 +35,8 @@ def intent_arguments(args, profile, launch_id, environment):
               '--es', 'mode', 'recovery' if getattr(args, 'recover_uploads', False) else args.mode, '--es', 'scenario', args.scenario or 'sdk_light',
               '--es', 'launch_id', launch_id, '--ez', 'allow_destructive', 'false',
               '--ez', 'target_simulator', str(args.target == 'simulator').lower()]
+    if getattr(args, 'process_boundary', None):
+        result += ['--es', 'process_boundary', json.dumps({**args.process_boundary, 'launch_id': launch_id})]
     for key, value in profile['workload'].items():
         result += ['--ei', key, str(value)]
     result += ['--ei', 'baseline_rate_per_second', str(args.baseline_rate)]
@@ -100,10 +102,44 @@ def device_fixture(serial, path):
             adb(serial, 'reverse', '--remove', f'tcp:{port}', allow_failure=True)
 
 
+def prepare_previous_uploads(args):
+    from pending_uploads import apply_policy
+    process = adb(args.device, 'shell', 'pidof', PACKAGE, allow_failure=True).stdout.strip()
+    names = adb(args.device, 'shell', 'ls', '-1t', REMOTE, allow_failure=True).stdout.splitlines()
+    rows = []
+    import re
+    for identifier in reversed(names):
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,159}', identifier):
+            continue
+        raw = adb(args.device, 'shell', 'cat', REMOTE + '/' + identifier + '/run.json', allow_failure=True)
+        if raw.returncode:
+            if re.fullmatch(r'(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9]{8}-[0-9]{6}-[0-9a-f]{6})', identifier):
+                rejected = adb(args.device, 'shell', 'cat', REMOTE + '/' + identifier + '/summary.json', allow_failure=True)
+                rejection = json.loads(rejected.stdout) if not rejected.returncode else {}
+                if rejection.get('run_id') != identifier or rejection.get('execution_started') is not False:
+                    raise RuntimeError('Previous run metadata is incomplete; refusing to replace an active workload')
+            continue
+        run = json.loads(raw.stdout)
+        if not isinstance(run, dict) or run.get('run_id') != identifier:
+            raise RuntimeError('Previous Android run identity mismatch')
+        run['scenario'] = run.get('scenario') or run.get('config', {}).get('scenario')
+        raw = adb(args.device, 'shell', 'cat', REMOTE + '/' + identifier + '/summary.json', allow_failure=True)
+        summary = json.loads(raw.stdout) if not raw.returncode else {}
+        raw = adb(args.device, 'shell', 'cat', REMOTE + '/' + identifier + '/upload-recovery.jsonl', allow_failure=True)
+        attempts = [json.loads(line) for line in raw.stdout.splitlines() if line.strip()] if not raw.returncode else []
+        rows.append((run, summary, attempts))
+    if process and not rows:
+        raise RuntimeError('Test app is running without completed workload evidence; refusing to replace it')
+    boundary = apply_policy(args, rows, recover_uploads)
+    current = adb(args.device, 'shell', 'pidof', PACKAGE, allow_failure=True).stdout.strip()
+    if current:
+        if not process or current != process:
+            raise RuntimeError('App process changed during preflight; refusing to stop it')
+        adb(args.device, 'shell', 'am', 'force-stop', PACKAGE)
+    return boundary
+
+
 def run_case(args, profile, source_environment):
-    # Recheck under the device lock before every launch, including paired rounds.
-    if adb(args.device, 'shell', 'pidof', PACKAGE, allow_failure=True).stdout.strip():
-        raise RuntimeError('Test app is already running; preserve its uploader and finish the current run first')
     identifier = str(uuid.uuid4())
     directory = (args.output or ROOT / 'perf-results/android').resolve() / identifier
     directory.mkdir(parents=True, exist_ok=False)
@@ -111,6 +147,17 @@ def run_case(args, profile, source_environment):
     manifest = {'launch_id': identifier, 'device_id': args.device, 'target': args.target,
                 'mode': args.mode, 'profile': profile, 'status': 'launch_requested'}
     path = directory / 'launch.json'
+    path.write_text(json.dumps(manifest, indent=2))
+    manifest['status'] = 'checking_previous_uploads'
+    path.write_text(json.dumps(manifest, indent=2))
+    try:
+        args.process_boundary = prepare_previous_uploads(args)
+    except (OSError, ValueError, RuntimeError) as error:
+        manifest.update(status='blocked_before_launch', reason=str(error))
+        path.write_text(json.dumps(manifest, indent=2))
+        raise RuntimeError(f'{error}. Pending request retained at {path}') from error
+    manifest['status'] = 'launch_requested'
+    manifest['process_boundary'] = args.process_boundary
     path.write_text(json.dumps(manifest, indent=2))
     # Send shell-quoted extras over stdin, not the host's process argument list.
     command = intent_arguments(args, profile, identifier, source_environment)
@@ -181,6 +228,9 @@ def recover_uploads(args):
     summary = json.loads(adb(args.device, 'shell', 'cat', remote + '/summary.json').stdout)
     if run.get('run_id') != args.run_id or summary.get('run_id') != args.run_id:
         raise RuntimeError('Original run identity mismatch')
+    recorded_pid = (run.get('isolation_evidence') or {}).get('process_id')
+    if recorded_pid is not None and str(recorded_pid) != process_id:
+        raise RuntimeError('Original uploader process exited; cold recovery is unsupported')
     if summary.get('workload_status') != 'completed':
         raise RuntimeError('Upload-only recovery requires a completed measured workload')
     policy = resolve(overrides={key: getattr(args, 'upload_' + option + '_' + suffix)
@@ -193,8 +243,13 @@ def recover_uploads(args):
         request.write_text(json.dumps({'run_id': args.run_id, 'attempt_id': attempt, 'upload_drain': policy}))
         adb(args.device, 'push', str(request), remote + '/upload-recovery-request.json')
     deadline = time.monotonic() + policy['hard_seconds'] + 60
+    from pending_uploads import RecoveryProgress
+    progress = RecoveryProgress(args.run_id, policy['hard_seconds'])
     row = None
     while time.monotonic() < deadline:
+        if adb(args.device, 'shell', 'pidof', PACKAGE, allow_failure=True).stdout.strip() != process_id:
+            raise RuntimeError('Original uploader exited or changed; cold recovery is unsupported')
+        progress.update(lambda: adb(args.device, 'shell', 'tail', '-n', '1', remote + '/upload-recovery-drain.jsonl', allow_failure=True).stdout)
         lines = adb(args.device, 'shell', 'cat', remote + '/upload-recovery.jsonl', allow_failure=True).stdout.splitlines()
         for line in lines:
             try:
@@ -259,9 +314,8 @@ def main(argv=None):
             parser.error('--target does not match the selected Android device')
         args.resolution = resolution
         with device_lock(args.device):
-            if adb(args.device, 'shell', 'pidof', PACKAGE, allow_failure=True).stdout.strip():
-                raise RuntimeError('Test app is already running; preserve its uploader and finish the current run first')
             if args.app:
+                prepare_previous_uploads(args)
                 adb(args.device, 'install', '-r', str(args.app.resolve()), timeout=120)
             if args.mode == 'compare':
                 from preserved_compare import execute_compare

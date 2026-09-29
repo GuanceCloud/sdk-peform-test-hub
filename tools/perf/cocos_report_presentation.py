@@ -90,22 +90,23 @@ def resource_specs(panel):
 
 def panel_specs(panel, section):
     metrics, targets = panel_data(panel)
-    specs = (stress_chart_data(list(SCENARIOS), metrics, targets) if section == 'stress' else
+    specs = (stress_chart_data(list(SCENARIOS), metrics, targets, scenarios=SCENARIOS) if section == 'stress' else
              frame_specs(panel) if section == 'frames' else resource_specs(panel))
-    missing = [name for name, group in zip(SCENARIOS, panel['selected']) if group is None]
     for spec in specs:
-        spec['context'] = panel['title']
-        spec['labels'] = [f'{name}\n{rate} samples/s' if rate is not None else name
-                          for name, rate in zip(SCENARIOS, targets)]
+        case_names = spec['labels']
+        missing = [name for name, group in zip(SCENARIOS, panel['selected'])
+                   if name in case_names and group is None]
+        spec['labels'] = [f'{identifier} {name}' if identifier else name
+                          for name, identifier in zip(SCENARIOS, panel['identifiers']) if name in case_names]
         if missing:
             spec['note'] += ' Missing or ambiguous matching runs: ' + ', '.join(missing) + '.'
         if spec['title'] == 'SDK Call Group Tail Duration':
             spec['missing_labels'] = [
-                'No matching run' if not g else 'SDK off' if name == 'baseline' else
+                'No matching run' if not g else
                 'Not measured' if (g['conditions'].get('synthetic_fixture') or {}).get('sdk_call_duration') == 'not_modeled' else 'N/A'
-                for name,g in zip(SCENARIOS,panel['selected'])]
+                for name,g in zip(SCENARIOS,panel['selected']) if name in case_names]
             if 'Not measured' in spec['missing_labels']:
-                spec['note'] = 'Not measured: mock SDK calls do not advance the synthetic clock. SDK-off baseline is not applicable. No real SDK latency conclusion is available.'
+                spec['note'] = 'Not measured: mock SDK calls do not advance the synthetic clock. No real SDK latency conclusion is available.'
     return specs
 
 
@@ -221,7 +222,8 @@ def timeline_grid(rows, native):
         elif spec['title'] == 'Workload HTTP Network':
             spec['note'] = 'Cocos iOS workload HTTP byte counters are not currently collected. Missing data stays N/A.'
         spec['note'] += ' Recorded measured samples only. Missing metrics remain N/A. Curves break at run boundaries.'
-        unit, factor = chart_unit(spec['unit'], [row[s['key']]*s['scale'] for row in rows for s in spec['series'] if finite(row.get(s['key']))])
+        unit, factor = ((spec['unit'], 1) if spec['unit'] in (' B', ' B/s') else
+                        chart_unit(spec['unit'], [row[s['key']]*s['scale'] for row in rows for s in spec['series'] if finite(row.get(s['key']))]))
         spec['unit'] = unit
         for series in spec['series']:
             series['scale'] *= factor

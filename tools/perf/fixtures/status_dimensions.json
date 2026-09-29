@@ -32,6 +32,56 @@
       "run": {"scenario": "sdk_light"},
       "summary": {"status": "upload_pending", "workload_status": "completed", "delivery_status": "pending", "measurement_status": "exploratory"},
       "workload_validity": {"reasons": ["Measured duration is missing or shorter than requested"]}
+    },
+    "transport_confirmed": {
+      "run": {
+        "run_id": "1234567890000-a1b2c3d4",
+        "platform": "android",
+        "scenario": "sdk_light"
+      },
+      "summary": {
+        "run_id": "1234567890000-a1b2c3d4",
+        "status": "completed",
+        "workload_status": "completed",
+        "measurement_status": "exploratory",
+        "delivery_status": "unknown",
+        "verdict": "inconclusive",
+        "upload_completion": {
+          "version": 4,
+          "run_id": "1234567890000-a1b2c3d4",
+          "policy": "progress_aware_queue_drain_v1",
+          "drain_policy": {
+            "version": 1,
+            "soft_seconds": 120,
+            "step_seconds": 30,
+            "hard_seconds": 300,
+            "sample_seconds": 1,
+            "empty_samples": 3
+          },
+          "status": "queue_empty",
+          "next_round_blocked": false,
+          "producer_closed": true,
+          "consecutive_empty_samples": 3,
+          "queue_coverage": [
+            "aggregate_sdk_database",
+            "replay_resource_files",
+            "inflight_sdk_requests",
+            "producer_workers"
+          ],
+          "queue_snapshot": {
+            "readable": true,
+            "empty": true,
+            "storage_record_count": 0,
+            "replay_pending_file_count": 0,
+            "inflight_request_count": 0,
+            "pending_worker_count": 0,
+            "discard_count": 0,
+            "upload_rejected_count": 0,
+            "upload_success_count": 441,
+            "http_400_count": null
+          }
+        }
+      }
     }
   },
   "expected": {
@@ -42,6 +92,12 @@
     "baseline_pass": {"execution": "completed", "measurement": "valid", "delivery": "not_required", "verdict": "inconclusive"},
     "sdk_not_required": {"execution": "completed", "measurement": "valid", "delivery": "unknown", "verdict": "inconclusive"},
     "interrupted": {"execution": "stopped", "measurement": "invalid", "delivery": "pending", "verdict": "inconclusive"},
-    "invalid_completed": {"execution": "completed", "measurement": "invalid", "delivery": "pending", "verdict": "inconclusive"}
+    "invalid_completed": {"execution": "completed", "measurement": "invalid", "delivery": "pending", "verdict": "inconclusive"},
+    "transport_confirmed": {
+      "execution": "completed",
+      "measurement": "exploratory",
+      "delivery": "confirmed",
+      "verdict": "inconclusive"
+    }
   }
 }

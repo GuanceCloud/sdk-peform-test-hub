@@ -1,6 +1,7 @@
 package com.ft.perftest;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
@@ -24,6 +25,8 @@ import android.widget.Toast;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
@@ -36,10 +39,11 @@ public class MainActivity extends Activity {
     private FrameLayout replayScene;
     private View replayMarker;
     private boolean resumed;
+    private boolean historyCleanupRunning;
     private final Runnable recoveryPoll = new Runnable() {
         @Override public void run() {
             if (resumed) {
-                if (runner != null) runner.pollUploadRecovery();
+                if (runner != null && !historyCleanupRunning) runner.pollUploadRecovery();
                 mainHandler.postDelayed(this, 1000);
             }
         }
@@ -353,18 +357,99 @@ public class MainActivity extends Activity {
     private void showHistory() {
         LinearLayout root = baseLayout();
         root.addView(title("History"));
-        File externalRoot = getExternalFilesDir(null);
-        File resultRoot = externalRoot == null ? null : new File(externalRoot, "ft-perf");
-        File[] runs = resultRoot == null ? null : resultRoot.listFiles(File::isDirectory);
-        if (runs == null || runs.length == 0) {
+        File[] runs = RunStore.history(this);
+        boolean busy = historyCleanupRunning || historyWriterActive();
+        List<File> removable = new ArrayList<>();
+        root.addView(text("Delete removes local results and their exported ZIP. SDK upload data is kept."));
+        if (busy) root.addView(text(historyCleanupRunning ? "Deleting history…"
+                : "History cleanup is unavailable while a test or upload recovery is running."));
+        if (runs.length == 0) {
             root.addView(text("No runs yet"));
         } else {
+            List<String> reasons = new ArrayList<>();
             for (File run : runs) {
-                root.addView(text(run.getName() + "\n" + run.getAbsolutePath()));
+                String reason = RunStore.historyDeletionBlock(this, run);
+                reasons.add(reason);
+                if (reason == null) removable.add(run);
+            }
+            root.addView(text(runs.length + " runs · " + removable.size() + " can be deleted · "
+                    + (runs.length - removable.size()) + " protected"));
+            Button clear = button("Clear deletable history (" + removable.size() + ")",
+                    v -> confirmHistoryDeletion(removable));
+            clear.setEnabled(!busy && !removable.isEmpty());
+            root.addView(clear);
+            for (int index = 0; index < runs.length; index++) {
+                File run = runs[index];
+                String reason = reasons.get(index);
+                root.addView(section(run.getName()));
+                root.addView(text(android.text.format.DateFormat.format("yyyy-MM-dd HH:mm:ss", run.lastModified())
+                        + "\n" + run.getAbsolutePath()));
+                if (reason != null) root.addView(text("Protected: " + reason));
+                Button delete = button("Delete run", v -> {
+                    List<File> selected = new ArrayList<>();
+                    selected.add(run);
+                    confirmHistoryDeletion(selected);
+                });
+                delete.setEnabled(!busy && reason == null);
+                root.addView(delete);
             }
         }
         root.addView(button("Home", v -> showHome()));
         setContent(root);
+    }
+
+    private boolean historyWriterActive() {
+        return runner != null && (runner.isRunning() || runner.isRecoveringUploads());
+    }
+
+    private void confirmHistoryDeletion(List<File> selected) {
+        if (historyCleanupRunning || historyWriterActive()) {
+            Toast.makeText(this, "Wait for the current operation to finish", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        List<File> snapshot = new ArrayList<>(selected);
+        String subject = snapshot.size() == 1 ? "run " + snapshot.get(0).getName() : snapshot.size() + " runs";
+        new AlertDialog.Builder(this)
+                .setTitle("Delete history?")
+                .setMessage("Permanently delete " + subject + " and the corresponding local ZIP exports?"
+                        + "\n\nThis cannot be undone. SDK upload data and protected runs will be kept.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Delete", (dialog, which) -> deleteHistory(snapshot))
+                .show();
+    }
+
+    private void deleteHistory(List<File> selected) {
+        if (historyCleanupRunning || historyWriterActive()) {
+            Toast.makeText(this, "Wait for the current operation to finish", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        historyCleanupRunning = true;
+        showHistory();
+        android.content.Context context = getApplicationContext();
+        new Thread(() -> {
+            int deleted = 0;
+            int failed = 0;
+            String firstError = null;
+            for (File run : selected) {
+                try {
+                    // Recheck persisted upload boundaries after confirmation, before each deletion.
+                    RunStore.deleteHistory(context, run);
+                    deleted++;
+                } catch (Exception error) {
+                    failed++;
+                    if (firstError == null) firstError = error.getMessage();
+                }
+            }
+            final String result = "Deleted " + deleted + " run(s)"
+                    + (failed == 0 ? "" : "; " + failed + " not deleted: " + firstError);
+            mainHandler.post(() -> {
+                historyCleanupRunning = false;
+                latestRunDir = RunStore.latestRunDir(context);
+                if (isDestroyed() || isFinishing()) return;
+                showHistory();
+                Toast.makeText(this, result, Toast.LENGTH_LONG).show();
+            });
+        }, "perf-history-cleanup").start();
     }
 
     private void startSingleRun(String scenario) {
@@ -374,6 +459,10 @@ public class MainActivity extends Activity {
     }
 
     private void startRun(PerfTestRunner.Mode mode) {
+        if (historyCleanupRunning) {
+            Toast.makeText(this, "Wait for history cleanup to finish", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (runner != null && runner.isRunning()) {
             Toast.makeText(this, "A run is already active", Toast.LENGTH_SHORT).show();
             return;
@@ -405,6 +494,7 @@ public class MainActivity extends Activity {
                     statusView.setText("pending".equals(summary.optString("delivery_status"))
                             ? "Workload finished; SDK delivery pending " + runId
                             : "Finished " + runId);
+                    if (summary.has("carryover_warning")) statusView.append("\n" + summary.optString("carryover_warning"));
                     appendLog(summary.toString());
                 });
             }
@@ -421,6 +511,10 @@ public class MainActivity extends Activity {
     }
 
     private void exportLatest() {
+        if (historyCleanupRunning) {
+            Toast.makeText(this, "Wait for history cleanup to finish", Toast.LENGTH_SHORT).show();
+            return;
+        }
         try {
             File run = latestRunDir != null ? latestRunDir : RunStore.latestRunDir(this);
             if (run == null) {
@@ -566,20 +660,21 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(16), dp(8), dp(16), dp(12));
+        panel.setPadding(dp(16), dp(4), dp(16), dp(6));
         TextView caption = text("Same animation for baseline and SDK runs");
         caption.setTextSize(12);
+        caption.setPadding(0, 0, 0, dp(2));
         panel.addView(caption);
         replayScene = new FrameLayout(this);
         replayScene.setBackground(roundedBackground(0xFFE5E7EB, 16));
         panel.addView(replayScene, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(64)));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(40)));
         replayMarker = new View(this);
         replayMarker.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         replayMarker.setBackground(roundedBackground(0xFF0099FF, 9));
         FrameLayout.LayoutParams markerParams = new FrameLayout.LayoutParams(dp(32), dp(32));
         markerParams.leftMargin = dp(12);
-        markerParams.topMargin = dp(16);
+        markerParams.gravity = Gravity.CENTER_VERTICAL;
         replayScene.addView(replayMarker, markerParams);
         screen.addView(panel, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));

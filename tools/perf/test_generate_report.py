@@ -159,10 +159,17 @@ class ReportTests(unittest.TestCase):
             (root / 'sdk_proxy_traffic.json').write_text(json.dumps({
                 'run_id': 'zh-heading-fixture', 'schema_version': 1,
                 'status': 'observed_partial', 'by_channel': {}}))
+            (root / 'sdk_transport_receipts.jsonl').write_text(json.dumps({
+                'run_id': 'zh-heading-fixture', 'response_status': 200,
+                'response_sent': True, 'performance_events': [{
+                    'run_id': 'zh-heading-fixture', 'phase': 'measured',
+                    'measurement': 'log', 'producer': 0, 'index': 1}]}) + '\n')
             generate(root, lang='zh')
             visible = (root / 'report.html').read_text().split('<script', 1)[0]
-            for title in ('上传边界', 'SDK 传输回执', '外部 SDK 代理流量'):
+            for title in ('上传边界', '外部 SDK 代理流量'):
                 self.assertIn(f'<h3>{title}</h3>', visible)
+            self.assertNotIn('SDK 传输回执', visible)
+            self.assertNotIn('sdk_transport', json.loads((root / 'report_summary.json').read_text()))
             self.assertIn('<h2>汇总</h2>', visible)
             self.assertNotIn('<h3>Upload boundary</h3>', visible)
 

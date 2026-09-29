@@ -416,7 +416,7 @@ static id PerfBuildIdentity(void) {
             [self pollUploadRecovery];
         }];
     }
-    NSMutableDictionary *summary = [@{@"run_id":self.store.runID, @"status":self.store.writeError || !settled ? @"failed" : status,
+    NSMutableDictionary *summary = [@{@"run_id":self.store.runID, @"status":self.store.writeError ? @"failed" : (!settled && [status isEqual:@"completed"] ? @"upload_pending" : status),
         @"workload_status":status, @"upload_completion":boundary,
         @"delivery_status":self.hasStartedSDK ? (settled ? @"unknown" : @"pending") : @"not_required",
         @"measurement_status":@"exploratory", @"verdict":@"inconclusive",
@@ -424,6 +424,9 @@ static id PerfBuildIdentity(void) {
         @"stress_generated_count":@(self.generated), @"resource_summary":resources, @"sdk_diagnostics":diagnostics,
         @"performance_eligible":self.metadata[@"performance_eligible"], @"write_error":self.store.writeError ?: NSNull.null,
         @"upload_evidence":self.hasStartedSDK ? (self.queueDrained ? @"queue_empty" : @"unverified_storage_retained") : @"not_required", @"compatibility_total":@(self.compatibility.count)} mutableCopy];
+    if ([self.metadata[@"process_boundary"][@"policy"] isEqual:@"forced_preserved_process_v1"]) {
+        summary[@"carryover_warning"] = @"Previous SDK uploads may affect this run; excluded from isolated overhead and acceptance";
+    }
     for (NSString *state in @[@"passed", @"failed", @"unsupported", @"skipped"]) {
         NSUInteger count = 0; for (NSDictionary *row in self.compatibility) if ([row[@"status"] isEqual:state]) count++;
         summary[[@"compatibility_" stringByAppendingString:state]] = @(count);

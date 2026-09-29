@@ -414,12 +414,14 @@ To run a paired comparison from the repository root, export the runtime SDK
 python3 tools/perf/run.py --platform ios --framework native \
   --target simulator --device '<simulator-UDID>' \
   --mode compare --repetitions 1 \
+  --tiers light \
   --duration-seconds 60 --warmup-seconds 10 --cooldown-seconds 15
 ```
 
-Rebuild the Release host first. One repetition automatically runs baseline at
-20/s, SDK light at 20/s, baseline at 80/s, and SDK medium at 80/s (or the supplied
-light/medium rates). The scheduler records explicit links to each adjacent
+Rebuild the Release host first. This light-only example runs baseline at 20/s and
+SDK light at 20/s. Omit `--tiers light` to run baseline at 20/s, SDK light at
+20/s, baseline at 80/s, and SDK medium at 80/s (or the supplied rates).
+The scheduler records explicit links to each adjacent
 same-load baseline, holds the device lock throughout the comparison, and starts
 a fresh app process for each case. It preserves SDK storage and requires the
 previous history to have settled. Do not add `--fresh-install`.
@@ -1072,15 +1074,14 @@ After exporting a matching run:
 
 ```sh
 python3 tools/perf/ios_perf_transport.py --import-receipts /tmp/ios-perf-receipts.jsonl --run-dir <run_dir>
-python3 tools/perf/generate_report.py <run_dir>
 ```
 
 The importer writes `sdk_transport_receipts.jsonl` only for the matching run's
-measured events. Single-run and matrix reports show this independent evidence.
-No matching receipts means unavailable; a local HTTP 200 sent by the receiver
-does not establish SDK acknowledgement or production backend ingestion, so
-`accepted_count` stays unavailable. The app itself cannot observe this external
-receiver and continues to mark upload evidence unavailable until host import.
+measured events. This optional raw evidence is kept for focused transport
+investigations; performance reports do not count or display receiver receipts.
+A local HTTP 200 sent by the receiver does not establish SDK acknowledgement or
+production backend ingestion. The app itself cannot observe this external
+receiver and does not use its records to confirm upload.
 
 ### External mitmproxy traffic observation for real uploads
 
@@ -1161,8 +1162,10 @@ The exporter writes a companion `.analysis.json` containing full requested and
 effective configuration, per-run metrics, baseline links and source SHA256 hashes.
 Keep it with the DOCX for reproducibility. Individual inputs need an existing
 `baseline_run_id` link (or a previous paired report link); the exporter does not
-guess pairs. It lists excluded runs and returns a nonzero exit code if none are
-valid. The document does not issue G1 acceptance or infer optimal settings.
+guess pairs. Invalid input reasons remain in the companion JSON; the DOCX shows
+only completed workloads with usable measurements and is not produced if none
+qualify. The command returns a nonzero exit code in that case. The document does
+not issue G1 acceptance or infer optimal settings.
 Explicitly completed workloads can contribute exploratory statistics even while
 delivery is pending. Workload completion does not confirm upload; interrupted
 work and failed exports remain excluded. Android's direct Word command now uses
@@ -1259,3 +1262,13 @@ Legacy or mismatched runs remain readable but cannot establish isolated SDK over
 App comparison CPU uses active-core normalization; displayed timings use ms.
 
 Shared requirements: [Result and measurement contract](../docs/standards/performance-project-standard.md#5-result-and-measurement-contract).
+
+### Previous-upload launch policy
+
+Host commands accept `--pending-upload-policy wait|fail|force` (default `wait`) on
+both targets. Wait reuses the original uploader and then continues the requested
+launch. Force requires completed measured work and closed producers, retains SDK
+storage and records carryover in the process boundary. Rebuild the app to consume
+this launch evidence. Completed workloads with unfinished delivery export
+`upload_pending`; write or workload failures remain failures.
+See the [shared policy and limitations](../tools/perf/README.md#starting-after-unfinished-uploads).

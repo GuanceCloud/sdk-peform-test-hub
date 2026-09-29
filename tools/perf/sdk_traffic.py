@@ -9,6 +9,7 @@ from collections import Counter
 from html import escape
 from portable_report_core import weighted_metrics
 from measurement_contract import report_identity, uid_rates
+from report_presentation import traffic_byte_label
 
 CHANNELS = ('log', 'rum', 'replay', 'other')
 
@@ -225,7 +226,7 @@ def evidence_presentation(record, lang):
         if value is not None:
             prefix = '≥ ' if aggregate['status'] == 'partial' else ''
             notes.append(tr('Measured Replay HTTP bodies', '正式测量期 Replay HTTP 正文')
-                         + f' ({window.get("case_id")}): {prefix}{value:,.0f} B = {prefix}{value / 1048576:.6f} MiB; '
+                         + f' ({window.get("case_id")}): {prefix}{value:,.0f} B ({prefix}{traffic_byte_label(value)}); '
                          + tr('completed attempts', '已完成请求') + ': ' + str(replay['completed_attempts']) + '. '
                          + tr('This is observed transport body traffic, not saved-image payload or a compression ratio. It excludes headers and TLS/TCP overhead and does not establish backend ingestion.',
                               '这是已观测的传输正文流量，不是保存的图片载荷或压缩率；不含头部和 TLS/TCP 开销，也不证明服务端入库。'))
@@ -364,8 +365,32 @@ def traffic_totals_chart(model, lang):
                                                  ('log', 'Log', '#059669'), ('replay', 'Replay', '#7c3aed'))]}
 
 
-def matrix_traffic_presentation(records, pending, lang, case_order=None):
-    """Put each measured matrix case on one shared four-channel comparison chart."""
+def traffic_display_charts(chart, scenarios, lang):
+    """Compare shared UID traffic; show SDK body channels only for SDK cases."""
+    def tr(en, zh):
+        return zh if lang == 'zh' else en
+
+    uid = {**chart, 'title': tr('UID traffic across cases', '各用例 UID 流量对比'),
+           'series': chart['series'][:1]}
+    sdk_indices = [index for index, scenario in enumerate(scenarios)
+                   if str(scenario).startswith('sdk_')]
+    if not sdk_indices:
+        return [uid]
+    sdk = {**chart, 'title': tr('SDK HTTP body traffic', 'SDK HTTP 正文流量'),
+           'labels': [chart['labels'][index] for index in sdk_indices],
+           'series': [{**series,
+                       'values': [series['values'][index] for index in sdk_indices],
+                       'partial': [series.get('partial', [False] * len(chart['labels']))[index]
+                                   for index in sdk_indices]}
+                      for series in chart['series'][1:]],
+           'note': chart['note'] + ' ' + tr(
+               'SDK-off baselines are omitted from this SDK-channel chart; their raw evidence remains in the table.',
+               'SDK 关闭的基线不参与 SDK 通道图；其原始证据仍保留在表格中。')}
+    return [uid, sdk]
+
+
+def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None, baseline_pairs=None):
+    """Project completed cases into one chart while retaining observed table cells."""
     if lang not in ('en', 'zh'):
         raise ValueError('Language must be en or zh')
     if not records:
@@ -375,16 +400,16 @@ def matrix_traffic_presentation(records, pending, lang, case_order=None):
         return zh if lang == 'zh' else en
 
     case_order = case_order or {}
+    case_labels = case_labels or {}
+    baseline_pairs = baseline_pairs or {}
 
-    def label(scenario, rate, replay_enabled, case_id, status=None):
+    def label(scenario, rate, replay_enabled, case_id):
         scenario_name = {'baseline': tr('Baseline', '基线'),
                          'sdk_light': tr('Light', '轻负载'),
                          'sdk_medium': tr('Medium', '中负载')}.get(scenario, str(scenario or tr('Unknown', '未知')))
         rate_label = f'{rate:g} sample/s' if number(rate) else ''
         replay_label = (tr('Replay on', 'Replay 开启') if replay_enabled else tr('Replay off', 'Replay 关闭')) if isinstance(replay_enabled, bool) else ''
         lines = [scenario_name, ' · '.join(part for part in (rate_label, replay_label) if part), str(case_id)]
-        if status == 'pending':
-            lines[-1] += ' (' + tr('pending', '待执行') + ')'
         return '\n'.join(part for part in lines if part)
 
     rows = []
@@ -397,34 +422,45 @@ def matrix_traffic_presentation(records, pending, lang, case_order=None):
             case_id = record.get('matrix_case_id') or group.get('case_id') or record['run_id']
             if len(groups) > 1:
                 case_id = str(case_id) + ' · ' + str(group.get('case_id') or group.get('label'))
-            rows.append({'label': label(group.get('scenario') or record.get('scenario'),
+            scenario = group.get('scenario') or record.get('scenario')
+            short_label = case_labels.get(record['run_id']) if len(groups) == 1 else None
+            rows.append({'label': short_label or label(scenario,
                                          record.get('load_rate_per_second'), record.get('replay_enabled'), case_id),
-                         'case_id': case_id, 'run_id': record['run_id'], 'state': 'observed',
+                         'case_id': case_id, 'scenario': scenario, 'run_id': record['run_id'], 'state': 'observed',
                          'upload_status': (record.get('upload_settlement') or {}).get('status'),
                          'matrix_order': case_order.get(record['run_id'], record.get('matrix_order')),
                          'metrics': group.get('metrics') or {}})
-    represented_platforms = {record.get('identity', {}).get('raw_platform') or
-                             record.get('identity', {}).get('platform') for record in records}
-    for case in pending:
-        if case.get('platform') and case['platform'] not in represented_platforms:
-            continue
-        case_id = case.get('matrix_case_id')
-        if case_id is None:
-            continue
-        rows.append({'label': label(case.get('scenario'), case.get('rate'), case.get('replay_enabled'),
-                                     case_id, 'pending'), 'case_id': case_id, 'run_id': None,
-                     'state': 'pending', 'matrix_order': case.get('matrix_order'), 'metrics': {}})
     if not rows:
         return None
     rows.sort(key=lambda row: row['matrix_order'] if isinstance(row['matrix_order'], int) else float('inf'))
 
+    # Use the report's validated pair, never the adjacent bar or a guessed baseline.
+    # A multi-scenario legacy run cannot supply an unambiguous run-level UID pair.
+    by_run = {}
+    for row in rows:
+        by_run.setdefault(row['run_id'], []).append(row)
+    deltas = []
+    for row in rows:
+        pair = baseline_pairs.get(row['run_id']) or {}
+        references = by_run.get(pair.get('baseline_run_id'), [])
+        delta = None
+        if (str(row['scenario']).startswith('sdk_') and pair.get('eligible') is True
+                and len(by_run[row['run_id']]) == 1 and len(references) == 1
+                and references[0]['scenario'] == 'baseline'):
+            current = row['metrics'].get('uid', {})
+            reference = references[0]['metrics'].get('uid', {})
+            if (current.get('status') == reference.get('status') == 'complete'
+                    and number(current.get('value')) and number(reference.get('value'))):
+                delta = current['value'] - reference['value']
+        deltas.append(delta)
+
     definitions = (('uid', 'UID', '#64748b'), ('rum', 'RUM', '#0891b2'),
                    ('log', 'Log', '#059669'), ('replay', 'Replay', '#7c3aed'))
-    chart = {'title': tr('Matrix traffic comparison: planned cases',
-                         '矩阵流量对比：本次测试用例'),
+    chart = {'title': tr('Matrix traffic evidence: completed cases',
+                         '矩阵流量证据：本次测试用例'),
              'labels': [row['label'] for row in rows], 'unit': 'bytes',
-             'note': tr('Each group is one planned case. Bars use measured-phase TX + RX; the whole-session cards in run details also include warmup and drain. UID is all application traffic; RUM, Log and Replay are SDK HTTP bodies, so these scopes must not be added as an accounting equality. ≥ is a known subtotal; N/A is unavailable or pending, never zero. Pending cases have no measured values.',
-                        '每组对应一个计划用例。柱形为正式测量阶段发送 + 接收；运行明细中的整段会话卡片还包括预热和收尾。UID 是应用整体流量；RUM、Log、Replay 是 SDK HTTP 正文，口径不同，不能相加作等式核对。≥ 表示已知部分；N/A 表示不可用或待执行，不代表零。待执行用例没有测量值。'),
+             'note': tr('All bars use the left byte axis and measured-phase TX + RX. UID Δ vs baseline is this SDK case’s UID minus its validated paired baseline UID; negative differences are retained. Missing pairs or incomplete UID observations give N/A. UID covers application traffic; SDK channels cover HTTP bodies, so their totals are not an accounting equality. SDK channels and UID deltas are shown only for SDK cases. ≥ marks a known subtotal; N/A is unavailable, never zero.',
+                        '所有柱形统一使用左侧字节刻度，均为正式测量阶段发送 + 接收。UID 基线差值 = 当前 SDK 用例 UID − 已验证配对的 baseline UID，保留负值；缺少有效配对或 UID 观测不完整时为 N/A。UID 是应用整体流量，SDK 通道仅统计 HTTP 正文，两者不能相加作等式核对。SDK 通道和差值柱仅展示 SDK 用例。≥ 表示已知部分；N/A 表示不可用，不代表零。'),
              'series': [{'label': name, 'color': color,
                          'values': [row['metrics'].get(key, {}).get('value') for row in rows],
                          'partial': [row['metrics'].get(key, {}).get('status') == 'partial' for row in rows]}
@@ -435,11 +471,31 @@ def matrix_traffic_presentation(records, pending, lang, case_order=None):
         return (('≥ ' if metric.get('status') == 'partial' else '') + f'{value:,.2f} B') if number(value) else 'N/A'
 
     table_rows = [[row['label'].replace('\n', ' / '),
-                   (tr('Pending', '待执行') if row['state'] == 'pending' else tr('Observed', '已观测'))
+                   tr('Observed', '已观测')
                    + (tr('; upload settlement: ', '；上传排空：') + str(row['upload_status']) if row.get('upload_status') else ''),
                    *(cell(row['metrics'].get(key, {})) for key, _, _ in definitions)] for row in rows]
-    return {'chart': chart,
-            'headers': [tr('Case', '用例'), tr('State', '状态'), 'UID', 'RUM', 'Log', 'Replay'],
+    for index, cells in enumerate(table_rows):
+        delta = deltas[index]
+        cells.insert(3, f'{delta:+,.2f} B' if delta is not None else 'N/A')
+    display_series = []
+    for index, series in enumerate(chart['series']):
+        omitted = [index > 0 and not str(row['scenario']).startswith('sdk_') for row in rows]
+        display_series.append({**series,
+                               'values': [None if omitted[position] else value
+                                          for position, value in enumerate(series['values'])],
+                               'partial': [False if omitted[position] else partial
+                                           for position, partial in enumerate(series['partial'])],
+                               'not_applicable': omitted})
+    delta_label = tr('UID Δ vs baseline', 'UID 基线差值')
+    display_series.insert(1, {'label': delta_label, 'color': '#ea580c', 'values': deltas,
+                              'signed': True,
+                              'not_applicable': [not str(row['scenario']).startswith('sdk_') for row in rows]})
+    display_chart = {**chart,
+                     'title': tr('UID and SDK HTTP body traffic', 'UID 与 SDK HTTP 正文流量'),
+                     'axis_label': tr('Traffic · shared left axis', '流量 · 统一左轴'),
+                     'series': display_series}
+    return {'chart': chart, 'display_chart': display_chart,
+            'headers': [tr('Case', '用例'), tr('State', '状态'), 'UID', delta_label, 'RUM', 'Log', 'Replay'],
             'rows': table_rows}
 
 
@@ -457,10 +513,13 @@ def uid_network_chart(model, lang):
 
 
 def comparison_charts(model, lang):
-    """One total and one average per measured case; repeats stay independent."""
+    """One SDK total and average per measured SDK case; repeats stay independent."""
     def tr(en, zh):
         return zh if lang == 'zh' else en
-    windows = [window for window in model['windows'] if window.get('phase') == 'measured']
+    sdk_case_ids = {group.get('case_id') for group in model.get('scenario_totals', [])
+                    if str(group.get('scenario')).startswith('sdk_') and group.get('case_id') is not None}
+    windows = [window for window in model['windows']
+               if window.get('phase') == 'measured' and window.get('case_id') in sdk_case_ids]
     labels, aggregates = [], []
     for window in windows:
         case = str(window['case_id'])
@@ -492,12 +551,7 @@ def aggregate_presentation(window, lang):
     def quantity(value, rate=False):
         if not number(value):
             return 'N/A'
-        units = ('B', 'KiB', 'MiB', 'GiB')
-        index = 0
-        while value >= 1024 and index < len(units) - 1:
-            value /= 1024
-            index += 1
-        return f'{value:,.2f} {units[index]}' + ('/s' if rate else '')
+        return traffic_byte_label(value, rate)
     aggregate = window['aggregate']
     prefix = '≥ ' if aggregate['status'] == 'partial' else ''
     status = {'partial': tr('Partial observation; known subtotal', '数据不完整，仅为已知部分'),
@@ -596,21 +650,30 @@ def traffic_title(record, lang):
     return target + (' SDK 传输流量：' if lang == 'zh' else ' SDK transport traffic: ') + run_label
 
 
-def render_matrix_report(records, pending, lang, case_order=None):
-    """Show all planned matrix cases together before their individual evidence."""
-    from report_presentation import sdk_traffic_bar
-    view = matrix_traffic_presentation(records, pending, lang, case_order)
+def render_matrix_report(records, lang, case_order=None, *, part='all', case_labels=None, baseline_pairs=None):
+    """Show completed matrix cases together before their individual evidence."""
+    from report_presentation import matrix_traffic_bar
+    view = matrix_traffic_presentation(records, lang, case_order, case_labels, baseline_pairs)
     if view is None:
         return ''
+    if part not in ('all', 'chart', 'table'):
+        raise ValueError('part must be all, chart, or table')
     chart = view['chart']
-    return ('<div id="sdk-traffic-matrix"><h3>' + escape(chart['title']) + '</h3>'
-            + '<div class="chart-grid sdk-traffic-charts">' + sdk_traffic_bar(chart) + '</div>'
-            + '<div class="scroll"><table><thead><tr>'
+    chart_html = matrix_traffic_bar(view['display_chart'])
+    table_html = ('<div class="scroll"><table><thead><tr>'
             + ''.join('<th>' + escape(header) + '</th>' for header in view['headers'])
             + '</tr></thead><tbody>'
             + ''.join('<tr>' + ''.join('<td>' + escape(cell) + '</td>' for cell in row) + '</tr>'
                       for row in view['rows'])
-            + '</tbody></table></div></div>')
+            + '</tbody></table></div>')
+    if part == 'chart':
+        return chart_html.replace('<div class="chart-card">',
+                                  '<div id="sdk-traffic-matrix" class="chart-card">', 1)
+    heading = '<h3>' + escape(chart['title']) + '</h3>'
+    if part == 'table':
+        return '<div id="sdk-traffic-matrix-evidence">' + heading + table_html + '</div>'
+    return ('<div id="sdk-traffic-matrix">' + heading
+            + '<div class="chart-grid">' + chart_html + '</div>' + table_html + '</div>')
 
 
 def render_report(record, lang, *, include_charts=True):

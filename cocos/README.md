@@ -342,7 +342,7 @@ these dependencies after the official SDK installer generates its bridge copies:
 | Native dependency | Pinned version |
 | --- | --- |
 | iOS GuanceSDK Agent / FTSessionReplay / Diagnostics | `1.6.8-alpha.8` |
-| Android ft-sdk | `1.7.6-alpha07` |
+| Android ft-sdk | `1.7.6-alpha08` |
 | Android ft-session-replay | `0.1.9-alpha06` |
 | Android ft-native | `1.1.3-alpha02` |
 | Android ft-diagnostics / ft-diagnostics-api | `0.1.0-alpha01` |
@@ -434,7 +434,7 @@ Run Android on the selected existing device or emulator:
 python3 tools/perf/run.py \
   --platform android --framework cocos --target simulator \
   --device "$ANDROID_SERIAL" --app <path-to-integrated.apk> \
-  --profile cocos/configs/runner-android.json --mode compare --repetitions 1
+  --profile cocos/configs/runner-android.json --mode compare --tiers light --repetitions 1
 ```
 
 Run iOS after the other virtual device has stopped, on one existing booted
@@ -444,8 +444,11 @@ simulator with a matching ARM64 build:
 python3 tools/perf/run.py \
   --platform ios --framework cocos --target simulator \
   --device "$IOS_SIMULATOR_UDID" --app <path-to-iphonesimulator.app> \
-  --profile cocos/configs/runner-ios.json --mode compare --repetitions 1
+  --profile cocos/configs/runner-ios.json --mode compare --tiers light --repetitions 1
 ```
+
+`--tiers light` selects the baseline, SDK Replay-off control, and SDK Replay-on
+cases at light load. Omit it to run both light and medium tiers.
 
 Use `--target device` and a signed `iphoneos` app for physical iOS. Add
 `--ios-gate <verified-ios-gate.json>` when verified acceptance evidence is
@@ -825,3 +828,13 @@ still included in privacy-region discovery; merely setting `active=false` can
 mask unrelated game content. Detachment protects private values without disabling
 SDK privacy masking. Automated players call the same game commands as touch
 input but do not fabricate OS touch events or claim Replay pointer gestures.
+
+### Previous-upload launch policy
+
+Cocos host commands accept `--pending-upload-policy wait|fail|force` (default
+`wait`) on Android and both iOS targets. Supported comparison cases use the same
+pre-launch gate. Force requires completed work and closed producers; storage stays
+in place and the staged profile records affected prior run IDs. Rebuild the Creator
+host for the updated process-boundary validator. Missing or active workload
+history still blocks a launch.
+See the [shared policy and limitations](../tools/perf/README.md#starting-after-unfinished-uploads).

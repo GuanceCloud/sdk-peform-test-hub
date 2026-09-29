@@ -42,10 +42,10 @@ class CocosRunTests(unittest.TestCase):
             self.assertTrue(all(case['status'] == 'pending' for case in matrix['cases']))
 
             wrong_mode = subprocess.run(command[:command.index('--mode')] +
-                                        ['--mode', 'compare', '--tiers', 'light'],
+                                        ['--mode', 'single', '--tiers', 'light'],
                                         capture_output=True, text=True)
             self.assertNotEqual(wrong_mode.returncode, 0)
-            self.assertIn('--tiers requires --mode matrix', wrong_mode.stderr)
+            self.assertIn('--tiers requires --mode compare or Cocos matrix', wrong_mode.stderr)
 
     def test_full_comparison_is_a_mode_flag_on_the_generic_runner(self):
         args = runner.parser().parse_args(['--platform', 'android', '--full-comparison'])

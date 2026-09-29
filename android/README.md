@@ -154,7 +154,12 @@ The home screen provides these actions:
 - `Run Compatibility`: runs the functional compatibility cases in one run.
 - `Configuration`: configures upload endpoints, RUM app ID, duration, workload
   rates, Log/Trace sampling rates, thread count, and SDK module switches.
-- `History`: shows run directories stored on the device.
+- `History`: lists device runs newest first, with single-run deletion and
+  `Clear deletable history` after confirmation. Cleanup removes only selected run
+  directories and their matching ZIP exports. Active tests/recovery disable cleanup;
+  pending uploads and unreadable or unverified run state remain protected with a
+  visible reason. SDK storage and persistent upload-boundary markers are retained.
+  Deletion runs off the UI thread and refreshes the latest-run export target.
 - `Export Latest Zip`: exports the latest run result as a ZIP file.
 
 Destructive Crash/ANR triggers are disabled by default. Enable
@@ -178,7 +183,7 @@ different UI workload.
 For reproducible cross-platform runs, prefer the [shared entry point](../tools/perf/README.md).
 It supports `--platform android --framework native` with the same single workload,
 duration, warmup, rates, thread count and sampling percentage arguments as iOS.
-Host `--mode compare` runs on one explicitly selected existing device. Each
+Host `--mode compare` runs on one explicitly selected existing device. By default, each
 repetition executes baseline at light load, SDK light, baseline at medium load,
 and SDK medium, with a new App process for each case and the same installation
 and SDK storage. The shared scheduler links each SDK case to its same-load
@@ -217,16 +222,24 @@ comparison output directory and rerun complete pairs.
 From the repository root, with the matching local environment already loaded:
 
 ```sh
-# Set DEVICE_SERIAL to the existing device shown by adb devices.
+# Set DEVICE_SERIAL to the existing device shown by adb devices. Recovery requires
+# the original uploader still running in that same app process.
 python3 tools/perf/run.py --platform android --framework native \
-  --target simulator --device "$DEVICE_SERIAL" --recover-uploads \
+  --target simulator --device "$DEVICE_SERIAL" \
+  --mode recover-uploads --run-id <original-run-id> \
   --output perf-results/android/recovery-session
 
 python3 tools/perf/run.py --platform android --framework native \
-  --target simulator --device "$DEVICE_SERIAL" --mode compare --repetitions 1 \
+  --target simulator --device "$DEVICE_SERIAL" \
+  --profile android/configs/native-uncompressed.json \
+  --mode compare --repetitions 1 \
+  --tiers light \
   --duration-seconds 60 --warmup-seconds 10 \
   --output perf-results/android/compare-session
 ```
+
+`--tiers light` limits this example to baseline and SDK light at the same rate.
+Omit it to retain the default light and medium pairs.
 
 Use `--target device` for physical devices. Supply the rebuilt APK through `--app`
 when updating an idle installation. A running App is never replaced automatically.
@@ -377,7 +390,7 @@ tools/perf/pull_perf_run.sh -s <device_serial> <run_id> ./perf-results
 ### SDK transport traffic
 
 The host enables `ft-diagnostics` and `ft-diagnostics-api` `0.1.0-alpha01`, with
-`ft-sdk` `1.7.6-alpha07` and Replay `0.1.9-alpha06`. `SdkTrafficMonitor` starts on
+`ft-sdk` `1.7.6-alpha08` and Replay `0.1.9-alpha06`. `SdkTrafficMonitor` starts on
 the runner thread before SDK initialization, remains active for the run, and
 stops/exports before run completion. Stop and failure paths also close the
 collector. It does not flush, delete, or acknowledge SDK business data. Diagnostic
@@ -616,16 +629,29 @@ workload semantics and must not be formally paired with historical synchronous
 runs. Production counts remain bounded when a device or endpoint cannot sustain
 the requested load; a configured target alone does not establish delivered load.
 
-### Pinned SDK compressed-upload limitation
+### Compressed-upload fix and legacy workaround
 
-The current `ft-sdk 1.7.6-alpha07` diagnostic network interceptor flushes a sink
+The previous `ft-sdk 1.7.6-alpha07` diagnostic network interceptor flushes a sink
 that the compressed request body has already closed. Live inspection observed
 `IllegalStateException` in `okio.RealBufferedSink.flush` and SDK response code
 11000 instead of a transport response. Repeated flushes cannot repair that request.
 
-`android/configs/native-uncompressed.json` explicitly disables intake compression
-for diagnostic comparison runs; all other defaults match `native-default.json`.
-Pass it with `--profile` for both recovery and comparison when using this pinned
-combination. Reports retain the requested/applied setting and display a visible
-uncompressed-configuration limitation. This is a workaround, not a fix to the SDK
-or evidence that its default compressed configuration passes.
+The host now pins `ft-sdk 1.7.6-alpha08`, which includes the sink-lifecycle fix.
+Use `android/configs/native-default.json` to manually verify the default compressed
+configuration. A dependency update or successful build does not establish device
+upload settlement or backend ingestion; retain the new run's diagnostic evidence.
+
+`android/configs/native-uncompressed.json` remains available for explicit
+uncompressed diagnostic comparisons; all other defaults match `native-default.json`.
+Reports retain the requested/applied setting and display a visible
+uncompressed-configuration limitation. This changes the measurement conditions and
+is no longer the default workaround for the pinned SDK.
+
+### Previous-upload launch policy
+
+Host commands accept `--pending-upload-policy wait|fail|force` (default `wait`).
+Wait recovers the retained uploader before launching; force requires a completed
+workload and closed producers, preserves disk caches, and labels the next run as
+possibly affected by carryover. Active measured work cannot be forced. Rebuild the
+APK for the native boundary check and new `upload_pending` completion status.
+See the [shared policy and limitations](../tools/perf/README.md#starting-after-unfinished-uploads).

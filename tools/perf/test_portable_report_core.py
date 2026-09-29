@@ -77,7 +77,7 @@ class PortableReportCoreTests(unittest.TestCase):
         actual = status_dimensions(fixture['cases'])
         for case_id, expected in fixture['expected'].items():
             self.assertEqual({key: actual[case_id][key] for key in expected}, expected)
-        self.assertIn('whole-round completion adapter unavailable',
+        self.assertIn('verified SDK upload and queue evidence missing',
                       actual['unproved_pass']['sources']['delivery'])
         self.assertIn('threshold version alone', actual['baseline_pass']['sources']['verdict'])
 
@@ -93,6 +93,76 @@ class PortableReportCoreTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             report_status(fixture['inputs']['complete_without_thresholds']['cases'],
                           planned_count=2, excluded_count=1, analysis_ready=True)
+
+    def test_transport_acceptance_requires_complete_matching_evidence(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/status_dimensions.json').read_text())
+        source = fixture['cases']['transport_confirmed']
+        cases = {'valid': copy.deepcopy(source)}
+        changes = [
+            ('run', 'run_id', 'other'), ('summary', 'run_id', 'other'),
+            ('boundary', 'run_id', 'other'), ('boundary', 'status', 'timeout'),
+            ('boundary', 'next_round_blocked', True), ('boundary', 'producer_closed', False),
+            ('boundary', 'consecutive_empty_samples', 2), ('boundary', 'version', 99),
+            ('boundary', 'queue_coverage', ['aggregate_sdk_database']),
+            ('policy', 'empty_samples', 4), ('policy', 'hard_seconds', 1),
+        ]
+        changes += [('queues', key, value) for key, value in (
+            ('readable', False), ('empty', False), ('storage_record_count', 1),
+            ('pending_worker_count', 1), ('inflight_request_count', 1),
+            ('replay_pending_file_count', 1), ('discard_count', 1),
+            ('upload_rejected_count', 1), ('http_400_count', 1),
+            ('upload_success_count', None), ('upload_success_count', 0),
+            ('upload_success_count', True), ('upload_success_count', '441'),
+            ('upload_success_count', 0.5))]
+        for index, (scope, field, value) in enumerate(changes):
+            item = copy.deepcopy(source)
+            boundary = item['summary']['upload_completion']
+            {'run': item['run'], 'summary': item['summary'], 'boundary': boundary,
+             'policy': boundary['drain_policy'], 'queues': boundary['queue_snapshot']}[scope][field] = value
+            cases[str(index)] = item
+        retried = copy.deepcopy(source)
+        retried['summary']['upload_completion']['queue_snapshot']['upload_failure_count'] = 3
+        cases['retried'] = retried
+        baseline = copy.deepcopy(source)
+        baseline['run']['scenario'] = 'baseline'
+        baseline['summary']['delivery_status'] = 'not_required'
+        cases['baseline'] = baseline
+        for name, status in status_dimensions(cases).items():
+            expected = 'confirmed' if name in ('valid', 'retried') else 'not_required' if name == 'baseline' else 'unknown'
+            self.assertEqual(status['delivery'], expected, name)
+            self.assertEqual(status['verdict'], 'inconclusive', name)
+
+    def test_transport_boundary_v3_and_native_js_use_same_evidence(self):
+        from portable_report_core import invoke
+        fixture = json.loads((Path(__file__).parent / 'fixtures/status_dimensions.json').read_text())
+        cases = {}
+        for platform in ('android', 'ios', 'cocos'):
+            for version in (3, 4):
+                item = copy.deepcopy(fixture['cases']['transport_confirmed'])
+                item['run'].update(platform=platform, native_platform='ios')
+                boundary = item['summary']['upload_completion']
+                queues = boundary['queue_snapshot']
+                if platform != 'android':
+                    queues['database_record_count'] = queues.pop('storage_record_count')
+                    queues['http_400_count'] = 0
+                if version == 3:
+                    boundary.update(version=3, policy='preserved_storage_queue_drain_v1')
+                    queues['upload_failure_count'] = 0
+                cases[f'{platform}-{version}'] = item
+        portable = status_dimensions(cases)
+        native = invoke({'operation': 'status_dimensions', 'cases': cases}, cases)
+        self.assertEqual(portable, native)
+        self.assertTrue(all(item['delivery'] == 'confirmed' for item in portable.values()))
+
+    def test_status_boundary_adapter_omits_private_fields(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/status_dimensions.json').read_text())
+        item = fixture['cases']['transport_confirmed']
+        boundary = item['summary']['upload_completion']
+        for row in (item['run'], item['summary'], boundary, boundary['queue_snapshot']):
+            row['private_token'] = 'private-status-marker'
+        with patch('portable_report_core.invoke', return_value={'run': {}}) as invoke:
+            status_dimensions({'run': item})
+        self.assertNotIn('private-status-marker', json.dumps(invoke.call_args.args[0]))
 
     def test_parent_status_adapter_sends_only_normalized_statuses(self):
         case = {'execution': 'completed', 'measurement': 'valid', 'delivery': 'not_required',

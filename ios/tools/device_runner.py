@@ -26,7 +26,7 @@ RUN_ID=re.compile(r'\d{13}-(?:comparison-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-
 RUNTIME_KEYS=('FT_PERF_DATAKIT_URL','FT_PERF_DATAWAY_URL','FT_PERF_CLIENT_TOKEN','FT_PERF_RUM_APP_ID',
               'FT_PERF_HTTP_URL','FT_PERF_HTTP_WORKLOAD_ID','FT_PERF_MATRIX_CASE_ID','FT_PERF_BASELINE_RUN_ID',
               'FT_PERF_UPLOAD_SOFT_SECONDS','FT_PERF_UPLOAD_STEP_SECONDS','FT_PERF_UPLOAD_HARD_SECONDS',
-              'FT_PERF_UPLOAD_SAMPLE_SECONDS','FT_PERF_UPLOAD_EMPTY_SAMPLES')
+              'FT_PERF_UPLOAD_SAMPLE_SECONDS','FT_PERF_UPLOAD_EMPTY_SAMPLES','FT_PERF_PROCESS_BOUNDARY')
 TERMINAL=('completed','failed','stopped','interrupted','upload_pending')
 
 
@@ -204,6 +204,7 @@ def collect(core,manifest,path,wait_seconds,poll_seconds=3):
 def start(core,args,manifest,path,profile,runtime_environment=None):
     device=args.device
     select_device(core.call('list','devices'),device);check_app(args.app)
+    process_boundary = None
     if not args.fresh_install and not (args.compatibility or args.network_probe):
         result=core.call('device','info','apps','--device',device,'--bundle-id',BUNDLE)
         apps=result.get('apps')
@@ -212,7 +213,8 @@ def start(core,args,manifest,path,profile,runtime_environment=None):
         if apps:
             history=path.parent/'history-before-launch'
             core.transfer('from',device,'Library/Application Support/ft-perf',history)
-            try:require_settled_history(history)
+            from upload_boundary import prepare_history
+            try:process_boundary = prepare_history(args, history)
             except RuntimeError as error:raise DeviceError(str(error)) from error
     if args.fresh_install:
         result=core.call('device','info','apps','--device',device,'--bundle-id',BUNDLE)
@@ -233,6 +235,12 @@ def start(core,args,manifest,path,profile,runtime_environment=None):
     # Persist this phase before launching: an uncertain launch response must never
     # authorize another launch, install or cache reset on resume.
     manifest['phase']='launch_requested';save(path,manifest)
+    runtime_environment = dict(os.environ if runtime_environment is None else runtime_environment)
+    if process_boundary is not None:
+        process_boundary['launch_id'] = manifest['launch_id']
+        runtime_environment['FT_PERF_PROCESS_BOUNDARY'] = json.dumps(process_boundary)
+        manifest['process_boundary'] = process_boundary
+        save(path, manifest)
     core.call('device','process','launch','--device',device,'--terminate-existing',BUNDLE,
               '--config-document',filename,'--scenario',args.scenario,'--baseline-rate',str(args.baseline_rate),'--autostart',*mode,
               env=launch_environment(os.environ if runtime_environment is None else runtime_environment,manifest['launch_id'],args.fresh_install))
