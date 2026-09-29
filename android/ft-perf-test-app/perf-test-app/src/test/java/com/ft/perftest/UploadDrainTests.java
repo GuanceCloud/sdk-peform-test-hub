@@ -9,7 +9,12 @@ import com.ft.sdk.sessionreplay.internal.recorder.SessionReplayRecorder;
 import com.ft.sdk.sessionreplay.internal.async.RecordedDataQueueHandler;
 import com.ft.sdk.sessionreplay.internal.storage.ConsentAwareStorage;
 import java.util.Collection;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.Assert.*;
 
@@ -39,6 +44,53 @@ public class UploadDrainTests {
             NativeUploadDrain.policy(120, 30, 119, 1, 3);
             fail("Hard limit below soft limit must be rejected");
         } catch (IllegalArgumentException expected) { }
+    }
+
+    @Test public void sdkUploadProgressRemainsObservableWhileProducerBarrierIsBusy() throws Exception {
+        JSONObject counters = new JSONObject().put("rum.upload_end.success", 2)
+                .put("log.upload_end.success", 1).put("other.upload_end.success", 7);
+        JSONObject diagnostics = new JSONObject().put("incomplete", false)
+                .put("omitted_records", 0).put("last_error", JSONObject.NULL)
+                .put("counters", counters);
+        long before = NativeUploadDrain.successfulSdkUploads(diagnostics);
+        assertEquals(3, before);
+        counters.put("other.upload_end.success", 8);
+        assertEquals(before, NativeUploadDrain.successfulSdkUploads(diagnostics));
+        counters.put("rum.upload_end.success", 3);
+        assertTrue(NativeUploadDrain.successfulSdkUploads(diagnostics) > before);
+        assertTrue(NativeUploadDrain.progressAllowsExtension(120000, 30000, 300000, 110000));
+
+        diagnostics.put("omitted_records", 1);
+        try {
+            NativeUploadDrain.successfulSdkUploads(diagnostics);
+            fail("Incomplete transport diagnostics must not extend observation");
+        } catch (IllegalStateException expected) { }
+    }
+
+    @Test public void timedOutProducerBarrierReusesItsQueuedTicket() throws Exception {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            worker.submit(() -> { release.await(); return null; });
+            Future<?>[] pending = new Future<?>[1];
+            try {
+                NativeUploadDrain.barrier(worker, pending, 0, 10);
+                fail("A blocked producer must time out");
+            } catch (TimeoutException expected) { }
+            Future<?> original = pending[0];
+            try {
+                NativeUploadDrain.barrier(worker, pending, 0, 10);
+                fail("The same blocked producer must still time out");
+            } catch (TimeoutException expected) { }
+            assertSame(original, pending[0]);
+            release.countDown();
+            NativeUploadDrain.barrier(worker, pending, 0, 1000);
+            assertTrue(original.isDone());
+        } finally {
+            release.countDown();
+            worker.shutdownNow();
+            assertTrue(worker.awaitTermination(2, TimeUnit.SECONDS));
+        }
     }
 
     @Test public void uploadAcceptanceRequiresSdkSuccessAndStableEmptyQueues() throws Exception {

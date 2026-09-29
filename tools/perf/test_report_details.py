@@ -27,7 +27,7 @@ def write_fixture(root, identifier, scenario='baseline', rate=20, cpu_offset=0):
     event = {'run_id': identifier, 'scenario': scenario, 'phase': 'complete', 'duration_ms': 1000, 'value': rate,
              'measurement_contract_version': 1, 'log_count': rate if scenario != 'baseline' else 0, 'rum_action_count': 0,
              'rum_resource_count': 0, 'rum_error_count': 0, 'http_success_count': 0, 'http_failure_count': 0,
-             'http_response_body_bytes': 0, 'uploaded_count': None, 'accepted_count': None}
+             'http_response_body_bytes': 0, 'uploaded_count': None}
     for prefix, scope, factor in [('sample_duration', 'producer_iteration_including_http', 10),
                                   ('sdk_api_duration', 'ios_adapter_groups', 2),
                                   ('http_duration', 'request_execution_through_response_body', 8)]:
@@ -208,6 +208,53 @@ class ReportDetailTests(unittest.TestCase):
             self.assertIn('data-lang="en"', html)
             self.assertIn('阶段', html)
             self.assertNotIn('<script>alert', html)
+
+    @unittest.skipUnless(importlib.util.find_spec('docx'), 'python-docx optional Word dependency unavailable')
+    def test_historical_accepted_count_is_ignored_and_uploaded_count_is_preserved(self):
+        from report_details import extra_metrics, network_table
+        from generate_word_report import build_analysis, render_docx
+        from docx import Document
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = write_fixture(root, 'legacy-counts', scenario='sdk_light')
+            stress = path / 'stress.jsonl'
+            event = json.loads(stress.read_text())
+            event.update(uploaded_count=17, accepted_count=13)
+            stress.write_text(json.dumps(event) + '\n')
+            original = stress.read_bytes()
+            metrics = extra_metrics(event, {}, [], 'ios')
+            self.assertEqual(metrics['uploaded_count'], 17)
+            self.assertNotIn('accepted_count', metrics)
+            table = network_table([{'label': 'sdk', **metrics}])
+            self.assertIn('SDK uploaded events', table)
+            self.assertIn('>17</td>', table)
+            self.assertNotIn('SDK accepted events', table)
+            for lang in ('en', 'zh'):
+                generate(path, lang=lang)
+                grouped = summarize([path])
+                for report in ((path / 'report.html').read_text(), render(grouped, [path], lang=lang)):
+                    self.assertIn('SDK uploaded events', report)
+                    self.assertNotIn('SDK accepted events', report)
+                    self.assertNotIn('SDK 接收事件数', report)
+                self.assertEqual(grouped['groups'][0]['metrics']['uploaded_count']['median'], 17)
+                self.assertNotIn('accepted_count', grouped['groups'][0]['metrics'])
+                analysis = build_analysis([path])
+                self.assertEqual(analysis['runs'][0]['metrics']['uploaded_count'], 17)
+                self.assertNotIn('accepted_count', analysis['runs'][0]['metrics'])
+                output = root / ('counts-' + lang + '.docx')
+                render_docx(analysis, output, lang=lang)
+                doc = Document(output)
+                text = '\n'.join([p.text for p in doc.paragraphs] +
+                                 [cell.text for table in doc.tables for row in table.rows for cell in row.cells])
+                self.assertIn('SDK uploaded events' if lang == 'en' else 'SDK 上传事件数', text)
+                uploaded_rows = [row for table in doc.tables for row in table.rows
+                                 if row.cells[0].text == ('SDK uploaded events' if lang == 'en' else 'SDK 上传事件数')]
+                self.assertEqual(uploaded_rows[0].cells[2].text, '17.000')
+                self.assertNotIn('accepted_count', text)
+                self.assertNotIn('SDK accepted events', text)
+                self.assertNotIn('SDK 接收事件数', text)
+            self.assertEqual(stress.read_bytes(), original)
+            self.assertIsNone(extra_metrics({}, {}, [], 'ios')['uploaded_count'])
 
     def test_repeated_means_peaks_counts_and_baseline_rates_stay_separate(self):
         with tempfile.TemporaryDirectory() as temporary:

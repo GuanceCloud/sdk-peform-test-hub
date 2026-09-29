@@ -27,6 +27,119 @@ def snapshot(tx=120, rx=20, attempts=2, samples=2):
 
 
 class SdkTrafficTests(unittest.TestCase):
+    def test_ios_total_network_integrates_rates_and_preserves_scope_and_missing(self):
+        event = {'phase': 'complete', 'scenario': 'sdk_light'}
+        model = {'identity': {'platform': 'ios'}, 'windows': []}
+        samples = [dict(scenario='sdk_light', phase='measured', sample_interval_ms=dt,
+                        network_total_rx_bytes_per_sec=rx, network_total_tx_bytes_per_sec=10,
+                        network_workload_rx_bytes_per_sec=999999)
+                   for dt, rx in ((1000, 100), (3000, 200))]
+        samples.append(dict(samples[0], phase='warmup', network_total_rx_bytes_per_sec=999999))
+        original = copy.deepcopy(samples)
+        def group():
+            return scenario_totals(model, [event], samples, {}, None)[1]
+        result = group()
+        self.assertEqual(result['metrics']['network_total']['value'], 740)
+        self.assertEqual(result['metrics']['network_total']['scope'], 'device_physical_interfaces')
+        self.assertEqual(result['metrics']['network_total']['status'], 'complete')
+        self.assertEqual(result['network_rate']['avg'], 185)
+        self.assertEqual(result['network_rate']['max'], 210)
+        self.assertIsNone(result['metrics']['uid']['value'])
+        self.assertEqual(samples, original)
+        samples[1]['network_total_rx_bytes_per_sec'] = None
+        self.assertEqual(group()['metrics']['network_total']['value'], 110)
+        self.assertEqual(group()['metrics']['network_total']['status'], 'partial')
+        samples[0]['network_total_tx_bytes_per_sec'] = None
+        self.assertIsNone(group()['metrics']['network_total']['value'])
+        samples[0].update(network_total_tx_bytes_per_sec=0, network_total_rx_bytes_per_sec=0)
+        self.assertEqual(group()['metrics']['network_total']['value'], 0)
+
+    def test_cocos_ios_total_uses_contiguous_interfaces_not_cumulative_totals(self):
+        event = {'phase': 'complete', 'scenario': 'sdk_light'}
+        model = {'identity': {'platform': 'ios', 'framework': 'cocos'}, 'windows': []}
+        samples = [dict(run_id='r', scenario='sdk_light', phase=phase, elapsed_ms=ms,
+                        sample_interval_ms=1000, network_device_interfaces={'en0': {'rx': rx, 'tx': tx}})
+                   for phase, ms, rx, tx in (('warmup', 1000, 10000, 20000),
+                                             ('measured', 2000, 10100, 20200),
+                                             ('measured', 3000, 10200, 20500))]
+        def metric(rows):
+            return scenario_totals(model, [event], rows, {}, 'r')[1]['metrics']['network_total']
+        self.assertEqual(metric(samples)['value'], 700)
+        self.assertEqual(metric(samples)['status'], 'complete')
+        for mutation in ('reset', 'interface', 'gap', 'run', 'explicit_missing'):
+            rows = copy.deepcopy(samples)
+            if mutation == 'reset': rows[2]['network_device_interfaces']['en0']['rx'] = 1
+            if mutation == 'interface': rows[2]['network_device_interfaces']['pdp_ip0'] = {'rx': 10, 'tx': 20}
+            if mutation == 'gap': rows[2]['elapsed_ms'] = 4000
+            if mutation == 'run': rows[1]['run_id'] = 'another'
+            if mutation == 'explicit_missing': rows[2]['network_total_rx_bytes_per_sec'] = None
+            with self.subTest(mutation=mutation):
+                self.assertNotEqual(metric(rows)['status'], 'complete')
+                self.assertEqual(metric(rows)['value'], None if mutation == 'run' else 300)
+
+    def test_process_total_does_not_fill_gaps_with_device_traffic(self):
+        event = {'phase': 'complete', 'scenario': 'sdk_light'}
+        model = {'identity': {'platform': 'ios'}, 'windows': []}
+        samples = [dict(scenario='sdk_light', phase='measured', sample_interval_ms=1000,
+                        network_process_rx_bytes_per_sec=rx, network_process_tx_bytes_per_sec=10,
+                        network_total_rx_bytes_per_sec=99999, network_total_tx_bytes_per_sec=99999)
+                   for rx in (20, None)]
+        metric = scenario_totals(model, [event], samples, {}, None)[1]['metrics']['network_total']
+        self.assertEqual((metric['value'], metric['scope'], metric['status']), (30, 'process', 'partial'))
+
+    def test_total_network_pair_rejects_different_scopes(self):
+        records = []
+        for identifier, scenario, value in (('base', 'baseline', 1000), ('sdk', 'sdk_light', 1500)):
+            records.append({'run_id': identifier, 'scenario': scenario,
+                'model': {'scenario_totals': [{'case_id': identifier, 'scenario': scenario,
+                    'metrics': {'network_total': {'value': value, 'status': 'complete',
+                                                  'scope': 'device_physical_interfaces'}}}]}})
+        pairs = {'sdk': {'eligible': True, 'baseline_run_id': 'base'}}
+        view = matrix_traffic_presentation(records, 'zh', baseline_pairs=pairs)
+        self.assertEqual(view['display_chart']['series'][1]['values'], [None, 500])
+        self.assertIn('设备总流量', view['rows'][1][1])
+        self.assertEqual(view['rows'][1][3], '+500.00 B')
+        records[0]['model']['scenario_totals'][0]['metrics']['network_total']['scope'] = 'process'
+        view = matrix_traffic_presentation(records, 'zh', baseline_pairs=pairs)
+        self.assertIsNone(view['display_chart']['series'][1]['values'][1])
+        self.assertEqual(view['rows'][1][3], 'N/A')
+
+    @unittest.skipUnless(importlib.util.find_spec('docx'), 'python-docx unavailable')
+    def test_ios_native_and_cocos_total_network_reaches_html_and_word(self):
+        from test_matrix_report import MatrixReportTests
+        fixture = MatrixReportTests()
+        fixture.setUp()
+        try:
+            for framework in ('native', 'cocos'):
+                def identity(run):
+                    run.update(platform='ios' if framework == 'native' else 'cocos',
+                               native_platform='ios', framework=framework)
+                path = fixture.run_fixture(framework, changes=identity)
+                samples = [dict(run_id=framework, scenario='baseline', phase='measured',
+                                sample_interval_ms=dt, cpu_process_pct_total=10,
+                                network_total_rx_bytes_per_sec=rx, network_total_tx_bytes_per_sec=10)
+                           for dt, rx in ((250, 100), (750, 200))]
+                (path / 'resource_samples.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in samples))
+                for lang in ('en', 'zh'):
+                    output = fixture.root / f'{framework}-{lang}.docx'
+                    commands = [
+                        [str(ROOT / 'tools/perf/generate_report.py'), str(path), '--lang', lang],
+                        [str(ROOT / 'tools/perf/generate_matrix_report.py'), str(path), '--output', str(fixture.root / 'matrix'), '--lang', lang],
+                        [str(ROOT / 'tools/perf/generate_word_report.py'), str(path), '--output', str(output), '--lang', lang]]
+                    for command in commands:
+                        result = subprocess.run([sys.executable, *command], capture_output=True, text=True, timeout=30)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    with ZipFile(output) as archive:
+                        word = ''.join(ET.fromstring(archive.read('word/document.xml')).itertext())
+                    for rendered in ((path / 'report.html').read_text(), (fixture.root / 'matrix/matrix_report.html').read_text(), word):
+                        self.assertIn('185.00 B', rendered)
+                        self.assertIn('设备总流量' if lang == 'zh' else 'Device total', rendered)
+                    analysis = json.loads(output.with_suffix('.analysis.json').read_text())
+                    metric = analysis['sdk_traffic'][0]['model']['scenario_totals'][0]['metrics']['network_total']
+                    self.assertEqual((metric['value'], metric['scope']), (185, 'device_physical_interfaces'))
+        finally:
+            fixture.tearDown()
+
     def test_replay_low_value_and_whole_session_duration_are_distinct(self):
         end = snapshot(tx=229864, rx=2940, attempts=30, samples=30)
         end['counters'] = {key.replace('log.', 'replay.'): value for key, value in end['counters'].items()}
@@ -93,7 +206,7 @@ class SdkTrafficTests(unittest.TestCase):
                             self.assertIsNotNone(match)
                             cards.append(match.group())
                         uid, sdk = cards
-                        self.assertEqual(re.findall(r'</i>([^<]+)</span>', uid), ['UID'])
+                        self.assertEqual(re.findall(r'</i>([^<]+)</span>', uid), ['总网络流量' if lang == 'zh' else 'Total network'])
                         self.assertEqual(re.findall(r'</i>([^<]+)</span>', sdk), ['RUM', 'Log', 'Replay'])
                         for label in ('baseline [r1]', 'light [r1]', 'medium [r1]'):
                             self.assertIn(label, uid)
@@ -101,7 +214,7 @@ class SdkTrafficTests(unittest.TestCase):
                         self.assertIn('light [r1]', sdk)
                         self.assertIn('medium [r1]', sdk)
                         self.assertIn('≥ ', sdk)
-                        self.assertIn('场景 UID 网络' if lang == 'zh' else 'Scenario UID Network', rendered)
+                        self.assertIn('场景总网络流速' if lang == 'zh' else 'Scenario Total Network Rates', rendered)
                         self.assertIn('各测试场景 SDK 平均流速' if lang == 'zh' else 'Average SDK traffic rate by test scenario', rendered)
                         self.assertEqual([g['uid_rate']['avg'] for g in model['scenario_totals']], [250, 500, 750])
                         self.assertEqual([g['uid_rate']['max'] for g in model['scenario_totals']], [300, 600, 900])
@@ -122,7 +235,7 @@ class SdkTrafficTests(unittest.TestCase):
         model['scenario_totals'] = scenario_totals(model, events, samples, {}, None)
         chart = traffic_totals_chart(model, 'zh')
         self.assertEqual(chart['labels'], ['baseline [r1]', 'light [r1]', 'medium [r1]'])
-        self.assertEqual([s['label'] for s in chart['series']], ['UID', 'RUM', 'Log', 'Replay'])
+        self.assertEqual([s['label'] for s in chart['series']], ['总网络流量', 'RUM', 'Log', 'Replay'])
         self.assertEqual(chart['series'][0]['values'], [1000, 2000, 3000])
         self.assertEqual(chart['series'][1]['values'], [None, None, None])
         self.assertEqual(chart['series'][2]['values'], [140, 140, 140])
@@ -321,14 +434,14 @@ class SdkTrafficTests(unittest.TestCase):
                                                            'metrics': metrics}]}})
         view = matrix_traffic_presentation(records, 'en')
         self.assertEqual(len(view['chart']['labels']), 5)
-        self.assertEqual([series['label'] for series in view['chart']['series']], ['UID', 'RUM', 'Log', 'Replay'])
+        self.assertEqual([series['label'] for series in view['chart']['series']], ['Total network', 'RUM', 'Log', 'Replay'])
         self.assertEqual(view['chart']['series'][0]['values'], [1000, 2000, 3000, 4000, 5000])
         self.assertEqual(view['chart']['series'][3]['values'], [None, None, 230, None, None])
         self.assertIn('Baseline', view['chart']['labels'][0])
         self.assertIn('Light', view['chart']['labels'][2])
         self.assertIn('Medium', view['chart']['labels'][4])
         self.assertEqual([series['label'] for series in view['display_chart']['series']],
-                         ['UID', 'UID Δ vs baseline', 'RUM', 'Log', 'Replay'])
+                         ['Total network', 'Total network Δ vs baseline', 'RUM', 'Log', 'Replay'])
         self.assertEqual(len(view['display_chart']['labels']), 5)
         self.assertEqual(view['display_chart']['series'][1]['not_applicable'],
                          [True, False, False, True, False])
@@ -372,9 +485,9 @@ class SdkTrafficTests(unittest.TestCase):
         rendered = matrix_traffic_bar(spec)
         svg = ET.fromstring('<svg' + rendered.split('<svg', 1)[1].split('</svg>', 1)[0] + '</svg>')
         bars = {rect.find('title').text: rect for rect in svg.findall('rect')}
-        delta = next(rect for title, rect in bars.items() if 'UID Δ vs baseline' in title)
+        delta = next(rect for title, rect in bars.items() if 'Total network Δ vs baseline' in title)
         rum = next(rect for title, rect in bars.items() if ' · RUM:' in title)
-        uid = next(rect for title, rect in bars.items() if 'sdk · UID:' in title)
+        uid = next(rect for title, rect in bars.items() if 'sdk · Total network:' in title)
         self.assertEqual(delta.get('height'), rum.get('height'))
         self.assertEqual(delta.get('y'), rum.get('y'))
         self.assertLess(float(uid.get('x')), float(delta.get('x')))
@@ -387,7 +500,7 @@ class SdkTrafficTests(unittest.TestCase):
         self.assertEqual(view['display_chart']['series'][1]['values'][-1], -500)
         self.assertEqual(view['rows'][-1][3], '-500.00 B')
         rendered = matrix_traffic_bar(view['display_chart'])
-        self.assertIn('UID Δ vs baseline: -500.00 B', rendered)
+        self.assertIn('Total network Δ vs baseline: -500.00 B', rendered)
 
         # Pair eligibility, completeness and baseline identity are required independently.
         for invalid in ('ineligible', 'missing', 'partial', 'wrong_scenario', 'duplicate'):

@@ -110,7 +110,7 @@ for (const rate of [20, 80]) test(`200ms asynchronous HTTP sustains ${rate} samp
   assert.ok(row.sample_duration_p95_ns >= 200e6);
   // Old runner waited 200ms and an extra period after every request.
   const serial = 1000/(200+1000/rate); assert.ok(serial < rate*.25);
-  assert.equal(row.accepted_count, null); assert.equal(row.uploaded_count, null);
+  assert.equal(Object.hasOwn(row, 'accepted_count'), false); assert.equal(row.uploaded_count, null);
 });
 test('capacity four rejects excess admissions without growing the pending set', async () => {
   const h = harness(true, { httpDelay: 200 });

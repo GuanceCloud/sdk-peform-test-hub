@@ -92,6 +92,41 @@ class MatrixReportTests(unittest.TestCase):
         self.assertIn('<h4>进程 CPU：全核与单核口径</h4>', visible)
         self.assertNotIn('<h3>SDK Transport Receipts</h3>', visible)
 
+    def test_android_matrix_reads_inner_log_and_marks_missing_file(self):
+        def android(run):
+            run.update(platform='android', native_platform='android')
+
+        present = self.run_fixture('android-log', changes=android)
+        missing = self.run_fixture('android-missing', changes=android)
+        (present / 'sdk-inner.log').write_text('Sync Poll Ready\nSync Success\n')
+        summary = summarize([present, missing])
+        html = render(summary, [present, missing], lang='zh').split('<script', 1)[0]
+        section = html.split('<h3>SDK 内部日志信号</h3>', 1)[1].split('</section>', 1)[0]
+        self.assertIn('android-log', section)
+        self.assertIn('>同步轮询就绪</td>', section)
+        self.assertIn('>同步上传成功</td>', section)
+        self.assertIn('>文件缺失</td>', section)
+        self.assertIn('android-missing', section)
+        self.assertNotIn('当前适配器未记录 Android 式结构化', section)
+
+    def test_environment_cards_keep_long_identity_readable_and_complete(self):
+        digest = 'sha256:' + 'a' * 64
+        path = self.run_fixture('environment', changes=lambda run: run.update(
+            build_identity=digest,
+            device={'model': 'Example <device>', 'release': '12', 'api_level': 31,
+                    'abi': 'arm64-v8a', 'simulator': True, 'cpu_core_count': 2}))
+        report = render(summarize([path]), lang='zh')
+        environment = report.split('id="section-environment"', 1)[1].split('</section>', 1)[0]
+        self.assertIn('class="environment-card"', environment)
+        self.assertIn('>设备完整信息</summary>', environment)
+        self.assertIn('<h4>构建标识</h4><p><code>' + digest + '</code></p>', environment)
+        self.assertIn('Example &lt;device&gt;', environment)
+        self.assertIn('>模拟器</span>', environment)
+        self.assertIn(digest, environment)
+        self.assertNotIn('>完整构建标识</summary>', environment)
+        self.assertNotIn('sha256:' + 'a' * 16 + '…', environment)
+        self.assertNotIn('<th>Device</th>', environment)
+
     def test_report_omits_unexecuted_and_excluded_manifest_entries(self):
         completed = self.run_fixture('completed')
         summary = summarize([completed], planned_excluded=[
@@ -554,16 +589,16 @@ class MatrixReportTests(unittest.TestCase):
 
         actual = render(summary, paths, lang='zh')
         scenario = actual.split('<h3>场景对比</h3>', 1)[1].split('id="section-comparisons"', 1)[0]
-        self.assertLess(scenario.index('<h4>UID 与 SDK HTTP 正文流量</h4>'),
+        self.assertLess(scenario.index('<h4>总网络流量与 SDK HTTP 正文流量</h4>'),
                         scenario.index('<h4>进程 CPU：全核与单核口径</h4>'))
-        traffic = scenario.split('<h4>UID 与 SDK HTTP 正文流量</h4>', 1)[1].split('</svg>', 1)[0]
+        traffic = scenario.split('<h4>总网络流量与 SDK HTTP 正文流量</h4>', 1)[1].split('</svg>', 1)[0]
         self.assertIn('C1 baseline</text>', traffic)
         self.assertIn('C2 sdk_light</text>', traffic)
         self.assertNotIn('sample/s</text>', traffic)
         self.assertNotIn('chart-card-wide', scenario)
         performance = actual.split('id="section-performance"', 1)[1].split('<h3>场景对比</h3>', 1)[0]
         self.assertIn('id="sdk-traffic-matrix-evidence"', performance)
-        self.assertNotIn('<h4>UID 与 SDK HTTP 正文流量</h4>', performance)
+        self.assertNotIn('<h4>总网络流量与 SDK HTTP 正文流量</h4>', performance)
 
     def test_android_stress_labels_use_replay_initialization(self):
         def android(run):

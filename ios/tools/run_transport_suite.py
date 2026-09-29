@@ -85,7 +85,7 @@ def write_report(directory, cases, error=None):
     failed = error or any(case['status'] != 'passed' for case in cases) or len(cases) != len(CASES)
     result = {'schema_version': 1, 'platform': 'ios', 'scope': 'Synthetic Log-only local transport evidence',
               'status': 'failed' if failed else 'passed', 'performance_eligible': False, 'acceptance_status': 'pending',
-              'backend_ingestion': 'unverified', 'radio_offline_behavior': 'unverified', 'cases': cases, 'error': error,
+              'radio_offline_behavior': 'unverified', 'cases': cases, 'error': error,
               'limitations': ['Local 200 means the collector sent a response, not Guance ingestion or proof of SDK acknowledgement.',
                   'Connection reset affects only this test collector; airplane mode, device network transitions, RUM and Replay uploads are not tested.',
                   'A preserved-installation relaunch tests retention across normal SDK shutdown and process replacement; crash persistence is separate.',

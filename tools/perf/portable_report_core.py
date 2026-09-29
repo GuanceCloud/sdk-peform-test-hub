@@ -52,6 +52,23 @@ def invoke(request, keys):
     return response['metrics']
 
 
+def uploaded_events(run, envelope, events, complete_case_count, error=None, legacy_count=None):
+    """Same conservative event-count calculation used by iOS JavaScriptCore."""
+    run_fields = ('run_id', 'platform', 'framework', 'sdk_version', 'scenario')
+    event_fields = ('schema_version', 'session_id', 'event_type', 'channel', 'time_ms',
+                    'count', 'attempt_id', 'status_code', 'outcome', 'transport_error')
+    summary_fields = ('schema_version', 'session_id', 'platform', 'state', 'started_ms',
+                      'updated_ms', 'incomplete', 'omitted_records', 'pending_records',
+                      'in_flight_uploads', 'records', 'last_error', 'counters')
+    summary = envelope.get('summary') or {}
+    selected = {'run': {key: run.get(key) for key in run_fields},
+                'envelope': {key: envelope.get(key) for key in ('run_id', 'schema_version', 'error')},
+                'events': [{key: row.get(key) for key in event_fields} for row in events],
+                'complete_case_count': complete_case_count, 'error': error, 'legacy_count': legacy_count}
+    selected['envelope']['summary'] = {key: summary.get(key) for key in summary_fields}
+    return invoke({'operation': 'uploaded_events', 'input': json_safe(selected)}, ['report'])['report']
+
+
 def weighted_metrics(rows, keys):
     # Send only the fields this operation reads. Reports must not pass arbitrary
     # run metadata, private configuration or credentials to a child process.

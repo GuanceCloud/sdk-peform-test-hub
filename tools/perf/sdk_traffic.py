@@ -342,7 +342,117 @@ def scenario_totals(model, stress, samples, resources, run_id):
                 case_label += ' [r' + str(event['repetition']) + ']'
             result.append({'label': case_label, 'case_id': case_id, 'scenario': scenario,
                            'repetition': event.get('repetition'), 'metrics': metrics, 'uid_rate': uid_rate})
+    # Retain the historical UID fields; the cross-platform projection is additive.
+    for group in result:
+        if (model.get('identity') or {}).get('platform') != 'ios':
+            group['metrics']['network_total'] = {**group['metrics']['uid'], 'scope': 'application_uid',
+                                                 'unit': 'bytes', 'phase': 'measured'}
+            group['network_rate'] = group['uid_rate']
+        else:
+            if group['case_id'] is None or case_counts[group['case_id']] != 1:
+                group['metrics']['network_total'] = unavailable('No unambiguous measured case')
+                group['network_rate'] = unavailable_rate()
+                continue
+            matched = [row for row in samples if row.get('scenario') == group['case_id']
+                       and row.get('phase') == 'measured' and row.get('run_id', run_id) == run_id]
+            metric, rate = ios_total_traffic(samples, matched)
+            group['metrics']['network_total'], group['network_rate'] = metric, rate
     return result
+
+
+def ios_total_traffic(samples, matched):
+    """Integrate recorded interval rates, or contiguous physical-interface counters.
+
+    Select one scope per case. Never fill gaps in process evidence with device or
+    workload traffic, and never sum absolute counters as interval traffic.
+    """
+    process_keys = ('network_process_rx_bytes', 'network_process_tx_bytes',
+                    'network_process_rx_bytes_per_sec', 'network_process_tx_bytes_per_sec',
+                    'network_process_rx_bytes_delta', 'network_process_tx_bytes_delta')
+    process = any(number(row.get(key)) for row in matched for key in process_keys)
+    scope = 'process' if process else 'device_physical_interfaces'
+    prefix = 'network_process' if process else 'network_total'
+    indexed = [{**row, '_traffic_index': index} for index, row in enumerate(samples)]
+    prepared = uid_rates(indexed, prefix) if process else device_network_intervals(indexed)
+    matched_ids = {id(row) for row in matched}
+    indices = {index for index, row in enumerate(samples) if id(row) in matched_ids}
+    selected = [row for row in prepared if row['_traffic_index'] in indices]
+    rates, deltas = [], []
+    for row in selected:
+        dt = row.get('sample_interval_ms')
+        if not number(dt) or dt <= 0:
+            continue
+        values = []
+        for direction in ('rx', 'tx'):
+            key = f'{prefix}_{direction}_bytes'
+            delta = row.get(key + '_delta')
+            rate = row.get(key + '_per_sec')
+            values.append(delta if number(delta) else rate * dt / 1000 if number(rate) else None)
+        if all(number(value) for value in values):
+            total = sum(values)
+            deltas.append((total, dt))
+            rates.append({**row, 'network_bytes_per_second': total * 1000 / dt})
+    coverage = sum(dt for _, dt in deltas)
+    metric = {'value': sum(value for value, _ in deltas) if deltas else None,
+              'status': 'complete' if deltas and len(deltas) == len(selected) else 'partial' if deltas else 'unavailable',
+              'scope': scope, 'unit': 'bytes', 'phase': 'measured', 'coverage_ms': coverage,
+              'sample_count': len(deltas), 'source': 'resource_samples.jsonl ' + prefix,
+              'method': 'sum_interval_rx_tx',
+              'reason': None if deltas and len(deltas) == len(selected) else 'Missing or invalid measured RX/TX intervals'}
+    rate = weighted_metrics(rates, ['network_bytes_per_second'])['network_bytes_per_second']
+    return metric, {**rate, 'scope': scope, 'source': metric['source']}
+
+
+def device_network_intervals(samples):
+    """Cocos iOS exports the same en*/pdp_ip* snapshots as the native iOS host."""
+    result, previous = [], None
+    for row in samples:
+        current = dict(row)
+        dt = row.get('sample_interval_ms')
+        now = row.get('elapsed_ms')
+        before_time = previous.get('elapsed_ms') if previous else None
+        before = previous.get('network_device_interfaces') if previous else None
+        after = row.get('network_device_interfaces')
+        contiguous = (previous is not None and number(dt) and dt > 0
+                      and number(now) and number(before_time) and now > before_time
+                      and abs(now - before_time - dt) <= max(1e-6, dt * 1e-6)
+                      and all(row.get(key) == previous.get(key)
+                              for key in ('run_id', 'scenario', 'case_id', 'repetition')))
+        for direction in ('rx', 'tx'):
+            key = f'network_total_{direction}_bytes_per_sec'
+            if key in row:
+                continue  # Explicit missing native observations also retain precedence.
+            valid = contiguous and isinstance(before, dict) and isinstance(after, dict) and bool(after) and before.keys() == after.keys()
+            changes = []
+            if valid:
+                for name in after:
+                    a = before[name].get(direction) if isinstance(before[name], dict) else None
+                    b = after[name].get(direction) if isinstance(after[name], dict) else None
+                    if not number(a) or not number(b) or b < a:
+                        valid = False
+                        break
+                    changes.append(b - a)
+            current[key] = sum(changes) * 1000 / dt if valid else None
+        result.append(current)
+        previous = row
+    return result
+
+
+def total_metric(metrics):
+    """Legacy saved models used uid for this presentation slot."""
+    return metrics.get('network_total', {**metrics.get('uid', {}), 'scope': 'application_uid'})
+
+
+def traffic_scope_note(lang):
+    return ('总网络流量按实际采集范围展示：Android 为应用 UID；iOS 为设备物理网卡（包含其他应用），有进程计数时使用进程范围。仅同范围的完整观测可计算基线差值；设备差值不代表 SDK 独立开销。'
+            if lang == 'zh' else 'Total network traffic uses the recorded scope: Android application UID; iOS device physical interfaces (including other apps), or process counters when available. Baseline differences require complete observations with matching scopes; device differences are not isolated SDK overhead.')
+
+
+def traffic_scope_label(metric, lang):
+    labels = {'application_uid': ('Application total (UID)', '应用总流量（UID）'),
+              'process': ('Process total', '进程总流量'),
+              'device_physical_interfaces': ('Device total (physical interfaces)', '设备总流量（物理网卡）')}
+    return labels.get(metric.get('scope'), ('Unknown scope', '统计范围未知'))[lang == 'zh']
 
 
 def traffic_totals_chart(model, lang):
@@ -351,26 +461,26 @@ def traffic_totals_chart(model, lang):
     groups = [group for group in model.get('scenario_totals', []) if group.get('case_id') is not None]
     preview_note = ('合成数据预览，仅验证展示，不作为性能结论。' if lang == 'zh' else 'Synthetic preview only; not performance evidence. ') if model.get('synthetic') else ''
     if len(groups) == 1:
-        title = '本次运行流量：UID / RUM / Log / Replay' if lang == 'zh' else 'Traffic in this run: UID / RUM / Log / Replay'
+        title = '本次运行流量：总网络流量 / RUM / Log / Replay' if lang == 'zh' else 'Traffic in this run: Total network / RUM / Log / Replay'
     else:
-        title = '各场景总流量对比：UID / RUM / Log / Replay' if lang == 'zh' else 'Scenario traffic totals: UID / RUM / Log / Replay'
+        title = '各场景总流量对比：总网络流量 / RUM / Log / Replay' if lang == 'zh' else 'Scenario traffic totals: Total network / RUM / Log / Replay'
     return {'title': title,
             'labels': [group['label'] for group in groups], 'unit': 'bytes',
-            'note': preview_note + ('仅展示本次运行实际执行的场景；每组均为正式测量阶段的发送 + 接收。UID 是应用整体网络流量；RUM、Log、Replay 是 SDK HTTP 正文字节，统计范围不同，不能相加后与 UID 作等式对照。SDK 字节按请求完成时刻归属，采样边界也略有差异。≥ 表示仅已知部分，N/A 表示实际执行场景没有有效观测；baseline 未观测到 SDK 字节时保留 N/A。'
-                     if lang == 'zh' else 'Only cases executed in this run are shown. Values are measured-phase TX + RX. UID covers all application UID traffic; RUM, Log and Replay cover SDK HTTP bodies. Their scopes differ and do not form an accounting equality with UID. SDK bytes are completion-attributed and sampling boundaries can differ slightly. ≥ marks a known subtotal; N/A means no usable observation for an executed case, including unobserved baseline SDK bytes.'),
+            'note': preview_note + '; '.join(group['label'] + ': ' + traffic_scope_label(total_metric(group['metrics']), lang) for group in groups) + '. ' + traffic_scope_note(lang) + ' ' + ('仅展示本次运行实际执行的场景；每组均为正式测量阶段的发送 + 接收。总网络流量包含该采集范围内全部收发；RUM、Log、Replay 是 SDK HTTP 正文字节，统计范围不同，不能相加后与总网络流量作等式对照。SDK 字节按请求完成时刻归属，采样边界也略有差异。≥ 表示仅已知部分，N/A 表示实际执行场景没有有效观测；baseline 未观测到 SDK 字节时保留 N/A。'
+                     if lang == 'zh' else 'Only cases executed in this run are shown. Values are measured-phase TX + RX. Total network covers all traffic within the recorded scope; RUM, Log and Replay cover SDK HTTP bodies. Their scopes differ and do not form an accounting equality with total network traffic. SDK bytes are completion-attributed and sampling boundaries can differ slightly. ≥ marks a known subtotal; N/A means no usable observation for an executed case, including unobserved baseline SDK bytes.'),
             'series': [{'label': label, 'color': color,
-                        'values': [group['metrics'][key]['value'] for group in groups],
-                        'partial': [group['metrics'][key]['status'] == 'partial' for group in groups]}
-                       for key, label, color in (('uid', 'UID', '#64748b'), ('rum', 'RUM', '#0891b2'),
+                        'values': [(total_metric(group['metrics']) if key == 'uid' else group['metrics'][key])['value'] for group in groups],
+                        'partial': [(total_metric(group['metrics']) if key == 'uid' else group['metrics'][key])['status'] == 'partial' for group in groups]}
+                       for key, label, color in (('uid', '总网络流量' if lang == 'zh' else 'Total network', '#64748b'), ('rum', 'RUM', '#0891b2'),
                                                  ('log', 'Log', '#059669'), ('replay', 'Replay', '#7c3aed'))]}
 
 
 def traffic_display_charts(chart, scenarios, lang):
-    """Compare shared UID traffic; show SDK body channels only for SDK cases."""
+    """Compare total network traffic; show SDK body channels only for SDK cases."""
     def tr(en, zh):
         return zh if lang == 'zh' else en
 
-    uid = {**chart, 'title': tr('UID traffic across cases', '各用例 UID 流量对比'),
+    uid = {**chart, 'title': tr('Total network traffic across cases', '各用例总网络流量对比'),
            'series': chart['series'][:1]}
     sdk_indices = [index for index, scenario in enumerate(scenarios)
                    if str(scenario).startswith('sdk_')]
@@ -429,7 +539,7 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
                          'case_id': case_id, 'scenario': scenario, 'run_id': record['run_id'], 'state': 'observed',
                          'upload_status': (record.get('upload_settlement') or {}).get('status'),
                          'matrix_order': case_order.get(record['run_id'], record.get('matrix_order')),
-                         'metrics': group.get('metrics') or {}})
+                         'metrics': {**(group.get('metrics') or {}), 'uid': total_metric(group.get('metrics') or {})}})
     if not rows:
         return None
     rows.sort(key=lambda row: row['matrix_order'] if isinstance(row['matrix_order'], int) else float('inf'))
@@ -450,17 +560,18 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
             current = row['metrics'].get('uid', {})
             reference = references[0]['metrics'].get('uid', {})
             if (current.get('status') == reference.get('status') == 'complete'
+                    and current.get('scope') is not None and current.get('scope') == reference.get('scope')
                     and number(current.get('value')) and number(reference.get('value'))):
                 delta = current['value'] - reference['value']
         deltas.append(delta)
 
-    definitions = (('uid', 'UID', '#64748b'), ('rum', 'RUM', '#0891b2'),
+    definitions = (('uid', '总网络流量' if lang == 'zh' else 'Total network', '#64748b'), ('rum', 'RUM', '#0891b2'),
                    ('log', 'Log', '#059669'), ('replay', 'Replay', '#7c3aed'))
     chart = {'title': tr('Matrix traffic evidence: completed cases',
                          '矩阵流量证据：本次测试用例'),
              'labels': [row['label'] for row in rows], 'unit': 'bytes',
-             'note': tr('All bars use the left byte axis and measured-phase TX + RX. UID Δ vs baseline is this SDK case’s UID minus its validated paired baseline UID; negative differences are retained. Missing pairs or incomplete UID observations give N/A. UID covers application traffic; SDK channels cover HTTP bodies, so their totals are not an accounting equality. SDK channels and UID deltas are shown only for SDK cases. ≥ marks a known subtotal; N/A is unavailable, never zero.',
-                        '所有柱形统一使用左侧字节刻度，均为正式测量阶段发送 + 接收。UID 基线差值 = 当前 SDK 用例 UID − 已验证配对的 baseline UID，保留负值；缺少有效配对或 UID 观测不完整时为 N/A。UID 是应用整体流量，SDK 通道仅统计 HTTP 正文，两者不能相加作等式核对。SDK 通道和差值柱仅展示 SDK 用例。≥ 表示已知部分；N/A 表示不可用，不代表零。'),
+             'note': traffic_scope_note(lang) + ' ' + tr('All bars use the left byte axis and measured-phase TX + RX. Total network Δ vs baseline is this SDK case’s total minus its validated paired baseline total; negative differences are retained. Missing pairs or incomplete total network observations give N/A. Total network covers the recorded network scope; SDK channels cover HTTP bodies, so their totals are not an accounting equality. SDK channels and total network deltas are shown only for SDK cases. ≥ marks a known subtotal; N/A is unavailable, never zero.',
+                        '所有柱形统一使用左侧字节刻度，均为正式测量阶段发送 + 接收。总网络流量基线差值 = 当前 SDK 用例总量 − 已验证配对的 baseline 总量，保留负值；缺少有效配对或总网络流量观测不完整时为 N/A。总网络流量取决于实际采集范围，SDK 通道仅统计 HTTP 正文，两者不能相加作等式核对。SDK 通道和差值柱仅展示 SDK 用例。≥ 表示已知部分；N/A 表示不可用，不代表零。'),
              'series': [{'label': name, 'color': color,
                          'values': [row['metrics'].get(key, {}).get('value') for row in rows],
                          'partial': [row['metrics'].get(key, {}).get('status') == 'partial' for row in rows]}
@@ -471,7 +582,7 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
         return (('≥ ' if metric.get('status') == 'partial' else '') + f'{value:,.2f} B') if number(value) else 'N/A'
 
     table_rows = [[row['label'].replace('\n', ' / '),
-                   tr('Observed', '已观测')
+                   tr('Observed', '已观测') + '; ' + traffic_scope_label(row['metrics']['uid'], lang)
                    + (tr('; upload settlement: ', '；上传排空：') + str(row['upload_status']) if row.get('upload_status') else ''),
                    *(cell(row['metrics'].get(key, {})) for key, _, _ in definitions)] for row in rows]
     for index, cells in enumerate(table_rows):
@@ -486,30 +597,30 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
                                'partial': [False if omitted[position] else partial
                                            for position, partial in enumerate(series['partial'])],
                                'not_applicable': omitted})
-    delta_label = tr('UID Δ vs baseline', 'UID 基线差值')
+    delta_label = tr('Total network Δ vs baseline', '总网络流量基线差值')
     display_series.insert(1, {'label': delta_label, 'color': '#ea580c', 'values': deltas,
                               'signed': True,
                               'not_applicable': [not str(row['scenario']).startswith('sdk_') for row in rows]})
     display_chart = {**chart,
-                     'title': tr('UID and SDK HTTP body traffic', 'UID 与 SDK HTTP 正文流量'),
+                     'title': tr('Total network and SDK HTTP body traffic', '总网络流量与 SDK HTTP 正文流量'),
                      'axis_label': tr('Traffic · shared left axis', '流量 · 统一左轴'),
                      'series': display_series}
     return {'chart': chart, 'display_chart': display_chart,
-            'headers': [tr('Case', '用例'), tr('State', '状态'), 'UID', delta_label, 'RUM', 'Log', 'Replay'],
+            'headers': [tr('Case', '用例'), tr('State', '状态'), tr('Total network', '总网络流量'), delta_label, 'RUM', 'Log', 'Replay'],
             'rows': table_rows}
 
 
 def uid_network_chart(model, lang):
     groups = [group for group in model.get('scenario_totals', []) if group.get('case_id') is not None]
-    return {'title': '场景 UID 网络' if lang == 'zh' else 'Scenario UID Network',
+    return {'title': '场景总网络流速' if lang == 'zh' else 'Scenario Total Network Rates',
             'labels': [group['label'] for group in groups], 'unit': 'B/s',
-            'note': ('仅展示本次运行实际执行的场景。正式测量阶段的 UID 收发流速；均值按有效采样时长加权，峰值为采样区间峰值。预热不计入，缺失数据为 N/A。'
-                     if lang == 'zh' else 'Only cases executed in this run are shown. Measured-phase UID TX + RX rates. Means are weighted by valid sampling duration; peaks are sampling-interval peaks. Warmup is excluded; missing observations are N/A.'),
+            'note': traffic_scope_note(lang) + ' ' + ('仅展示本次运行实际执行的场景。正式测量阶段的总网络收发流速；均值按有效采样时长加权，峰值为采样区间峰值。预热不计入，缺失数据为 N/A。'
+                     if lang == 'zh' else 'Only cases executed in this run are shown. Measured-phase total network TX + RX rates. Means are weighted by valid sampling duration; peaks are sampling-interval peaks. Warmup is excluded; missing observations are N/A.'),
             'series': [{'label': label, 'color': color,
-                        'values': [group.get('uid_rate', {}).get(key) for group in groups]}
+                        'values': [group.get('network_rate', group.get('uid_rate', {})).get(key) for group in groups]}
                        for key, label, color in (
-                           ('avg', 'UID 平均流量' if lang == 'zh' else 'UID traffic avg', '#0891b2'),
-                           ('max', 'UID 流量峰值' if lang == 'zh' else 'UID traffic max', '#be123c'))]}
+                           ('avg', '总网络平均流速' if lang == 'zh' else 'Total network avg', '#0891b2'),
+                           ('max', '总网络流速峰值' if lang == 'zh' else 'Total network max', '#be123c'))]}
 
 
 def comparison_charts(model, lang):
@@ -626,7 +737,7 @@ def presentation(model, lang):
         comparison_rows.append(cells)
     return {'title': tr('SDK transport traffic', 'SDK 传输流量'), 'note': note,
             'comparison': {'title': totals['title'], 'note': totals['note'],
-                           'headers': [tr('Scenario', '场景'), 'UID', 'RUM', 'Log', 'Replay'], 'rows': comparison_rows},
+                           'headers': [tr('Scenario', '场景'), tr('Total network', '总网络流量'), 'RUM', 'Log', 'Replay'], 'rows': comparison_rows},
             'headers': [tr('Channel', '通道'), tr('TX total / average', '发送总量 / 均值'), tr('RX total / average', '接收总量 / 均值'), tr('Completed attempts', '已完成请求'), tr('TX / RX samples', '发送 / 接收样本数')], 'windows': windows}
 
 

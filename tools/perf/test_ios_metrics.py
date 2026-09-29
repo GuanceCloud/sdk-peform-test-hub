@@ -83,7 +83,7 @@ class CollectionReportTests(unittest.TestCase):
         self.assertEqual(result['received_unique_count'], 1)
         self.assertEqual(result['duplicate_count'], 1)
         self.assertEqual(result['failed_response_event_count'], 1)
-        self.assertIsNone(result['accepted_count'])
+        self.assertNotIn('accepted_count', result)
         self.assertIsNone(summarize(rows, 'another-run')['received_unique_count'])
 
 

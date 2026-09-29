@@ -16,7 +16,7 @@ from generate_report import comparison, load_run, read_json, summarize_frames, s
 REVIEW_CHECKS = (
     'release_build_and_dependency_lock', 'module_combinations_and_sampling',
     'uikit_and_wkwebview', 'trace_resource_association',
-    'replay_on_off_context_and_privacy', 'network_online_ingestion',
+    'replay_on_off_context_and_privacy',
     'network_offline_buffer_and_recovery', 'manual_flush_and_sync_configuration',
     'background_lock_stop_and_interruption', 'raw_artifact_report_reconciliation',
 )

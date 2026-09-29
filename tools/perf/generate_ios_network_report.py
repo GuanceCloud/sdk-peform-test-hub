@@ -9,7 +9,7 @@ from generate_matrix_report import summarize
 from generate_report import load_run, table
 from ios_report_presentation import chart
 from measurement_contract import status_dimensions
-from report_presentation import chart_grid, document, status_value
+from report_presentation import chart_grid, document, status_value, sdk_versions_text
 from report_sections import assemble_sections
 
 
@@ -128,7 +128,7 @@ def generate(matrix_path, output, lang='zh'):
                                for key in ('execution', 'measurement', 'delivery', 'verdict')}})
         environment_rows.append({'run_id': run['run_id'], 'device': run.get('device'),
                                  'build': run.get('build_identity') or run.get('build_type'),
-                                 'sdk': run.get('sdk_version'), 'collector': run.get('measurement_contract')})
+                                 'sdk_versions': sdk_versions_text(run), 'collector': run.get('measurement_contract')})
     result['status_dimensions_by_run'] = {
         item['run']['run_id']: analyzed_statuses.get(item['run']['run_id']) or
         status_dimensions(item['run'], item['summary']) for item in data}
@@ -154,7 +154,7 @@ def generate(matrix_path, output, lang='zh'):
         ],
         'environment': [table(environment_rows, [
             ('run_id', 'Run ID'), ('device', t('Device', '设备')), ('build', t('Build', '构建')),
-            ('sdk', 'SDK'), ('collector', t('Measurement contract', '采集契约'))])],
+            ('sdk_versions', t('SDK versions', 'SDK 版本')), ('collector', t('Measurement contract', '采集契约'))])],
         'cases': [table(source_rows, [
             ('run_id', 'Run ID'), ('scenario', t('Scenario', '场景')),
             ('baseline', t('Linked baseline', '配对基线')), ('fixture', t('Workload fixture', '负载标识'))])],

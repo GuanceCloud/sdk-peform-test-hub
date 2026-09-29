@@ -33,6 +33,9 @@ static NSDictionary *Calculate(NSString *method, NSArray *arguments, NSArray<NSS
 }
 
 @implementation PerfReportCore
++ (NSDictionary *)uploadedEvents:(NSDictionary *)input error:(NSError **)error {
+    return Calculate(@"uploadedEvents", @[input], @[], error);
+}
 + (NSDictionary<NSString *, NSDictionary *> *)weightedMetrics:(NSArray<NSDictionary *> *)rows
                                                       keys:(NSArray<NSString *> *)keys
                                                      error:(NSError **)error {

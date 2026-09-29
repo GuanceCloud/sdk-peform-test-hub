@@ -11,6 +11,7 @@ from html import escape
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / "tools/perf"))
 from sdk_traffic import load_sdk_traffic, presentation as sdk_traffic_presentation
+from report_presentation import sdk_versions_text
 
 
 RUN_MARKER_FILES = (
@@ -781,10 +782,7 @@ def build_analysis(run, summary, completed, resource_summary, log_signals, run_d
     if memory_class:
         device_snapshot_parts.append(f"memoryClass={memory_class}")
     device_snapshot = " / ".join(device_snapshot_parts)
-    sdk_versions = (
-        f"agent {run.get('sdk_version', '')}, native {run.get('native_version', '')}, "
-        f"session replay {run.get('session_replay_version', '')}"
-    )
+    sdk_versions = sdk_versions_text({**run, "platform": "android"}).replace('\n', ', ')
     conversion_formula = localized(
         lang,
         f"1 sample ~= {records_per_sample:.2f} SDK records (estimated from this run's log/action/resource/error counts)",

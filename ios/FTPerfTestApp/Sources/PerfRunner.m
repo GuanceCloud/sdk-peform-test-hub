@@ -204,7 +204,6 @@ static id PerfBuildIdentity(void) {
     [self.store write:@"run.json" object:self.metadata];
     [self compat:@"destructive.crash_anr" status:@"skipped" reason:@"Configuration only; no crash, ANR or freeze triggered"];
     [self compat:@"storage.file_datastore" status:@"unsupported" reason:@"No iOS Android FileDataStore equivalent"];
-    [self compat:@"network.upload" status:@"skipped" reason:config.datakitURL.length || config.datawayURL.length ? @"Upload requires independent server evidence; API returns are not proof" : @"Offline connection"];
     self.metrics = [[PerfMetrics alloc] initWithStore:self.store scenario:scenario interval:[config.profile[@"measurement"][@"sample_interval_ms"] doubleValue]/1000];
     self.httpMetrics = [PerfHTTPMetrics new]; self.metrics.httpMetrics = self.httpMetrics;
     [self.metrics start];
@@ -280,7 +279,7 @@ static id PerfBuildIdentity(void) {
                  @"rum_resource_count":@(self.resources), @"rum_error_count":@(self.rumErrors),
                  @"http_success_count":@(self.httpSuccess), @"http_failure_count":@(self.httpFailures), @"http_response_body_bytes":@(self.httpBytes),
                  @"trace_header_request_count":@(self.traceHeaderRequests),
-                 @"uploaded_count":NSNull.null, @"accepted_count":NSNull.null,
+                 @"uploaded_count":NSNull.null,
                  @"tags":@{@"rate_per_sec":[@(rate) stringValue], @"thread_count":[self.config.workload[@"thread_count"] stringValue]}} mutableCopy];
         [event addEntriesFromDictionary:[self.sampleDuration fields:@"sample_duration" scope:@"producer_iteration_including_http"]];
         [event addEntriesFromDictionary:[self.sdkDuration fields:@"sdk_api_duration" scope:@"ios_adapter_call_groups_excluding_http_wait"]];

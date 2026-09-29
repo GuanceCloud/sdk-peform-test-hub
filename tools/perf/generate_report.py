@@ -9,7 +9,7 @@ import statistics
 import subprocess
 import sys
 
-from report_presentation import throughput_availability, UPLOAD_ACCEPTANCE_NOTE
+from report_presentation import throughput_availability, UPLOAD_ACCEPTANCE_NOTE, sdk_versions_text
 from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows
 from report_presentation import bars, byte_field, cards, chart_grid, document, format_bytes, status_cards, stress_charts, timelines
 from report_sections import SECTIONS, assemble_sections
@@ -218,8 +218,24 @@ def load_run(path):
         normalization_sources.append('upload-recovery.jsonl')
     if report_identity(run)['platform'] == 'android':
         artifact_rows['resource_samples'] = uid_rates(artifact_rows['resource_samples'])
+    from portable_report_core import uploaded_events
+    diagnostic_error = None
+    try:
+        diagnostic_export = read_json(path / 'sdk_diagnostics.json', {})
+        diagnostic_events = read_lines(path / 'sdk-diagnostics/events.jsonl')
+        if not isinstance(diagnostic_export, dict) or not isinstance(diagnostic_export.get('summary', {}), dict):
+            raise ValueError('Invalid diagnostic export')
+        if not all(isinstance(row, dict) for row in diagnostic_events):
+            raise ValueError('Invalid diagnostic events')
+    except (OSError, ValueError, TypeError):
+        diagnostic_export, diagnostic_events = {}, []
+        diagnostic_error = 'Invalid diagnostic artifacts'
+    uploads = uploaded_events(run, diagnostic_export, diagnostic_events,
+                              sum(row.get('phase') == 'complete' for row in artifact_rows['stress']),
+                              diagnostic_error, next((row.get('uploaded_count') for row in artifact_rows['stress']
+                                                      if row.get('phase') == 'complete'), None))
     return {'run': run, 'identity': report_identity(run), 'summary': summary,
-            'normalization_sources': normalization_sources, **artifact_rows}
+            'uploaded_events': uploads, 'normalization_sources': normalization_sources, **artifact_rows}
 
 
 def comparison(current, baseline, kind='sdk_total'):
@@ -304,6 +320,8 @@ def table(rows, columns):
         is_bytes = byte_field(key) or (byte_field(metric) and key in
                    ('avg', 'max', 'median', 'min', 'absolute', 'threshold', 'value', 'requested', 'effective'))
         value = row.get(key)
+        if key == 'sdk_versions':
+            return '<br>'.join(display(line) for line in str(value or 'N/A').splitlines())
         return html.escape(format_bytes(value)) if is_bytes and numeric(value) else display(value)
     body = ''.join('<tr>' + ''.join(f'<td>{cell(row, key)}</td>' for key, _ in columns) + '</tr>' for row in rows)
     return f'<div class="scroll"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
@@ -347,6 +365,7 @@ def generate(path, baseline_path=None, lang="en"):
     evidence['throughput_provenance'] = []
     evidence['replay_statistics'] = replay_statistics(data['replay_samples'])
     evidence['resource_phases'] = summarize_resource_phases(data['resource_samples'])
+    evidence['uploaded_events'] = data['uploaded_events']
     traffic = traffic_record(path, run, data['stress'], evidence['status_dimensions'])
     if traffic is not None:
         evidence['sdk_traffic'] = traffic['model']
@@ -427,6 +446,8 @@ def generate(path, baseline_path=None, lang="en"):
                             'target': target, 'runs': 1,
                             **{key: stats['avg'] for key, stats in resources.items()},
                             **extra_metrics(row, resources, data['resource_samples'], run.get('platform')),
+                            'uploaded_count': data['uploaded_events']['value'],
+                            'uploaded_events': data['uploaded_events'],
                             'actual_rate_per_second': throughput['actual_rate_per_second'],
                             'throughput_ratio': throughput['throughput_ratio'],
                             **duration_metrics(row, run.get('platform'))})
@@ -480,7 +501,8 @@ def generate(path, baseline_path=None, lang="en"):
     if traffic is not None:
         groups['performance' if not compatibility_only else 'correctness'].append(sdk_traffic_report(traffic, lang))
     groups['specialized'] += ['<h3 id="compatibility">Compatibility</h3>', table(data['compatibility'], [('case_id', 'Case'), ('status', 'Status'), ('reason', 'Evidence / limitation'), ('details', 'Observed values')])]
-    groups['environment'] += [table([{'name': key, 'value': run.get(key)} for key in ('device', 'environment', 'sdk_version', 'session_replay_version', 'native_sdk_versions', 'creator_version', 'build_type', 'performance_eligible')], [('name', 'Field'), ('value', 'Recorded value')])]
+    groups['environment'] += [table([{'name': key, 'value': run.get(key)} for key in ('device', 'environment', 'creator_version', 'build_type', 'performance_eligible')], [('name', 'Field'), ('value', 'Recorded value')])]
+    groups['environment'].append(table([{'sdk_versions': sdk_versions_text(run)}], [('sdk_versions', 'SDK versions')]))
     groups['cases'] += ['<h3>Requested and Effective Configuration</h3>', configuration_table(run)]
     if proxy is not None:
         groups['correctness'] += ['<h3>External SDK proxy traffic</h3>',

@@ -3,6 +3,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @interface PerfReportCore : NSObject
++ (nullable NSDictionary *)uploadedEvents:(NSDictionary *)input error:(NSError * _Nullable * _Nullable)error;
 + (nullable NSDictionary<NSString *, NSDictionary *> *)weightedMetrics:(NSArray<NSDictionary *> *)rows
                                                              keys:(NSArray<NSString *> *)keys
                                                             error:(NSError * _Nullable * _Nullable)error;

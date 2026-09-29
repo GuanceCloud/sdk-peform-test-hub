@@ -3,7 +3,6 @@ import argparse
 import html
 import json
 import pathlib
-import re
 import shutil
 import sys
 from datetime import datetime
@@ -18,8 +17,9 @@ from sdk_traffic import (load_sdk_traffic, render_html as sdk_traffic_html,
 from report_presentation import sdk_traffic_charts
 from measurement_contract import android_resource_summary, contract, duration_statistics, status_dimensions, GENERATOR_VERSION
 from report_assets.svg_charts import build_grouped_bar_chart, build_time_series_chart, metric_card
-from report_presentation import status_cards
+from report_presentation import status_cards, sdk_version_entries
 from report_sections import assemble_sections
+from sdk_inner_log import count_log_signals
 
 RUN_MARKER_FILES = (
     "run.json",
@@ -1033,61 +1033,6 @@ def build_log_signal_html(run, summary, run_dir, lang):
 """
 
 
-def count_log_signals(run_dir, run_id):
-    def count_pattern(text, pattern):
-        return len(re.findall(pattern, text))
-
-    path = run_dir / "sdk-inner.log"
-    if not path.exists():
-        return {
-            "sync_data_count": 0,
-            "sync_poll_ready": 0,
-            "rum_data_write": 0,
-            "rum_data_insert": 0,
-            "rum_data_update": 0,
-            "log_cache_insert": 0,
-            "log_batch_prepared": 0,
-            "sync_success": 0,
-            "session_replay_failed": 0,
-            "session_replay_success": 0,
-            "session_replay_start": 0,
-            "session_replay_stop": 0,
-            "session_replay_new_view": 0,
-            "session_replay_invalid_context": 0,
-            "upload_url_missing": 0,
-            "cache_drop": 0,
-            "file_lock_or_failed": 0,
-            "old_run_refs": 0,
-        }
-    text = path.read_text(encoding="utf-8", errors="replace")
-    old_run_refs = 0
-    old_run_pattern = re.compile(r"run_id=([0-9]{8}-[0-9]{6}-[0-9a-fA-F]+)")
-    for match in old_run_pattern.finditer(text):
-        if match.group(1) != run_id:
-            old_run_refs += 1
-    rum_data_write = count_pattern(text, r"FTTrackInner syncDataBackground:")
-    log_cache_insert = count_pattern(text, r"judgeLogCachePolicy:insert-result=true")
-    return {
-        "sync_data_count": text.count("Sync Data Count") + rum_data_write + log_cache_insert,
-        "sync_poll_ready": count_pattern(text, r"Sync Poll Ready"),
-        "rum_data_write": rum_data_write,
-        "rum_data_insert": count_pattern(text, r"FTTrackInner syncDataBackground:[^\n]*insert=true"),
-        "rum_data_update": count_pattern(text, r"FTTrackInner syncDataBackground:[^\n]*\bupdate\b"),
-        "log_cache_insert": log_cache_insert,
-        "log_batch_prepared": count_pattern(text, r"TrackLogManager Sending log batch"),
-        "sync_success": text.count("Sync Success"),
-        "session_replay_failed": text.count("Session Upload Failed"),
-        "session_replay_success": text.count("Session Upload Success"),
-        "session_replay_start": count_pattern(text, r"SessionReplayFeature start record"),
-        "session_replay_stop": count_pattern(text, r"SessionReplayFeature stopRecording"),
-        "session_replay_new_view": count_pattern(text, r"SessionReplayRecordWriter SR forceNew"),
-        "session_replay_invalid_context": count_pattern(text, r"RumContextDataHandler SR RumContextDataHandler: Invalid RUM context"),
-        "upload_url_missing": text.count("Upload URL not configured"),
-        "cache_drop": text.count("drop by Cache limit"),
-        "file_lock_or_failed": text.count("FileLockInterruptionException") + text.count("failed: null"),
-        "old_run_refs": old_run_refs,
-    }
-
 
 def device_tier(device, lang="en"):
     lang = normalize_lang(lang)
@@ -1382,7 +1327,8 @@ def main(argv=None):
                                    ("Platform / framework", "平台 / 框架", "android / native"),
                                    ("Device", "设备", run.get("device")),
                                    ("Environment", "环境", run.get("environment")),
-                                   ("SDK version", "SDK 版本", run.get("sdk_version")),
+                                   *[(name, name, version if version not in (None, "") else "N/A")
+                                     for name, version in sdk_version_entries({**run, "platform": "android"})],
                                    ("Build identity", "构建标识", run.get("build_identity")),
                                    ("Collector version", "采集器版本", contract(run).get("collector_version")),
                                ])

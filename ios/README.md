@@ -74,9 +74,9 @@ the drain phase. The host synchronizes the RUM/logger producers and flushes the
 in-memory log batch before checking the database. Three readable empty samples
 with no discarded/rejected batches end the run as `completed`; the version 4
 upload boundary records `queue_empty` and `next_round_blocked=false`.
-`delivery_status=unknown` explicitly preserves the lack of server-ingestion
-confirmation. Storage is retained and the next exploratory single case may start
-in a fresh process. Discarded batches or a configured timeout end as `failed`, retain
+`delivery_status=unknown` in the raw summary is conservative; shared reports
+evaluate SDK upload success and complete queue settlement to confirm upload.
+Storage is retained and the next exploratory single case may start in a fresh process. Discarded batches or a configured timeout end as `failed`, retain
 `workload_status` separately, preserve the uploader/storage and block continuation.
 Transient failures remain counted; successful retries may settle once their
 retained data drains. The boundary distinguishes `failed`, `timeout`, and
@@ -617,7 +617,7 @@ invocations of this scheduler; use only one controller for a physical device.
 Per-run HTML reports include matching baselines; the completed matrix writes
 `aggregate/matrix_report.html` and `matrix_summary.json`. Reports can be rebuilt
 after failure without repeating collected cases. Collection does not establish
-measurement quality or server ingestion: `acceptance_status` stays `pending` and
+measurement quality: `acceptance_status` stays `pending` and
 matrix `performance_eligible` stays false until the separate G1 evidence review.
 Scheduler recovery is covered by isolated fake-device tests; physical execution
 remains unverified while the iPhone is unavailable and the local app is unsigned.
@@ -648,8 +648,8 @@ Runs use `scenario=compatibility_ui`, `run_kind=compatibility` and
 `performance_eligible=false`, with timestamped `compatibility.jsonl`, requested/
 effective configuration, `summary.json`, and a compatibility-only HTML report.
 `completed` means the callback sequence finished; RUM association, recorded Replay
-privacy and backend ingestion remain pending independent review. A public Replay
-context presence observation is not proof of recording. When Replay is disabled,
+privacy remain pending independent review. Backend ingestion is outside test scope.
+A public Replay context presence observation is not proof of recording. When Replay is disabled,
 context and privacy checks are skipped. No resource-performance samples are produced.
 
 Stop or backgrounding finalizes `stopped`; unexpected process termination is
@@ -716,8 +716,9 @@ Outputs include `replay-transport-summary.json`, `receipts.jsonl`, native runs a
 `report.html`. Receipts retain only synthetic text classifications, bounded IDs,
 geometry, counts and hashes; raw text, recordings, image bytes, headers and private
 connection data are discarded. These checks cover synthetic native fixtures, not
-full playback, touch privacy, bundled-image distinction, complete browser Replay,
-backend ingestion or physical-device G1. Those remain separate acceptance items.
+full playback, touch privacy, bundled-image distinction, complete browser Replay
+or physical-device G1. Those remain separate acceptance items. Backend ingestion
+is outside test scope.
 
 ### Log transport probes
 
@@ -957,8 +958,10 @@ The scenario table labels mean/peak CPU, memory and threads independently.
 Repeated runs show median, min–max and valid counts; different baseline rates stay
 separate. Disk tables show first/last measured observations, growth and minimum
 free space. Directory growth is not SDK cache size or total writes. Process
-traffic, test HTTP body bytes and SDK uploaded/accepted counts remain distinct;
-unavailable observations are N/A. Wide tables scroll inside their containers.
+traffic, test HTTP body bytes and SDK uploaded event counts remain distinct;
+unavailable observations are N/A. SDK upload request counts cannot substitute for
+uploaded event counts. Server-received event counts are outside test scope.
+Wide tables scroll inside their containers.
 `raw/report.html` remains the original App output; new App builds use shared
 assets, while the native report structure remains a migration gap. Raw JSON is
 never translated.
@@ -1011,8 +1014,9 @@ python3 tools/perf/generate_matrix_report.py --matrix <matrix.json> --output <re
 The shared entry point routes old Android runs to the original Android renderer.
 iOS uses footprint/RSS rather than PSS, weighted CPU/resource means, merged frame
 percentiles, unavailable metric labels, and strict paired-workload checks. A paired
-simulator comparison is still only functional evidence. SDK upload/ingestion counts
-remain unavailable without independently collected transport/server evidence.
+simulator comparison is still only functional evidence. SDK uploaded event counts
+remain unavailable without SDK-side event evidence. Server-received counts are
+not collected or included in reports.
 
 ### Native collection coverage
 
@@ -1127,10 +1131,10 @@ python3 tools/perf/generate_report.py perf-results/ios/<output>/<run-id>
 The HTML report shows tagged HTTP body traffic separately from the local
 receiver's receipts. Untagged Replay and automatic records, mixed-run flows,
 and bypassed traffic remain unattributed. HTTP 2xx is a proxy-observed response,
-not backend ingestion or whole-round completion. Verify this run's tagged events
-in the **iOS Sample** RUM viewer. Keep SDK storage and the next-round gate while
-whole-round delivery remains unconfirmed. Simulator results establish upload
-routing, not physical-device performance acceptance.
+not whole-round upload completion. Evaluate matching SDK upload success and a
+complete queue boundary to confirm upload. Keep SDK storage and the next-round
+gate while the required upload boundary remains unsettled. Simulator results
+establish upload routing, not physical-device performance acceptance.
 
 Implementation references: [Apple getifaddrs](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/getifaddrs.3.html),
 [Apple transaction byte counts](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics/countofresponsebodybytesreceived),
@@ -1237,8 +1241,9 @@ duplicate runs or simulator results.
 
 Module/sampling, UIKit/WKWebView, Replay privacy, network and lifecycle checks
 require review notes and nonempty referenced evidence. Hashes identify the reviewed
-files; the tool cannot certify what a screenshot or server log proves. API counts
-or local fixture POSTs alone do not prove backend ingestion.
+files; the tool cannot certify what an artifact proves without human review.
+Server-received counts and backend ingestion are outside test scope and are not
+required by this gate. SDK upload, offline buffering and recovery remain in scope.
 
 Only a satisfied audit writes `verified`. Incomplete packages write `pending`,
 list missing checks and exit nonzero. Current simulator results do not pass;

@@ -14,6 +14,49 @@ UPLOAD_ACCEPTANCE_NOTE = ('Upload is normal when SDK uploads succeed and observe
                           'Backend ingestion receipts are not required for this test. '
                           'Performance verdicts are evaluated separately; no recovery attempt means recovery was not performed.')
 
+
+def sdk_version_entries(run):
+    """Name every recorded SDK package without consulting current build inputs.
+
+    Legacy scalar fields describe native Android/iOS or the Cocos wrapper.
+    Package maps retain additional integrations and take precedence over aliases.
+    Missing versions stay explicit even for SDK-off baseline configurations.
+    """
+    platform = run.get('platform')
+    framework = run.get('framework')
+    if platform == 'cocos' or framework == 'cocos':
+        aliases = (('@cloudcare/cocos-sdk', 'sdk_version'),
+                   ('@cloudcare/cocos-session-replay', 'session_replay_version'))
+    elif platform == 'android':
+        aliases = (('ft-sdk', 'sdk_version'), ('ft-native', 'native_version'),
+                   ('ft-session-replay', 'session_replay_version'))
+        aliases += tuple((name, key) for name, key in
+                         (('ft-diagnostics', 'diagnostics_version'), ('ft-plugin', 'plugin_version'))
+                         if key in run and run[key] is not None)
+    elif platform == 'ios':
+        # Agent, Replay and Diagnostics share the native iOS SDK release.
+        aliases = (('GuanceSDK', 'sdk_version'),)
+    else:
+        aliases = tuple((key, key) for key in
+                        ('sdk_version', 'native_version', 'session_replay_version', 'diagnostics_version')
+                        if key in run)
+    versions = {name: run.get(key) for name, key in aliases}
+    packages = run.get('sdk_versions')
+    if isinstance(packages, dict):
+        versions.update(packages)
+    entries = list(versions.items())
+    native = run.get('native_sdk_versions')
+    if isinstance(native, dict):
+        scope = run.get('native_platform') or platform or 'native'
+        entries.extend((f'{scope} / {name}', version) for name, version in native.items())
+    return entries
+
+
+def sdk_versions_text(run):
+    """Shared HTML/Word package labels and missing-version presentation."""
+    return '\n'.join(f'{name}: {version if version not in (None, "") else "N/A"}'
+                     for name, version in sdk_version_entries(run)) or 'N/A'
+
 _TRANSLATABLE_TAGS = frozenset(('h1', 'h2', 'h3', 'h4', 'p', 'div', 'strong', 'summary',
                                 'th', 'td', 'span', 'small', 'a', 'button', 'text',
                                 'figcaption', 'title'))

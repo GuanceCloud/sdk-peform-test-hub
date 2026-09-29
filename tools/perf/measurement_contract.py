@@ -19,8 +19,11 @@ def finite(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def uid_rates(rows):
-    """Derive UID deltas and rates from contiguous recorded counter intervals.
+def uid_rates(rows, prefix='network_uid'):
+    """Derive network deltas and rates from contiguous recorded counter intervals.
+
+    The default prefix preserves Android UID behavior; process counters can use
+    the same interval validation with an explicit prefix.
 
     Native exports may already contain interval values. Explicit observations,
     including missing values, retain precedence; raw rows are never changed.
@@ -34,7 +37,7 @@ def uid_rates(rows):
         same_case = previous is not None and all(row.get(key) == previous.get(key)
             for key in ('run_id', 'scenario', 'case_id', 'repetition'))
         for direction in ('rx', 'tx'):
-            key = f'network_uid_{direction}_bytes'
+            key = f'{prefix}_{direction}_bytes'
             before, after = previous.get(key) if previous else None, row.get(key)
             valid = (same_case and finite(dt) and dt > 0 and finite(gap) and gap > 0
                      and abs(gap-dt) <= max(1e-6, dt*1e-6)
@@ -43,9 +46,9 @@ def uid_rates(rows):
                 current[key + '_delta'] = after-before if valid else None
             if key + '_per_sec' not in row:
                 current[key + '_per_sec'] = (after-before)*1000/dt if valid else None
-        if 'network_uid_total_bytes_per_sec' not in current:
-            rx, tx = current.get('network_uid_rx_bytes_per_sec'), current.get('network_uid_tx_bytes_per_sec')
-            current['network_uid_total_bytes_per_sec'] = rx+tx if finite(rx) and finite(tx) else None
+        if prefix + '_total_bytes_per_sec' not in current:
+            rx, tx = current.get(prefix + '_rx_bytes_per_sec'), current.get(prefix + '_tx_bytes_per_sec')
+            current[prefix + '_total_bytes_per_sec'] = rx+tx if finite(rx) and finite(tx) else None
         result.append(current)
         previous = row
     return result

@@ -29,6 +29,7 @@ android {
 }
 
 def guanceSdkVersions = rootProject.ext.sdkVersions
+android.defaultConfig.buildConfigField 'String', 'PLUGIN_VERSION', '"' + guanceSdkVersions.ftPlugin + '"'
 android.defaultConfig.buildConfigField 'String', 'DIAGNOSTICS_VERSION', '"' + guanceSdkVersions.ftDiagnostics + '"'
 
 dependencies {
@@ -52,6 +53,7 @@ dependencies {
 apply plugin: 'ft-plugin'
 
 FTExt {
+    openAutoTrack = true
     autoUploadMap = false
     autoUploadNativeDebugSymbol = false
 }

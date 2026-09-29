@@ -7,7 +7,9 @@ process.stdin.on('end', function () {
   try {
     var request = JSON.parse(input);
     var metrics;
-    if (request.operation === 'weighted_metrics') {
+    if (request.operation === 'uploaded_events') {
+      metrics = {report: core.uploadedEvents(request.input)};
+    } else if (request.operation === 'weighted_metrics') {
       metrics = core.weightedMetrics(request.rows, request.keys);
     } else if (request.operation === 'frame_timings') {
       metrics = core.frameTimings(request.cases);

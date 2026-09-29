@@ -61,6 +61,14 @@ class IOSGateTests(unittest.TestCase):
         self.assertEqual(len(result['run_ids']), 12)
         self.assertEqual(len(result['evidence_digest']), 64)
 
+    def test_backend_ingestion_is_not_a_gate_requirement(self):
+        # Historical manifests may still include this unrelated, unfinished check.
+        self.manifest['review']['checks']['network_online_ingestion'] = {
+            'status': 'pending', 'notes': '', 'artifacts': []}
+        self.assertEqual(self.result()['status'], 'verified')
+        del self.manifest['review']['checks']['network_online_ingestion']
+        self.assertEqual(self.result()['status'], 'verified')
+
     def test_simulator_cannot_open_gate(self):
         path = self.root / self.manifest['runs'][0] / 'run.json'
         run = json.loads(path.read_text()); run['device']['simulator'] = True; self.write(path, run)
@@ -76,7 +84,7 @@ class IOSGateTests(unittest.TestCase):
         self.assertEqual(self.result()['status'], 'pending')
 
     def test_transport_review_flags_without_artifacts_are_insufficient(self):
-        self.manifest['review']['checks']['network_online_ingestion']['artifacts'] = []
+        self.manifest['review']['checks']['network_offline_buffer_and_recovery']['artifacts'] = []
         self.assertEqual(self.result()['status'], 'pending')
 
     def test_duplicate_run_and_modified_report_are_rejected(self):
@@ -88,7 +96,7 @@ class IOSGateTests(unittest.TestCase):
         self.assertTrue(any('do not match raw' in reason for reason in reasons))
 
     def test_evidence_paths_cannot_escape_package(self):
-        self.manifest['review']['checks']['network_online_ingestion']['artifacts'] = ['../outside.json']
+        self.manifest['review']['checks']['network_offline_buffer_and_recovery']['artifacts'] = ['../outside.json']
         self.assertTrue(any('escapes' in reason for reason in self.result()['reasons']))
 
 

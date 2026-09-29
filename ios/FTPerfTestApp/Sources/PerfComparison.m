@@ -276,7 +276,7 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback) {
         }
         row[@"resource_coverage_ms"] = coverage;
         row[@"samples"] = summary[@"stress_generated_count"] ?: NSNull.null;
-        NSUInteger completeEvents = 0; NSDictionary *lastStress = @{};
+        NSUInteger completeEvents = 0, allCompleteEvents = 0; NSDictionary *lastStress = @{};
         NSMutableArray *resourceSamples = [NSMutableArray new];
         NSMutableArray *frameSamples = [NSMutableArray new];
         for (NSString *name in @[@"frame_samples.jsonl",@"stress.jsonl",@"resource_samples.jsonl",@"compatibility.jsonl",@"replay_samples.jsonl"]) {
@@ -285,6 +285,7 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback) {
                 id sample = [NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
                 if (![sample isKindOfClass:NSDictionary.class]) continue;
                 if (sample[@"run_id"] && entry[@"run_id"] && ![sample[@"run_id"] isEqual:entry[@"run_id"]]) continue;
+                if ([name isEqual:@"stress.jsonl"] && [sample[@"phase"] isEqual:@"complete"]) allCompleteEvents++;
                 if ([name isEqual:@"resource_samples.jsonl"]) [resourceSamples addObject:sample];
                 else if ([name isEqual:@"replay_samples.jsonl"]) [replay addObject:sample];
                 else if ([name isEqual:@"compatibility.jsonl"]) [compatibility addObject:sample];
@@ -320,8 +321,24 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback) {
                                    @[@"coverage_ms",@"cpu_process_pct_total_coverage_ms"]]) row[mapping[0]]=metrics[mapping[1]] ?: NSNull.null;
         for (NSString *key in diskKeys) row[key]=metrics[key] ?: NSNull.null;
         for (NSString *key in @[@"log_count",@"rum_action_count",@"rum_resource_count",@"rum_error_count",
-                                @"http_success_count",@"http_failure_count",@"http_response_body_bytes",@"uploaded_count",@"accepted_count",@"sample_target_count",@"sample_attempted_count",@"sample_completed_count",@"sample_failed_count",@"sample_not_started_count",@"sample_backpressure_count",@"sample_inflight_count",@"sample_inflight_peak",@"max_inflight_samples",@"issued_rate_per_second",@"production_duration_ms"])
+                                @"http_success_count",@"http_failure_count",@"http_response_body_bytes",@"uploaded_count",@"sample_target_count",@"sample_attempted_count",@"sample_completed_count",@"sample_failed_count",@"sample_not_started_count",@"sample_backpressure_count",@"sample_inflight_count",@"sample_inflight_peak",@"max_inflight_samples",@"issued_rate_per_second",@"production_duration_ms"])
             row[key]=PerfReportNumber(lastStress[key]) ? lastStress[key] : NSNull.null;
+        NSMutableArray *diagnosticEvents = [NSMutableArray new];
+        NSString *diagnosticText = run ? [NSString stringWithContentsOfURL:[run URLByAppendingPathComponent:@"sdk-diagnostics/events.jsonl"] encoding:NSUTF8StringEncoding error:nil] : nil;
+        BOOL malformedDiagnostics = NO;
+        for (NSString *line in [diagnosticText componentsSeparatedByString:@"\n"]) {
+            if (!line.length) continue;
+            id event = [NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+            if ([event isKindOfClass:NSDictionary.class]) [diagnosticEvents addObject:event];
+            else malformedDiagnostics = YES;
+        }
+        NSDictionary *diagnosticExport = run ? ReadJSON([run URLByAppendingPathComponent:@"sdk_diagnostics.json"]) : @{};
+        NSDictionary *uploaded = [PerfReportCore uploadedEvents:@{@"run":metadata,
+            @"envelope":diagnosticExport, @"events":diagnosticEvents,
+            @"legacy_count":lastStress[@"uploaded_count"] ?: NSNull.null,
+            @"complete_case_count":@(allCompleteEvents), @"error":malformedDiagnostics ? @"Invalid diagnostic artifacts" : NSNull.null} error:nil];
+        row[@"uploaded_events"] = uploaded ?: @{@"status":@"unavailable", @"reason":@"Shared report core unavailable"};
+        row[@"uploaded_count"] = uploaded[@"value"] ?: NSNull.null;
         NSError *durationError=nil;
         NSDictionary *durationStats=[PerfReportCore durationStatistics:@{row[@"case_id"]:@{@"platform":@"ios",@"row":lastStress}}
             error:&durationError][row[@"case_id"]];
@@ -478,7 +495,7 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback) {
         @"slow_frame_ratio",@"frame_interval_count",@"frame_count",@"frame_coverage_ms",
         @"actual_rate",@"throughput_ratio",@"samples",@"coverage_ms",
         @"delta_cpu_pct",@"delta_footprint_bytes",@"delta_fps",@"log_count",@"rum_action_count",@"rum_resource_count",@"rum_error_count",
-        @"http_success_count",@"http_failure_count",@"http_response_body_bytes",@"uploaded_count",@"accepted_count",@"sample_target_count",@"sample_attempted_count",@"sample_completed_count",@"sample_failed_count",@"sample_not_started_count",@"sample_backpressure_count",@"sample_inflight_count",@"sample_inflight_peak",@"max_inflight_samples",@"issued_rate_per_second",@"production_duration_ms"] mutableCopy];
+        @"http_success_count",@"http_failure_count",@"http_response_body_bytes",@"uploaded_count",@"sample_target_count",@"sample_attempted_count",@"sample_completed_count",@"sample_failed_count",@"sample_not_started_count",@"sample_backpressure_count",@"sample_inflight_count",@"sample_inflight_peak",@"max_inflight_samples",@"issued_rate_per_second",@"production_duration_ms"] mutableCopy];
     [metricKeys addObjectsFromArray:@[@"cpu_single_pct",@"cpu_total_pct",@"cpu_total_pct_peak",@"footprint_peak_bytes",@"thread_peak",@"fd_peak",@"network_rate_avg",@"network_rate_peak",@"api_p95_ns",@"api_p99_ns",@"delta_cpu_total_pct",@"delta_thread_peak",@"delta_fd_peak"]];
     [metricKeys addObjectsFromArray:diskKeys];
     for (NSString *prefix in @[@"sample_duration",@"sdk_api_duration",@"http_duration"]) for (NSString *q in @[@"p95",@"p99"])
@@ -503,6 +520,16 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback) {
             statistics=missing;
         }
         for (NSString *metric in metricKeys) group[metric]=statistics[metric][@"median"];
+        NSMutableSet *uploadReasons = [NSMutableSet new];
+        BOOL uploadsNotRequired = YES;
+        for (NSDictionary *member in members) {
+            NSDictionary *evidence = member[@"uploaded_events"];
+            uploadsNotRequired = uploadsNotRequired && [evidence[@"status"] isEqual:@"not_required"];
+            if ([evidence[@"reason"] isKindOfClass:NSString.class]) [uploadReasons addObject:evidence[@"reason"]];
+        }
+        group[@"uploaded_value"] = uploadsNotRequired ? @"Not applicable" :
+            PerfReportNumber(group[@"uploaded_count"]) ? [NSString stringWithFormat:@"%.3f", [group[@"uploaded_count"] doubleValue]] : @"N/A";
+        group[@"uploaded_reason"] = uploadReasons.count ? [[[uploadReasons allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@"; "] : @"Serial batch and successful request evidence";
         for (NSString *peak in @[@"cpu_total_pct_peak",@"footprint_peak_bytes",@"thread_peak",@"fd_peak",@"network_rate_peak"]) group[peak]=statistics[peak][@"max"];
         group[@"statistics"]=statistics; [groups addObject:group];
     }
@@ -550,7 +577,7 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback) {
     [body appendString:PerfReportTable(rows,@[@[@"case_id",@"Case"],@[@"normalized_execution",@"Execution"],@[@"normalized_measurement",@"Measurement"],@[@"normalized_delivery",@"Delivery"],@[@"normalized_verdict",@"Verdict"]])];
     body=environmentSection;
     [body appendString:@"<p class='muted'>Per-case recorded device and build fields. Missing fields in older exports remain N/A.</p>"];
-    [body appendString:PerfReportTable(rows,@[@[@"case_id",@"Case"],@[@"device_model",@"Device"],@[@"os_version",@"OS"],@[@"simulator",@"Simulator"],@[@"build_type",@"Build"],@[@"sdk_version",@"SDK"]])];
+    [body appendString:PerfReportTable(rows,@[@[@"case_id",@"Case"],@[@"device_model",@"Device"],@[@"os_version",@"OS"],@[@"simulator",@"Simulator"],@[@"build_type",@"Build"],@[@"sdk_version",@"GuanceSDK"]])];
     body=casesSection;
     [body appendString:PerfReportTable(rows,@[@[@"case_id",@"Case"],@[@"scenario",@"Scenario"],@[@"rate",@"Target sample/s",@1],@[@"baseline_case_id",@"Linked baseline"],@[@"status",@"Recorded status"]])];
     id requestedConfig=runInfo[@"requested_config"];
@@ -617,9 +644,11 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback) {
     [body appendString:[PerfReport alignedTimelines:result directory:directory charts:charts]];
     [body appendString:@"<h3>Disk Evidence</h3><p class='muted'>First/last measured observations. Run directory growth is not SDK cache size or bytes written.</p>"];
     [body appendString:PerfReportTable(groups,@[@[@"label",@"Scenario / load"],@[@"disk_run_dir_bytes_start",@"Run directory start MiB",@1048576],@[@"disk_run_dir_bytes_end",@"Run directory end MiB",@1048576],@[@"disk_run_dir_bytes_growth",@"Run directory growth MiB",@1048576],@[@"disk_usable_bytes_min",@"Minimum free disk MiB",@1048576],@[@"disk_sample_count",@"Disk samples",@1],@[@"disk_observation_span_ms",@"Observed span ms",@1]])];
-    [body appendString:@"<h3>Network and Availability</h3><p class='muted'>Process counters, test HTTP and SDK uploads have different scopes. HTTP success does not prove SDK ingestion.</p>"];
-    [body appendString:PerfReportTable(groups,@[@[@"label",@"Scenario / load"],@[@"network_process_rx_bytes_end",@"Process RX counter MiB",@1048576],@[@"network_process_tx_bytes_end",@"Process TX counter MiB",@1048576],@[@"http_success_count",@"HTTP successes",@1],@[@"http_failure_count",@"HTTP failures",@1],@[@"http_response_body_bytes",@"HTTP response body MiB",@1048576],@[@"uploaded_count",@"SDK uploaded events",@1],@[@"accepted_count",@"SDK accepted events",@1]])];
-    [body appendString:@"<p class='muted'>N/A: per-process traffic is not collected; FD is available in newer runs; SDK upload/ingestion requires independent evidence. HTTP body bytes exclude headers, requests and protocol overhead.</p><h3>Time Series</h3><p class='muted'>Measured phase only. Each run uses its own elapsed clock; curves are not joined across runs. Legend values are the last sample, not the run average.</p>"];
+    [body appendString:@"<h3>Network and Availability</h3><p class='muted'>Workload HTTP and SDK uploads have different scopes. Upload request counts are separate from event counts.</p>"];
+    NSString *uploadTitle = @"SDK uploaded events (Log + RUM, whole session)";
+    for (NSDictionary *row in rows) if ([row[@"uploaded_events"][@"status"] isEqual:@"legacy"]) uploadTitle = @"SDK uploaded events";
+    [body appendString:PerfReportTable(groups,@[@[@"label",@"Scenario / load"],@[@"http_success_count",@"HTTP successes",@1],@[@"http_failure_count",@"HTTP failures",@1],@[@"http_response_body_bytes",@"HTTP response body MiB",@1048576],@[@"uploaded_value",uploadTitle],@[@"uploaded_reason",@"Upload count evidence"]])];
+    [body appendString:@"<p class='muted'>Reconstructed SDK uploaded events count Log + RUM records in successful requests across the whole diagnostic session (including warmup and drain), not just measured work or unique generated events. Replay is excluded. Ambiguous batches remain unavailable. Historical recorded counts retain their unverified scope. HTTP counts and body bytes cover measured workload requests only.</p><h3>Time Series</h3><p class='muted'>Measured phase only. Each run uses its own elapsed clock; curves are not joined across runs. Legend values are the last sample, not the run average.</p>"];
     for (NSDictionary *row in rows) {
         [body appendFormat:@"<details><summary data-no-i18n>%@ · %@</summary><div class='chart-grid'>",Escape(row[@"case_id"]),Escape(row[@"label"])];
         for (NSArray *plot in @[@[@"cpu_process_pct_total",@"CPU % / all active cores",@1],@[@"memory_phys_footprint_bytes",@"Physical footprint",@1048576],@[@"thread_count",@"Threads",@1],@[@"disk_run_dir_bytes",@"Run directory size",@1048576],@[@"disk_usable_bytes",@"Free disk space",@1048576]])

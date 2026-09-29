@@ -10,7 +10,6 @@
       "uikit_and_wkwebview": {"status": "pending", "notes": "", "artifacts": []},
       "trace_resource_association": {"status": "pending", "notes": "", "artifacts": []},
       "replay_on_off_context_and_privacy": {"status": "pending", "notes": "", "artifacts": []},
-      "network_online_ingestion": {"status": "pending", "notes": "", "artifacts": []},
       "network_offline_buffer_and_recovery": {"status": "pending", "notes": "", "artifacts": []},
       "manual_flush_and_sync_configuration": {"status": "pending", "notes": "", "artifacts": []},
       "background_lock_stop_and_interruption": {"status": "pending", "notes": "", "artifacts": []},

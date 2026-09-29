@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import sys
 
-from report_presentation import throughput_availability, REPLAY_CAPTURE_NOTE, UPLOAD_ACCEPTANCE_NOTE
+from report_presentation import throughput_availability, REPLAY_CAPTURE_NOTE, UPLOAD_ACCEPTANCE_NOTE, sdk_versions_text
 from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows
 from generate_matrix_report import THRESHOLDS, chart_case_label, collect_inputs, replay_state, summarize
 from generate_report import METRICS, load_run, numeric, read_json, redact
@@ -41,6 +41,7 @@ def number(value):
 
 
 METRIC_LABELS = {
+    'uploaded_count': ('SDK uploaded events (Log + RUM, whole session)', 'SDK 上传事件数（Log + RUM，诊断全程）', 'count', 1),
     'actual_rate_per_second': ('Reported workload rate', '报告负载速率', 'samples/s', 1),
     'issued_rate_per_second': ('Issued workload', '发送负载', 'samples/s', 1),
     'completed_rate_per_second': ('Completed workload', '成功完成负载', 'samples/s', 1),
@@ -503,8 +504,8 @@ def render_docx(analysis, output, lang='en'):
                                  '配套 JSON 保存完整条件、检查阈值、单次指标、基线标识与源文件 SHA256。哈希用于复现核对，不证明设备真实性或验收通过。'))
     doc.add_heading(tr(lang, 'Measurement definitions', '测试口径'), 2)
     for en, zh in [
-        ('A sample is one workload attempt, not a count of accepted, cached or uploaded SDK events. API return latency excludes HTTP waiting and does not prove ingestion.',
-         '一个 sample 表示一次负载尝试，不等于 SDK 接收、缓存或上传的数据条数。API 返回耗时不含 HTTP 等待，也不证明服务端入库。'),
+        ('A sample is one workload attempt. SDK uploaded event counts require SDK-side evidence and are separate from generated calls and upload request counts. Missing counts are N/A. API return latency excludes HTTP waiting.',
+         '一个 sample 表示一次负载尝试。SDK 上传事件数需要 SDK 侧证据，与生成调用数和上传请求次数分别统计；缺失计数显示 N/A。API 返回耗时不含 HTTP 等待。'),
         ('Core comparisons use measured windows; phase tables show warmup and drain separately. Resource means are interval-weighted; frame quantiles merge raw frames per run. Repetition tables show median and min–max of per-run results. N/A means unavailable, never zero.',
          '核心对比使用 measured 阶段，阶段表单独展示预热和排空。资源均值按采样时长加权；帧分位数在每次运行内合并原始帧计算。重复结果展示各次指标的中位数与最小至最大值。N/A 表示不可用，不代表零。'),
         ('Match device, build, workload, sampling interval, scene, cache and thermal conditions before comparing. Keep footprint, RSS and PSS distinct; CPU deltas use percentage points.',
@@ -523,8 +524,9 @@ def render_docx(analysis, output, lang='en'):
                           (device.get('model'), device.get('os_version'), c.get('build_type'))) +
                           tr(lang, f' · simulator={text(device.get("simulator"))} · {text(device.get("cpu_core_count"))} cores',
                                    f' · 模拟器={text(device.get("simulator"))} · {text(device.get("cpu_core_count"))} 核')).paragraph_format.keep_with_next = True
-        versions = {key: c[key] for key in ('sdk_version', 'session_replay_version', 'sdk_versions', 'native_sdk_versions', 'creator_version') if c.get(key)}
-        doc.add_paragraph(tr(lang, 'Dependencies: ', '依赖版本：') + text(versions))
+        doc.add_paragraph(tr(lang, 'SDK versions:', 'SDK 版本：') + '\n' + text(sdk_versions_text(c)))
+        if c.get('creator_version'):
+            doc.add_paragraph('Cocos Creator: ' + text(c['creator_version']))
         capture('environment')
         doc.add_heading(case_label + ' · ' + tr(lang, 'Case and configuration', '测试用例与配置'), 2)
         source_case_ids = [str(item['matrix_case_id']) for item in
@@ -582,13 +584,27 @@ def render_docx(analysis, output, lang='en'):
         keys = ['actual_rate_per_second', 'issued_rate_per_second', 'completed_rate_per_second',
                 'sample_duration_p95_ms', 'sample_duration_p99_ms', 'http_duration_p95_ms', 'http_duration_p99_ms',
                 'sample_target_count', 'sample_attempted_count', 'sample_completed_count', 'sample_failed_count',
-                'sample_not_started_count', 'sample_backpressure_count', 'sample_inflight_peak', 'production_duration_ms', 'throughput_ratio', 'sdk_api_duration_p95_ms', 'sdk_api_duration_p99_ms',
+                'sample_not_started_count', 'sample_backpressure_count', 'sample_inflight_peak', 'production_duration_ms', 'throughput_ratio', 'sdk_api_duration_p95_ms', 'sdk_api_duration_p99_ms', 'uploaded_count',
                 'cpu_process_pct_total', 'memory_phys_footprint_bytes', 'memory_resident_bytes', 'memory_pss_kb',
                 'render_fps', 'frame_time_p95_ms', 'frame_time_p99_ms', 'slow_frame_ratio']
         native = c.get('native_platform') or c['platform']
         keys = [key for key in keys if not (native == 'ios' and key == 'memory_pss_kb') and not (native == 'android' and key in ('memory_phys_footprint_bytes', 'memory_resident_bytes'))]
         headers = [tr(lang, 'Metric', '指标'), tr(lang, 'Unit', '单位'), tr(lang, 'Median', '中位数'), tr(lang, 'Range', '范围'), 'n']
-        add_table(doc, headers, [metric_row(key, group['metrics'].get(key, {}), lang) for key in keys], [6.1, 2, 2.7, 5.3, 1.3])
+        from report_details import UPLOAD_NOTE, uploaded_event_cells
+        upload_evidence = [row.get('uploaded_events', {}) for row in analysis['runs'] if row['group_id'] == group['group_id']]
+        upload_value, upload_reason = uploaded_event_cells(group['metrics'].get('uploaded_count'), upload_evidence)
+        metric_rows = []
+        for key in keys:
+            cells = metric_row(key, group['metrics'].get(key, {}), lang)
+            if key == 'uploaded_count':
+                if any(item.get('status') == 'legacy' for item in upload_evidence):
+                    cells[0] = tr(lang, 'SDK uploaded events', 'SDK 上传事件数')
+                if upload_value == 'Not applicable':
+                    cells[2] = tr(lang, 'Not applicable', '不适用')
+            metric_rows.append(cells)
+        add_table(doc, headers, metric_rows, [6.1, 2, 2.7, 5.3, 1.3])
+        doc.add_paragraph(tr(lang, 'Upload count evidence', '上传计数依据') + ': ' + reason_text(upload_reason, lang))
+        doc.add_paragraph(reason_text(UPLOAD_NOTE, lang))
         capture('performance')
         if c['platform'] == 'cocos':
             keys = ['game_move_count', 'game_fire_count', 'game_hit_count', 'game_round_start_count', 'game_round_complete_count', 'replay_capture_attempt_count', 'replay_image_saved_count', 'replay_capture_skipped_count',

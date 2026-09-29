@@ -402,7 +402,7 @@ class PerfTestRunner {
         run.put("sdk_version", FTSdk.AGENT_VERSION);
         run.put("native_version", FTSdk.NATIVE_VERSION);
         run.put("session_replay_version", FTSdk.SESSION_REPLAY_VERSION);
-        run.put("plugin_version", FTSdk.PLUGIN_VERSION);
+        run.put("plugin_version", BuildConfig.PLUGIN_VERSION);
         run.put("diagnostics_version", BuildConfig.DIAGNOSTICS_VERSION);
         run.put("sdk_traffic_collection", "enabled; completion-attributed HTTP bodies; caller process; includes collector overhead");
         run.put("start_time_ms", startMs);
@@ -612,7 +612,6 @@ class PerfTestRunner {
         complete.put("http_failure_count", httpFailures.get());
         complete.put("http_response_body_bytes", httpBytes.get());
         complete.put("uploaded_count", JSONObject.NULL);
-        complete.put("accepted_count", JSONObject.NULL);
         complete.put("event_count_scope", "generated_calls_not_delivery");
         sampleDuration.write(complete, "sample_duration", "producer_iteration_including_http");
         sdkDuration.write(complete, "sdk_api_duration", "android_log_and_explicit_rum_calls_excluding_http_callbacks");

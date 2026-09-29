@@ -23,6 +23,7 @@ import java.util.Collection;
 import java.util.Iterator;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -91,6 +92,7 @@ final class NativeUploadDrain {
         long deadline = softSeconds * 1000L;
         long progressAt = -1;
         long priorPending = Long.MAX_VALUE, priorSuccess = -1;
+        Future<?>[] producerBarriers = new Future<?>[3];
         try {
             if (!"1.7.6-alpha08".equals(FTSdk.AGENT_VERSION)) throw new IllegalStateException("Unsupported SDK queue adapter");
             stopProducers(replayEnabled, rumEnabled);
@@ -101,21 +103,42 @@ final class NativeUploadDrain {
                     deadline = Math.min(hardSeconds * 1000L, deadline + stepSeconds * 1000L);
                 }
                 // Sync producer queues before flushing, including the final view update.
+                String producerBarrier = "event_consumer";
                 try {
-                    barrier(EventConsumerThreadPool.get().getExecutor());
-                    barrier(LogConsumerThreadPool.get().getExecutor());
-                    barrier(DataProcessThreadPool.get().getExecutor());
+                    barrier(EventConsumerThreadPool.get().getExecutor(), producerBarriers, 0, 5000);
+                    producerBarrier = "log_consumer";
+                    barrier(LogConsumerThreadPool.get().getExecutor(), producerBarriers, 1, 5000);
+                    producerBarrier = "data_process";
+                    barrier(DataProcessThreadPool.get().getExecutor(), producerBarriers, 2, 5000);
                 } catch (TimeoutException busy) {
                     consecutive = 0;
                     snapshot = new JSONObject().put("readable", false).put("empty", false)
                             .put("reason", "Producer barrier still busy; retry within drain deadline")
+                            .put("producer_barrier", producerBarrier)
                             .put("elapsed_ms", SystemClock.elapsedRealtime() - started)
                             .put("deadline_ms", deadline).put("version", 4).put("run_id", runId)
                             .put("producer_closed", true).put("useful_progress", false);
+                    // Transport diagnostics are independent of the producer queues.
+                    // Their successful SDK uploads can extend observation, but can
+                    // never establish that the unobserved queues are empty.
+                    try {
+                        long successes = successfulSdkUploads(traffic.snapshot().getJSONObject("summary"));
+                        if (priorSuccess >= 0 && successes < priorSuccess)
+                            throw new IllegalStateException("Upload success counter regressed");
+                        boolean progress = priorSuccess >= 0 && successes > priorSuccess;
+                        priorSuccess = successes;
+                        if (progress) progressAt = SystemClock.elapsedRealtime() - started;
+                        snapshot.put("upload_success_count", successes).put("useful_progress", progress);
+                    } catch (Exception unavailable) {
+                        snapshot.put("transport_progress_unavailable", unavailable.getClass().getSimpleName());
+                    }
                     samples.append(snapshot);
                     Thread.sleep(sampleSeconds * 1000L);
                     continue;
                 }
+                // Reuse timed-out tickets until they complete; only start another
+                // barrier round after all three producer queues have caught up.
+                producerBarriers = new Future<?>[3];
                 // This pinned SDK's void flush does not reset an exhausted retry
                 // budget. Retry only during drain, bounded by the same deadline;
                 // preserve both queued data and all diagnostic failure counters.
@@ -190,6 +213,11 @@ final class NativeUploadDrain {
         executor.submit(() -> {}).get(5, TimeUnit.SECONDS);
     }
 
+    static void barrier(ExecutorService executor, Future<?>[] pending, int index, long timeoutMs) throws Exception {
+        if (pending[index] == null) pending[index] = executor.submit(() -> {});
+        pending[index].get(timeoutMs, TimeUnit.MILLISECONDS);
+    }
+
     private static void stopProducers(boolean replayEnabled, boolean rumEnabled) throws Exception {
         if (replayEnabled) {
             Object feature = SessionReplayManager.get().getFeature("session-replay").unwrap();
@@ -251,21 +279,15 @@ final class NativeUploadDrain {
             }
         }
         JSONObject diagnostics = traffic.snapshot().getJSONObject("summary");
-        if (diagnostics.optBoolean("incomplete", true) || diagnostics.optLong("omitted_records", -1) != 0
-                || !diagnostics.isNull("last_error")) throw new IllegalStateException("Diagnostics incomplete");
+        long successes = successfulSdkUploads(diagnostics);
         JSONObject counters = diagnostics.getJSONObject("counters");
         long discards = 0, rejected = 0, failures = 0;
-        long successes = 0;
         Iterator<String> keys = counters.keys();
         while (keys.hasNext()) {
             String key = keys.next();
             if (key.endsWith(".discard.observations")) discards += counters.getLong(key);
             if (key.endsWith(".reason.non_retryable_response")) rejected += counters.getLong(key);
             if (key.endsWith(".upload_end.failure")) failures += counters.getLong(key);
-            // The diagnostics "other" bucket can contain Replay resource checks.
-            // A successful check is not an uploaded asset or useful progress.
-            if (key.endsWith(".upload_end.success") && !key.startsWith("other."))
-                successes += counters.getLong(key);
         }
         long inflight = diagnostics.getLong("in_flight_uploads");
         return new JSONObject().put("readable", inflight >= 0)
@@ -276,5 +298,23 @@ final class NativeUploadDrain {
                 .put("http_400_count", JSONObject.NULL).put("upload_failure_count", failures)
                 .put("upload_success_count", successes)
                 .put("diagnostics", diagnostics);
+    }
+
+    static long successfulSdkUploads(JSONObject diagnostics) throws Exception {
+        if (diagnostics.optBoolean("incomplete", true) || diagnostics.optLong("omitted_records", -1) != 0
+                || !diagnostics.isNull("last_error")) throw new IllegalStateException("Diagnostics incomplete");
+        JSONObject counters = diagnostics.getJSONObject("counters");
+        long successes = 0;
+        Iterator<String> keys = counters.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            // The "other" bucket can contain Replay resource checks.
+            if (key.endsWith(".upload_end.success") && !key.startsWith("other.")) {
+                long count = counters.getLong(key);
+                if (count < 0) throw new IllegalStateException("Negative upload success count");
+                successes = Math.addExact(successes, count);
+            }
+        }
+        return successes;
     }
 }

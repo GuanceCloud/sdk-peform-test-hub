@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import sys
 
-from report_presentation import throughput_availability, UPLOAD_ACCEPTANCE_NOTE
+from report_presentation import throughput_availability, UPLOAD_ACCEPTANCE_NOTE, sdk_versions_text
 from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows
 from generate_report import (METRICS, comparison, display, load_run, numeric,
                              read_json, redact, summarize_frames, summarize_resources, summarize_resource_phases, table)
@@ -31,6 +31,7 @@ from measurement_contract import (GENERATOR_VERSION, contract, duration_statisti
 from report_details import extra_metrics, scenario_table, timing_table, events_table, disk_table, network_table
 from report_sections import assemble_sections
 from portable_report_core import repeated_metrics, paired_deltas, report_status, selected_acceptance_input, workload_throughput
+from sdk_inner_log import SIGNAL_KEYS, count_log_signals
 
 THRESHOLDS = {'throughput_ratio_min': .95, 'fps_drop_pct': 5., 'cpu_delta_pp': 5., 'memory_delta_mib': 20.}
 ACCEPTANCE_CATALOG = read_json(Path(__file__).with_name('report_assets') / 'acceptance_metric_catalog.json')
@@ -39,6 +40,48 @@ ACCEPTANCE_CATALOG = read_json(Path(__file__).with_name('report_assets') / 'acce
 def repeated(values):
     return repeated_metrics({'value': values})['value']
 
+
+def environment_card(index, conditions):
+    """Show a readable identity first and retain complete recorded evidence."""
+    device = conditions.get('device')
+    if isinstance(device, dict):
+        target = [device.get('model') or conditions.get('native_platform') or conditions.get('platform')]
+        os_version = device.get('release') or device.get('os_version')
+        if os_version:
+            target.append(f'{conditions.get("native_platform") or conditions.get("platform") or "OS"} {os_version}')
+        if device.get('api_level') is not None:
+            target.append(f'API {device["api_level"]}')
+        if device.get('abi'):
+            target.append(device['abi'])
+        if device.get('simulator') is True:
+            target.append('Simulator')
+        elif device.get('simulator') is False:
+            target.append('Physical device')
+        device_detail = ('<details><summary>Device metadata</summary><pre>'
+                         + display(json.dumps(device, ensure_ascii=False, sort_keys=True, indent=2))
+                         + '</pre></details>')
+    else:
+        target = [device or 'N/A']
+        device_detail = ''
+    platform = conditions.get('platform')
+    framework = conditions.get('framework')
+    context_parts = [platform] if platform else []
+    if framework and framework != platform:
+        context_parts.append(framework)
+    context = ' / '.join(str(value) for value in context_parts)
+    target_html = ' · '.join('<span>' + display(value) + '</span>' for value in target if value)
+    versions = '<br>'.join(display(line) for line in sdk_versions_text(conditions).splitlines())
+    build = conditions.get('build_identity')
+    build_text = str(build) if build not in (None, '') else 'N/A'
+    return ('<article class="environment-card"><h3>' + display(chart_case_label(index, conditions))
+            + '</h3><div class="environment-grid">'
+            + '<div><h4>Device</h4><p class="environment-primary">' + target_html
+            + '</p><p class="environment-context">' + display(context or 'N/A') + '</p>' + device_detail + '</div>'
+            + '<div><h4>SDK versions</h4><p class="environment-versions">' + versions + '</p></div>'
+            + '<div><h4>Build identity</h4><p><code>' + display(build_text) + '</code></p></div>'
+            + '<div><h4>Collector version</h4><p>'
+            + display((conditions.get('measurement_contract') or {}).get('collector_version'))
+            + '</p></div></div></article>')
 
 
 def execution_class(run):
@@ -59,7 +102,8 @@ def conditions(data):
         applied = {key: value for key, value in applied.items() if key != 'run_id'}
     work = {key: value for key, value in requested.get('workload', {}).items() if key not in ('repetitions', 'scenarios')}
     result = {key: run.get(key) for key in (
-        'platform', 'native_platform', 'device', 'build_type', 'sdk_version', 'session_replay_version',
+        'platform', 'framework', 'native_platform', 'device', 'build_type', 'sdk_version', 'native_version',
+        'session_replay_version', 'diagnostics_version', 'plugin_version',
         'sdk_versions', 'native_sdk_versions', 'build_identity', 'creator_version', 'scene_hash', 'scenario', 'engine', 'http_workload_id',
         'workload_definition', 'config', 'cache_isolation', 'ios_gate_evidence_digest', 'evidence_kind', 'synthetic_fixture')}
     duration_definitions = [
@@ -104,6 +148,7 @@ def run_statistics(data):
     metrics.update({key: event.get(key) if numeric(event.get(key)) else None
                     for key in ('log_count', 'rum_action_count', 'rum_resource_count', 'rum_error_count')})
     metrics.update(extra_metrics(event, resources, data['resource_samples'], run.get('platform'), coverage))
+    metrics['uploaded_count'] = data.get('uploaded_events', {}).get('value')
     if run.get('platform') == 'cocos':
         metrics.update(cocos_scene_statistics(data['frame_samples']))
     metrics.update(replay_statistics(data['replay_samples']))
@@ -295,6 +340,7 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
         canonical = json.dumps(condition, sort_keys=True, ensure_ascii=False)
         group_id = hashlib.sha256(canonical.encode()).hexdigest()[:16]
         row = {'run_id': identifier, 'group_id': group_id, 'metrics': stats['metrics'],
+               'uploaded_events': data.get('uploaded_events', {}),
                'throughput_provenance': stats['throughput_provenance'],
                'resource_coverage_ms': stats['resource_coverage_ms'],
                'resource_phases': stats['resource_phases'],
@@ -669,6 +715,7 @@ def render(summary, paths=(), lang="en"):
     # remain outside the statistical JSON schema and each timeline has its own clock.
     accepted = {row['run_id'] for row in summary['runs']}
     evidence = {}
+    evidence_paths = {}
     for path in paths:
         try:
             data = load_run(path)
@@ -676,6 +723,7 @@ def render(summary, paths=(), lang="en"):
             continue
         if data['run']['run_id'] in accepted:
             evidence[data['run']['run_id']] = data
+            evidence_paths[data['run']['run_id']] = path
     overview = []
     for index, group in enumerate(summary['groups'], 1):
         condition = group['conditions']
@@ -719,13 +767,8 @@ def render(summary, paths=(), lang="en"):
         sections.append('<p class="data-note">Delivery status is reported separately from workload completion. Exploratory observations do not establish whole-round ingestion or strict isolation.</p>')
     if any(row.get('workflow_status') == 'failed' for row in summary['runs']):
         sections.append('<p class="notice">Measured workloads completed, but upload settlement failed for some runs. Measurements are retained as exploratory evidence; upload completion remains unverified.</p>')
-    groups['environment'].append(table([
-        {'id': chart_case_label(index, c), 'platform': c.get('platform'), 'device': c.get('device'),
-         'sdk': {'framework_sdk': c.get('sdk_version'), 'native_sdk': c.get('native_sdk_versions')} if c.get('platform') == 'cocos' else c.get('sdk_version'), 'build': c.get('build_identity'),
-         'collector': (c.get('measurement_contract') or {}).get('collector_version')}
-        for index, group in enumerate(summary['groups'], 1) for c in [group['conditions']]
-    ], [('id', 'Configuration'), ('platform', 'Platform'), ('device', 'Device'),
-        ('sdk', 'SDK version'), ('build', 'Build identity'), ('collector', 'Collector version')]))
+    groups['environment'].extend(environment_card(index, group['conditions'])
+                                 for index, group in enumerate(summary['groups'], 1))
     sections = groups['cases']
     sections += ['<h3>Configuration Overview</h3>', table(overview, [
         ('id', 'Case'), ('source_case_ids', 'Source case ID'),
@@ -735,6 +778,8 @@ def render(summary, paths=(), lang="en"):
         ('runs', 'Runs'), ('status', 'Evidence scope')]),
                  '<p class="muted">Case labels identify the configurations above. Compare only matched workloads on the same device. Footprint, RSS and PSS are distinct memory measures; adjacent cases alone do not establish comparability.</p>']
     overview_rows = [{**group['metrics'], 'label': chart_case_label(index, group['conditions']),
+                      'uploaded_events': [row.get('uploaded_events', {}) for row in summary['runs']
+                                          if row['group_id'] == group['group_id']],
                       'target': (group['conditions'].get('config') or {}).get('rate_per_second'),
                       'runs': group['valid_repetitions']} for index, group in enumerate(summary['groups'], 1)]
     sections.append('<h3 id="overview">Scenario Overview</h3>' + scenario_table(overview_rows, repeated=True))
@@ -894,7 +939,30 @@ def render(summary, paths=(), lang="en"):
                                 + comparison_timelines(runs))
     if not evidence:
         sections.append('<p class="muted">N/A — raw run inputs were not supplied for time series.</p>')
-    groups['correctness'] += ['<h3>SDK Inner Log Signals</h3>', '<p class="muted">N/A — no Android-style structured SDK log signal summary is recorded by these native adapters. Raw logs, when present, remain in the exported run directory.</p>']
+    log_section = ['<h3>SDK Inner Log Signals</h3>']
+    android_runs = [(identifier, data) for identifier, data in evidence.items()
+                    if data['run'].get('platform') == 'android']
+    if android_runs:
+        log_rows = []
+        for identifier, _ in android_runs:
+            log_path = evidence_paths[identifier] / 'sdk-inner.log'
+            if not log_path.is_file() or log_path.stat().st_size == 0:
+                log_rows.append({'run_id': identifier, 'log_status':
+                                 'Missing file' if not log_path.is_file() else 'Empty file',
+                                 'signal': 'N/A', 'count': 'N/A'})
+                continue
+            signals = count_log_signals(evidence_paths[identifier], identifier)
+            log_rows.extend({'run_id': identifier, 'log_status': 'Recorded',
+                             'signal': key, 'count': signals[key]} for key in SIGNAL_KEYS)
+        log_section += [table(log_rows, [('run_id', 'Run'), ('log_status', 'Log file'),
+                                        ('signal', 'Signal'), ('count', 'Count')])]
+    elif any(group['conditions'].get('platform') == 'android' for group in summary['groups']):
+        log_section += ['<p class="muted">N/A — raw Android run directories were not supplied for SDK inner-log signals.</p>']
+    else:
+        log_section += ['<p class="muted">N/A — no Android-style structured SDK log signal summary is recorded by these native adapters. Raw logs, when present, remain in the exported run directory.</p>']
+    if any(data['run'].get('platform') != 'android' for data in evidence.values()) and android_runs:
+        log_section += ['<p class="muted">iOS and Cocos adapters do not record structured SDK inner-log signals.</p>']
+    groups['correctness'] += log_section
     sections += ['<h3>Summary and Scenario Breakdown</h3>',
                  '<details><summary>Review lines</summary>' + table([{'parameter': key, 'value': value} for key, value in summary['thresholds'].items()], [('parameter', 'Parameter'), ('value', 'Value')]) + '</details>']
     for index, group in enumerate(summary['groups'], 1):

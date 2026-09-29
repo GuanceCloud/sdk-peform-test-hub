@@ -113,7 +113,7 @@ def assess(run, summary, native, receipts, case):
     return {'name':name,'run_id':run['run_id'],'replay_enabled':enabled,'text_privacy':text_privacy,'image_privacy':image_privacy,
             'status':'failed' if reasons else 'passed','reasons':sorted(set(reasons)), 'association':association,
             'privacy_views':views,'segment_count':len(segments),'uploaded_asset_count':len(assets),
-            'backend_ingestion':'unverified','web_replay':'not_exercised'}
+            'web_replay':'not_exercised'}
 
 
 def write_report(directory,cases,error=None):
@@ -134,7 +134,7 @@ def write_report(directory,cases,error=None):
         table=f'<div class="scroll"><table><tr><th>Appearance</th><th>View ID</th><th>Snapshots</th><th>Static text</th><th>Plain input</th><th>Secure input</th><th>Image</th></tr>{rows}</table></div>' if case['replay_enabled'] else ''
         success='Recorded fixtures and native/web association match the control.' if case['replay_enabled'] else 'RUM UI flow verified; no Replay segments or assets received during the matched observation window.'
         content.append(f'<h2>{esc(case["name"])} · {case["status"]}</h2><p>{esc(case["text_privacy"])}<br>{esc(case["image_privacy"])}</p><p>{case["segment_count"]} segments · {case["uploaded_asset_count"]} uploaded assets</p><p>{esc("; ".join(case["reasons"]) or success)}</p>{table}<p><a href="{esc(case["run_dir"])}/report.html">Native run report</a></p>')
-    (directory/'report.html').write_text(f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>iOS Replay privacy evidence</title><style>body{{font:15px system-ui;max-width:1450px;margin:32px auto;padding:0 20px;color:#1c283c}}table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #ddd;padding:10px;white-space:nowrap;text-align:left}}td{{font-size:13px}}th{{background:#eaf0fa}}.scroll{{overflow:auto}}.notice{{background:#fff6df;padding:16px}}</style><h1>iOS Replay privacy evidence</h1><p>Functional checks: <strong>{result['status']}</strong></p><p class="notice">Physical-device G1, backend ingestion and full browser Replay remain pending.</p>{''.join(content)}<h2>Scope</h2><ul>{''.join('<li>'+esc(s)+'</li>' for s in result['limitations'])}</ul><p>{esc(error or '')}</p><p><a href="replay-transport-summary.json">Reconciliation JSON</a> · <a href="receipts.jsonl">Sanitized recording evidence</a></p></html>''')
+    (directory/'report.html').write_text(f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>iOS Replay privacy evidence</title><style>body{{font:15px system-ui;max-width:1450px;margin:32px auto;padding:0 20px;color:#1c283c}}table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #ddd;padding:10px;white-space:nowrap;text-align:left}}td{{font-size:13px}}th{{background:#eaf0fa}}.scroll{{overflow:auto}}.notice{{background:#fff6df;padding:16px}}</style><h1>iOS Replay privacy evidence</h1><p>Functional checks: <strong>{result['status']}</strong></p><p class="notice">Physical-device G1 and full browser Replay remain pending.</p>{''.join(content)}<h2>Scope</h2><ul>{''.join('<li>'+esc(s)+'</li>' for s in result['limitations'])}</ul><p>{esc(error or '')}</p><p><a href="replay-transport-summary.json">Reconciliation JSON</a> · <a href="receipts.jsonl">Sanitized recording evidence</a></p></html>''')
     return result
 
 

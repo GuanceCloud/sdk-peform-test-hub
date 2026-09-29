@@ -23,7 +23,7 @@ class PerfConfig {
     boolean enableSessionReplay = true;
     boolean useFileDataStore = true;
     boolean autoSync = true;
-    boolean enableSdkDebugLog = false;
+    boolean enableSdkDebugLog = true;
     boolean compress = true;
     boolean allowDestructive = false;
     float logSamplingRate = 1f;

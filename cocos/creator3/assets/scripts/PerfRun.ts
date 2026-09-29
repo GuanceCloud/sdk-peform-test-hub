@@ -349,7 +349,7 @@ export class PerfRun {
       ...this.sampleDurations.fields('sample_duration', 'admitted_sample_including_http_and_sdk_calls'),
       ...this.sdkDurations.fields('sdk_api_duration', 'logger_log_rum_action_error_resource_groups_trace_headers_excluding_http_wait'),
       ...this.httpDurations.fields('http_duration', 'xhr_send_to_load_error_timeout_abort'),
-      tags: { rate_per_sec: String(this.rate), thread_count: '1' }, accepted_count: null, uploaded_count: null,
+      tags: { rate_per_sec: String(this.rate), thread_count: '1' }, uploaded_count: null,
       measurement_phase: this.phase,
       sdk_traffic_window: phase === 'complete' ? { start: this.trafficStart ?? {},
         end: host<Row>('monitoring_status', { run_id: this.store!.runID }).snapshot ?? {} } : undefined };

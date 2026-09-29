@@ -58,8 +58,7 @@ def summarize(rows, run_id):
             'received_unique_count': len(accepted) if receipts else None,
             'duplicate_count': sum(n-1 for n in accepted.values()) if receipts else None,
             'failed_response_event_count': sum(rejected.values()) if receipts else None,
-            'by_measurement': {kind: sum(key[0] == kind for key in accepted) for kind in ('log', 'action', 'error')} if receipts else {},
-            'accepted_count': None}
+            'by_measurement': {kind: sum(key[0] == kind for key in accepted) for kind in ('log', 'action', 'error')} if receipts else {}}
 
 
 def main():

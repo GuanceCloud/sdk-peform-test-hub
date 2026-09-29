@@ -282,7 +282,7 @@ adapters normalize them into a shared report model containing at least:
 | execution | Phase times, workload status, errors, termination reason |
 | metrics | Metric ID, value, unit, scope, source, method, sample count, coverage, availability reason |
 | comparison | Comparison type, baseline run ID, matching conditions, eligibility and reasons |
-| delivery | Delivery status/evidence; observable generated, called, received, dropped, and acknowledged counts |
+| delivery | SDK upload status/evidence; observable generated calls, uploaded events, request outcomes, drops, and queue backlog |
 | verdict | Decision, threshold version, validity, and failure/inconclusive reasons |
 
 Record four status dimensions independently instead of using one success flag:
@@ -296,6 +296,17 @@ This is the target vocabulary. Adapters explicitly map historical aliases; missi
 evidence cannot be upgraded. Results without thresholds may display data but cannot
 receive a pass verdict. Declare in advance whether delivery confirmation is required
 for the case to pass.
+
+SDK uploaded event counts (`uploaded_count`) are in scope and require SDK-side
+evidence. Keep them separate from upload request counts and generated API calls;
+one request may contain multiple events. Unavailable uploaded event counts remain
+null, never inferred from queue emptiness or HTTP success. Server-received event
+counts and backend ingestion checks are outside this project's test scope. New
+results must not emit `accepted_count` or backend ingestion status placeholders;
+reports and acceptance gates must not expose or require them. Readers may accept
+historical fields without projecting them into report metrics; preserve raw files.
+Controlled local receiver counts remain scoped transport diagnostics, not backend
+acceptance metrics.
 
 Metrics must follow these rules:
 
@@ -416,22 +427,32 @@ display unit in the normalized model. UID/process traffic, workload traffic, and
 SDK HTTP body traffic have different scopes and must remain separate series.
 
 - Use the shared chart presentation in `tools/perf/report_presentation.py` for
-  SDK/UID traffic charts. Format each axis tick, bar label, tooltip, and overview
+  SDK/total-network traffic charts. Format each axis tick, bar label, tooltip, and overview
   card independently as B, KB, MB, or GB using 1000-based conversion and a space
   before the unit. Rates add `/s`. Plot height and normalized values remain in
   raw bytes or B/s; mixed display units must never affect comparisons. Preserve
   `≥` for known partial values and N/A for missing observations. Never append the
   semantic word `bytes` to an unscaled chart value. Adjacent tables retain exact
   byte counts with a `B` unit.
-- A matrix report places UID and SDK HTTP body traffic in one scenario comparison
-  chart, with a single labeled left byte axis shared by every series. UID covers all
-  completed baseline and SDK cases; RUM, Log, and Replay bars appear for SDK cases
-  only. Add a signed UID difference bar immediately after each SDK case's UID bar,
-  subtracting its validated paired baseline's measured-phase UID total. Missing or
-  ineligible pairs and incomplete UID observations produce N/A, never a fabricated
+- A matrix report places total network and SDK HTTP body traffic in one scenario
+  comparison chart, with a single labeled left byte axis shared by every series.
+  Total network means measured-phase TX + RX in the collector's actual scope:
+  Android application UID, an available process counter, or iOS physical device
+  interfaces (including other applications). Label the scope explicitly in charts
+  and evidence tables. UID is the Android implementation, not the cross-platform
+  metric name. Workload HTTP and SDK bodies cannot substitute for total traffic.
+  Integrate recorded interval rates over their sampling durations, or difference
+  contiguous counters; never sum absolute counters. Preserve missing intervals,
+  counter resets and interface changes as unavailable/partial observations.
+  Total network covers all completed baseline and SDK cases; RUM, Log, and Replay
+  bars appear for SDK cases only. Add a signed total-network difference bar after
+  each SDK case's total bar, subtracting its validated paired baseline total only
+  when scopes match and both observations are complete. Device-wide differences
+  remain exploratory device observations, not isolated SDK overhead. Missing or
+  ineligible pairs and incomplete observations produce N/A, never a fabricated
   zero or a difference between partial subtotals. Keep the same delta in the HTML
-  evidence and Word table. Shared scales allow byte-magnitude comparisons, but UID
-  and SDK scopes remain distinct and do not form an accounting equality.
+  evidence and Word table. Shared scales allow byte-magnitude comparisons, but
+  total network and SDK scopes do not form an accounting equality.
   Baseline SDK-channel observations remain in the evidence
   table, never as comparison bars. Keep distinct loads and Replay variants separate;
   never pool unmatched conditions. Preserve the relative manifest order and case

@@ -38,6 +38,7 @@ class IOSNetworkReportTests(unittest.TestCase):
             return generate(self.matrix, self.root / 'output', lang=lang)
 
     def test_proxy_is_partial_evidence_in_all_eight_sections(self):
+        self.run.update(sdk_version='unified-1', session_replay_version='unified-1', diagnostics_version='unified-1')
         proxy = {'schema_version': 1, 'source': 'mitmproxy_external_forwarding_proxy',
                  'run_id': 'fixture-run', 'by_channel': {'rum': {'flows': 2, 'tx_http_body_bytes': 123,
                                                                 'rx_http_body_bytes': None,
@@ -47,6 +48,9 @@ class IOSNetworkReportTests(unittest.TestCase):
         (self.run_dir / 'sdk_proxy_traffic.json').write_text(json.dumps(proxy))
         report = self.generate()
         html = report.read_text()
+        environment = html.split('id="section-environment"', 1)[1].split('</section>', 1)[0]
+        self.assertIn('GuanceSDK: unified-1', environment)
+        self.assertNotIn('GuanceSDK/', environment)
         positions = [html.index(f'id="section-{name}"') for name, _, _ in SECTIONS]
         self.assertEqual(positions, sorted(positions))
         self.assertIn('123 bytes', html)

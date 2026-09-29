@@ -81,7 +81,7 @@ class RunnerParityTests(unittest.TestCase):
         self.assertEqual(value('client_token'), '')
         self.assertEqual(value('http_workload_id'), '')
         self.assertEqual(value('allow_destructive'), 'false')
-        self.assertEqual(value('enable_sdk_debug_log'), 'false')
+        self.assertEqual(value('enable_sdk_debug_log'), 'true')
         self.assertEqual(value('target_simulator'), 'true')
         args.target = 'device'
         physical = android_runner.intent_arguments(args, profile, 'identity', {})

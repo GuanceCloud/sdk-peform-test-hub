@@ -19,7 +19,7 @@
     "log_sample_rate": 100,
     "trace_sample_rate": 100,
     "auto_sync": true,
-    "enable_sdk_debug_log": false,
+    "enable_sdk_debug_log": true,
     "compress": false,
     "enable_file_datastore": true,
     "page_size": 10,

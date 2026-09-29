@@ -6,7 +6,7 @@ GAME_FIELDS = ('game_move_count', 'game_fire_count', 'game_hit_count', 'game_rou
 
 EVENT_FIELDS = GAME_FIELDS + ('log_count', 'rum_action_count', 'rum_resource_count', 'rum_error_count',
                 'http_success_count', 'http_failure_count', 'http_response_body_bytes',
-                'uploaded_count', 'accepted_count',
+                'uploaded_count',
                 'sample_target_count', 'sample_attempted_count', 'sample_completed_count', 'sample_failed_count', 'sample_not_started_count', 'sample_backpressure_count', 'sample_inflight_count', 'sample_inflight_peak', 'max_inflight_samples', 'issued_rate_per_second', 'completed_rate_per_second', 'production_duration_ms', 'inflight_tail_duration_ms')
 
 
@@ -126,13 +126,43 @@ def disk_table(rows):
         ('disk_observation_span_ms', 'Observed span ms', 1)])
 
 
+UPLOAD_NOTE = ('Reconstructed SDK uploaded events count Log + RUM records in successful requests across the whole diagnostic session '
+               '(including warmup and drain), not just measured work or unique generated events. Replay is excluded. '
+               'Ambiguous batches remain unavailable. Historical recorded counts retain their unverified scope. '
+               'HTTP counts and body bytes cover measured workload requests only.')
+
+
+def uploaded_event_cells(value, evidence):
+    evidence = evidence if isinstance(evidence, list) else [evidence or {}]
+    if evidence and all(item.get('status') == 'not_required' for item in evidence):
+        return 'Not applicable', 'SDK not initialized for this baseline'
+    reasons = sorted({item['reason'] for item in evidence if item.get('reason')})
+    note = '; '.join(reasons) if reasons else 'Serial batch and successful request evidence'
+    def count(number):
+        return f'{number:,.3f}'.rstrip('0').rstrip('.')
+    if isinstance(value, dict):
+        result = (f"{count(value['median'])} ({count(value['min'])}–{count(value['max'])}; n={value['count']})"
+                  if finite(value.get('median')) else 'N/A')
+    else:
+        result = count(value) if finite(value) else 'N/A'
+    return result, note
+
+
 def network_table(rows):
-    return ('<p class="muted">Process counters, test HTTP and SDK uploads have different scopes. HTTP success does not prove SDK ingestion.</p>'
-            + grid(rows, [('label', 'Scenario / load'), ('network_process_rx_bytes_end', 'Process RX counter MiB', 1048576),
-                ('network_process_tx_bytes_end', 'Process TX counter MiB', 1048576), ('http_success_count', 'HTTP successes', 1),
+    displayed = []
+    title = 'SDK uploaded events (Log + RUM, whole session)'
+    for row in rows:
+        evidence = row.get('uploaded_events') or {}
+        if any(item.get('status') == 'legacy' for item in (evidence if isinstance(evidence, list) else [evidence])):
+            title = 'SDK uploaded events'
+        value, reason = uploaded_event_cells(row.get('uploaded_count'), row.get('uploaded_events'))
+        displayed.append({**row, 'uploaded_value': value, 'uploaded_reason': reason})
+    return ('<p class="muted">Workload HTTP and SDK uploads have different scopes. Upload request counts are separate from event counts.</p>'
+            + grid(displayed, [('label', 'Scenario / load'), ('http_success_count', 'HTTP successes', 1),
                 ('http_failure_count', 'HTTP failures', 1), ('http_response_body_bytes', 'HTTP response body MiB', 1048576),
-                ('uploaded_count', 'SDK uploaded events', 1), ('accepted_count', 'SDK accepted events', 1)])
-            + '<p class="muted">N/A: per-process traffic is not collected; FD is available in newer runs; SDK upload/ingestion requires independent evidence. HTTP body bytes exclude headers, requests and protocol overhead.</p>')
+                ('uploaded_value', title),
+                ('uploaded_reason', 'Upload count evidence')])
+            + '<p class="muted">' + UPLOAD_NOTE + '</p>')
 
 
 def timing_details(events, platform):

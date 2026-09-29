@@ -101,7 +101,7 @@ def assess(run, summary, native_events, receipts, automatic, replay_enabled=Fals
         reasons.append('Native and web views must have distinct identities')
     return {'run_id':run_id, 'automatic_view_tracking':automatic, 'status':'failed' if reasons else 'passed',
             'reasons':reasons, 'linked_views':linked, 'received_views':dict(Counter(e['view_name'] for e in events)),
-            'backend_ingestion':'unverified', 'replay_container_link':'checked' if replay_enabled else 'not_exercised_replay_disabled'}
+            'replay_container_link':'checked' if replay_enabled else 'not_exercised_replay_disabled'}
 
 
 def write_report(directory, cases, error=None):
@@ -117,7 +117,7 @@ def write_report(directory, cases, error=None):
     for case in cases:
         rows=''.join('<tr>'+''.join('<td>'+esc(value)+'</td>' for value in (r['scope'],r['view_name'],r['view_id'],r['session_id'],r.get('view_referrer') or '—',r['update_count']))+'</tr>' for r in case['linked_views'])
         content.append(f'<h2>Automatic tracking: {case["automatic_view_tracking"]} · {case["status"]}</h2><p>{esc("; ".join(case["reasons"]) or "Native lifecycle sequence, web IDs, session and referrer reconciled.")}</p><div class="scroll"><table><tr><th>Scope</th><th>Page</th><th>View ID</th><th>Session ID</th><th>Referrer</th><th>Updates</th></tr>{rows}</table></div><p><a href="{esc(case["run_dir"])}/report.html">Native lifecycle report</a></p>')
-    (directory/'report.html').write_text(f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>iOS UIKit / WKWebView association</title><style>body{{font:15px system-ui;max-width:1450px;margin:32px auto;padding:0 20px;color:#1c283c}}table{{width:100%;border-collapse:collapse}}th,td{{border:1px solid #ddd;padding:10px;white-space:nowrap;text-align:left}}td{{font-size:13px}}th{{background:#eaf0fa}}.scroll{{overflow:auto}}.notice{{padding:16px;background:#fff6df}}</style><h1>iOS UIKit / WKWebView association</h1><p>Functional checks: <strong>{result['status']}</strong></p><p class="notice">Physical-device acceptance, backend ingestion and Replay privacy remain pending.</p>{''.join(content)}<h2>Scope</h2><ul>{''.join('<li>'+esc(s)+'</li>' for s in result['limitations'])}</ul><p><a href="ui-transport-summary.json">Reconciliation JSON</a> · <a href="receipts.jsonl">Collector evidence</a></p><p>{esc(error or '')}</p></html>''')
+    (directory/'report.html').write_text(f'''<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>iOS UIKit / WKWebView association</title><style>body{{font:15px system-ui;max-width:1450px;margin:32px auto;padding:0 20px;color:#1c283c}}table{{width:100%;border-collapse:collapse}}th,td{{border:1px solid #ddd;padding:10px;white-space:nowrap;text-align:left}}td{{font-size:13px}}th{{background:#eaf0fa}}.scroll{{overflow:auto}}.notice{{padding:16px;background:#fff6df}}</style><h1>iOS UIKit / WKWebView association</h1><p>Functional checks: <strong>{result['status']}</strong></p><p class="notice">Physical-device acceptance and Replay privacy remain pending.</p>{''.join(content)}<h2>Scope</h2><ul>{''.join('<li>'+esc(s)+'</li>' for s in result['limitations'])}</ul><p><a href="ui-transport-summary.json">Reconciliation JSON</a> · <a href="receipts.jsonl">Collector evidence</a></p><p>{esc(error or '')}</p></html>''')
     return result
 
 

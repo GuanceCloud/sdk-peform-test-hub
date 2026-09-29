@@ -1053,7 +1053,94 @@ var FTPerfReportCore = (function () {
     return result;
   }
 
-  return {version: 1, weightedMetrics: weightedMetrics, frameTimings: frameTimings,
+  // Count transmitted Log/RUM records, never generated calls or Replay files.
+  // The pinned exporters omit a batch/attempt join key. Only complete, strictly
+  // serial batch -> start -> successful end sequences are reconstructable.
+  function uploadedEvents(input) {
+    var run = input.run || {}, envelope = input.envelope || {}, summary = envelope.summary || {};
+    var events = input.events, channels = {}, total = 0;
+    var result = {value: null, status: 'unavailable', unit: 'events',
+      scope: 'log_rum_successful_records_whole_session', phase: 'whole_session',
+      source: 'sdk-diagnostics/events.jsonl', method: 'pinned_serial_batch_success_v1',
+      channels: channels, reason: null};
+    function unavailable(reason) { result.reason = reason; return result; }
+    if (run.scenario === 'baseline') {
+      result.status = 'not_required';
+      return unavailable('SDK not initialized for this baseline');
+    }
+    if (!input.error && !envelope.schema_version && (!events || !events.length) &&
+        input.complete_case_count === 1 && Number.isSafeInteger(input.legacy_count) && input.legacy_count >= 0) {
+      result.value = input.legacy_count; result.status = 'legacy';
+      result.scope = 'legacy_recorded_scope_unverified'; result.phase = 'unknown';
+      result.source = 'stress.jsonl uploaded_count'; result.method = 'recorded_value';
+      result.reason = 'Legacy recorded count; channel and phase scope unverified';
+      return result;
+    }
+    if (!((run.platform === 'android' && run.sdk_version === '1.7.6-alpha08') ||
+          (run.platform === 'ios' && run.sdk_version === '1.6.8-alpha.8')) ||
+        (run.framework && run.framework !== 'native'))
+      return unavailable('SDK batch association is not verified for this version');
+    if (input.complete_case_count !== 1)
+      return unavailable('Whole-session uploads cannot be assigned to multiple cases');
+    if (input.error || envelope.error || summary.last_error || envelope.schema_version !== 1 ||
+        !run.run_id || envelope.run_id !== run.run_id || summary.schema_version !== 1 ||
+        !summary.session_id || summary.platform !== run.platform)
+      return unavailable('Missing or mismatched diagnostic export');
+    if (!Array.isArray(events) || summary.state !== 'stopped' ||
+        !finite(summary.started_ms) || !finite(summary.updated_ms) || summary.updated_ms < summary.started_ms ||
+        !summary.counters || typeof summary.counters !== 'object' ||
+        !(summary.incomplete === false || summary.incomplete === 0) ||
+        summary.omitted_records !== 0 || summary.pending_records !== 0 ||
+        summary.in_flight_uploads !== 0 || summary.records !== events.length)
+      return unavailable('Incomplete diagnostic event stream');
+    if (events.some(function (event) {
+      return !event || event.schema_version !== 1 || event.session_id !== summary.session_id ||
+        !finite(event.time_ms) || event.time_ms < summary.started_ms || event.time_ms > summary.updated_ms;
+    })) return unavailable('Diagnostic event identity or time mismatch');
+    var counters = summary.counters || {}, seen = Object.create(null);
+    ['log', 'rum'].forEach(function (channel) {
+      var batch = null, attempt = null, count = 0, batches = 0, lastTime = -Infinity, reason = null;
+      events.filter(function (event) { return event.channel === channel; }).forEach(function (event) {
+        if (reason) return;
+        if (event.time_ms < lastTime) { reason = 'Non-monotonic diagnostic events'; return; }
+        lastTime = event.time_ms;
+        if (event.event_type === 'retry' || event.event_type === 'discard') {
+          reason = 'Retries or discarded records require explicit batch identity';
+        } else if (event.event_type === 'batch') {
+          if (batch !== null || !Number.isSafeInteger(event.count) || event.count <= 0)
+            reason = 'Ambiguous or invalid upload batch';
+          else batch = event.count;
+        } else if (event.event_type === 'upload_start') {
+          if (batch === null || attempt !== null || typeof event.attempt_id !== 'string' ||
+              !event.attempt_id || seen[event.attempt_id]) reason = 'Unmatched or concurrent upload attempt';
+          else { attempt = event.attempt_id; seen[attempt] = true; }
+        } else if (event.event_type === 'upload_end') {
+          if (batch === null || attempt === null || event.attempt_id !== attempt)
+            reason = 'Unmatched upload completion';
+          else if (event.outcome !== 'success' || !finite(event.status_code) ||
+                   event.status_code < 200 || event.status_code >= 300 || event.transport_error)
+            reason = 'Failed upload requires explicit batch identity';
+          else { count += batch; batches++; batch = null; attempt = null; }
+        }
+      });
+      if (!reason && (batch !== null || attempt !== null)) reason = 'Unfinished upload batch';
+      if (!reason && (!Number.isSafeInteger(count) ||
+          (counters[channel + '.batch.count'] || 0) !== count ||
+          (counters[channel + '.batch.observations'] || 0) !== batches ||
+          (counters[channel + '.upload_end.observations'] || 0) !== batches ||
+          (counters[channel + '.upload_end.success'] || 0) !== batches))
+        reason = 'Diagnostic counters disagree with event stream';
+      channels[channel] = {value: reason ? null : count, successful_requests: batches, reason: reason};
+      total += count;
+    });
+    var reasons = Object.keys(channels).filter(function (key) { return channels[key].reason; });
+    if (reasons.length) return unavailable(reasons.map(function (key) { return key + ': ' + channels[key].reason; }).join('; '));
+    if (!Number.isSafeInteger(total)) return unavailable('Invalid uploaded event total');
+    result.value = total; result.status = 'available';
+    return result;
+  }
+
+  return {version: 1, uploadedEvents: uploadedEvents, weightedMetrics: weightedMetrics, frameTimings: frameTimings,
     durationStatistics: durationStatistics,
     repeatedMetrics: repeatedMetrics,
     pairedDeltas: pairedDeltas, statusDimensions: statusDimensions,

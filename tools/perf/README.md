@@ -274,12 +274,23 @@ HTML charts use two equal columns on viewports wider than 1000 px, including
 Cocos comparisons and the matrix scenario comparison. Narrow screens use one
 column; an unpaired chart keeps its half-width slot on desktop. Compact SVG
 canvases keep axis labels legible, and dense plots scroll within their cards.
-The matrix scenario comparison places UID and SDK HTTP body traffic in one chart
-with one shared left byte axis. Each SDK case includes a UID delta bar immediately
-after its UID bar, computed against its validated paired baseline. Negative deltas
-remain signed; missing pairs or partial UID observations give N/A. The raw traffic
-table and Word overview include the same delta. SDK body and UID scopes remain
-distinct even though their axis scale is shared.
+The matrix scenario comparison places total network and SDK HTTP body traffic
+in one chart with a shared left byte axis. Android uses application UID TX + RX;
+iOS native integrates recorded physical-interface rates, and Cocos iOS derives
+intervals from contiguous physical-interface snapshots. iOS device totals include
+other applications and are labeled explicitly. Available process observations
+use a separate process scope; missing process intervals never use device values.
+The shared model adds `metrics.network_total` and `network_rate`, preserving
+historical `uid` fields as Android evidence. Raw artifacts remain unchanged.
+Each SDK case includes a signed total-network delta against its validated paired
+baseline only for complete observations with the same scope. Missing pairs,
+partial observations and scope mismatches give N/A. Device differences are not
+isolated SDK overhead. HTML and Word consume the same totals, scope and delta.
+This mapping covers shared single/matrix HTML and Word, plus Android entry points
+using the shared projection. Native in-app exports have not adopted this chart;
+this change does not certify those exports or older generated reports. Summary-only
+iOS exports without interval evidence retain N/A; workload/SDK bytes are not used
+as a replacement. Regenerate from retained raw samples to populate this chart.
 Matrix charts and summary tables use `C1 baseline`, `C2 sdk_light`, and the same
 short label pattern for further cases. The opening configuration overview maps
 those labels to load, phase durations, threads, Replay state, and source case IDs;
@@ -304,6 +315,11 @@ The shared
 Android/iOS/Cocos Word generator uses those section names and order and includes
 the four normalized statuses for every readable run in its parent status. The
 legacy Android Word command retains its fixed-template calculations and limits.
+Android matrix HTML reports read each included run's `sdk-inner.log` with the same
+signal parser as the legacy Android single-run HTML report. Missing and empty files are
+shown separately from zero observed matches; iOS and Cocos adapters do not export
+this structured signal summary. SDK debug logging is a collection setting, not
+proof that a particular signal occurred or that the backend ingested an event.
 The App comparison report normalizes the four status dimensions per case and
 records a conservative parent verdict. It records shared strict-pair prerequisite
 failures but does not issue strict acceptance. Synthetic previews are visibly labeled and
@@ -385,6 +401,38 @@ receipts are not required. Historical summaries remain unchanged; their evidence
 is evaluated during report generation. Performance acceptance still requires its
 own measurement and threshold checks. No recovery attempt is displayed explicitly
 as such instead of implying missing upload evidence.
+SDK uploaded event counts (`uploaded_count`) remain a separate report metric.
+They require SDK-side event evidence and stay N/A when unavailable; successful
+upload request counts and HTTP body bytes cannot substitute for event counts.
+For native Android `1.7.6-alpha08` and iOS `1.6.8-alpha.8`, the shared
+`report_core.js` reconstructs Log + RUM counts from complete
+`sdk-diagnostics/events.jsonl` exports. Each channel must have an unambiguous
+serial `batch(count) -> upload_start(attempt_id) -> upload_end(success, 2xx)`
+sequence. The stopped summary must match the run/session, event count and channel
+counters, with no omitted/pending records or unfinished requests. Retries,
+discards, concurrent/unmatched batches, unsupported SDK versions and multi-case
+sessions stay unavailable with a reason. This conservative historical adapter
+does not infer a batch identity that the exporter did not record.
+
+The report labels these counts **Log + RUM, whole session**: warmup and drain are
+included, Replay is excluded, and retained-cache records may be included. They
+count records in successful requests, not unique generated events, workload API
+calls, or measured-phase uploads. Baselines display **Not applicable**. Historical
+non-null `stress.jsonl` counts remain readable with their unverified scope marked;
+they are not relabeled as reconstructed evidence. Python HTML/Word and iOS App
+comparison exports use the same core operation. The network table omits the
+uncollected process RX/TX counter columns; existing traffic charts retain their
+explicit UID/process/device scope.
+
+Run `python3 -m unittest test_uploaded_events test_report_details test_portable_report_core`
+from `tools/perf` to check reconstruction guards, raw preservation, report model
+parity and the macOS JavaScriptCore bridge. Debug log files and successful-looking
+SDK log messages are not event-count evidence on their own.
+
+Server-received counts (`accepted_count`) and backend ingestion status are outside
+the test scope and are omitted from new results, report metrics and acceptance
+checks. Historical raw fields remain readable and unchanged. Controlled local
+receiver counts are retained only for the dedicated transport diagnostics.
 Word resource comparisons reuse the shared metric catalog for units, including
 UID rates, collector duration, file descriptors, and observed peaks.
 
@@ -402,6 +450,21 @@ UID rates, collector duration, file descriptors, and observed peaks.
 Run `python3 -m unittest test_report_entry_parity` from `tools/perf` for
 same-input model checks. It uses temporary sanitized runs and does not touch
 device state or retained raw exports.
+
+Environment/version sections list SDK packages individually using recorded run
+metadata, including SDK-off baselines. Android displays `ft-sdk`, `ft-native`,
+and `ft-session-replay`, plus recorded diagnostics/plugin versions; iOS displays
+one `GuanceSDK` version because Agent, Replay, and Diagnostics share a release.
+Cocos displays both
+wrapper packages from `sdk_versions` and OS-qualified packages from
+`native_sdk_versions`. Additional recorded package-map entries remain visible.
+Missing versions are N/A; generators never substitute the current checkout's
+dependency versions into historical results. Matrix grouping retains native and
+diagnostics versions so different integrations do not collapse into one row.
+The shared HTML/Word paths, Android legacy templates, specialized iOS network
+HTML, and iOS in-app comparison export display these package versions. Native
+iOS uses its own table assembly. Verify host presentation and grouping with
+`python3 -m unittest test_sdk_versions` from `tools/perf`.
 
 Shared host HTML generated with `--lang zh` contains translated report text at
 generation time, including section and chart headings, so its initial Chinese
@@ -446,8 +509,8 @@ single-run, matrix HTML and Word entry points consume the same `sdk_traffic`
 records, including Cocos hosts. iOS GuanceSDK `1.6.8-alpha.8` Diagnostics uses the
 same schema-1 counters and phase-window envelope as Android FTDiagnostics;
 `collector_source` and `collector_version` retain the actual collector provenance.
-The matrix HTML compares UID traffic across completed cases and shows a separate
-SDK-channel chart for completed SDK cases; the evidence table retains only runs
+The matrix HTML compares total network traffic across completed cases and shows
+SDK-channel bars for completed SDK cases on the same byte axis; the evidence table retains only runs
 with usable completed-workload measurements. The Word report uses the same case
 projection in an overview table. Interrupted or unexecuted cases remain in the
 execution manifest; if no run qualifies, no comparison report is generated. Workload labels
@@ -484,8 +547,8 @@ scope notes and availability rules. This counts
 completed SDK HTTP body observations, separately from UID/device/workload bytes;
 window averages are not bandwidth peaks. The default HTML includes the same
 baseline/light/medium total-traffic chart as the historical layout: four adjacent
-UID, RUM, Log and Replay bars per case, with TX + RX totals, N/A gaps and partial
-subtotal markers. It also retains the SDK average-rate and scenario UID
+total-network, RUM, Log and Replay bars per case, with TX + RX totals, N/A gaps and partial
+subtotal markers. It also retains the SDK average-rate and scenario total-network
 average/peak charts. Both HTML entry points reuse the shared chart projection;
 `--legacy-layout` is not required to display traffic charts. UID rates use
 measured samples and the shared duration-weighted statistics, preserving case
