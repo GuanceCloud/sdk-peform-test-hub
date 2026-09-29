@@ -560,7 +560,7 @@ class MatrixReportTests(unittest.TestCase):
         self.assertEqual(cpu.args[2][0]['annotations'], [None, 'Δ -6.00 pp', None])
         self.assertNotIn('Process CPU by denominator delta vs baseline', calls)
         self.assertIn('metric-grid', text)
-        sections = ['id="stress"', 'id="resources"', 'id="compatibility"', 'id="raw"', 'id="json"']
+        sections = ['id="resources"', 'id="stress"', 'id="timelines"', 'id="compatibility"', 'id="raw"', 'id="json"']
         self.assertEqual([text.index(section) for section in sections], sorted(text.index(section) for section in sections))
 
     def test_common_matrix_charts_use_the_same_components_on_all_hosts(self):
@@ -579,10 +579,21 @@ class MatrixReportTests(unittest.TestCase):
                 self.assertIn('C1 baseline', core)
                 self.assertIn('C2 sdk_light', core)
                 self.assertIn('class="chart-grid"', core)
+                for block_id, next_id in (('resources', 'stress'), ('stress', 'timelines')):
+                    block = core.split(f'id="{block_id}"', 1)[1].split(f'id="{next_id}"', 1)[0]
+                    self.assertNotIn('<table>', block)
                 if platform != 'android':
                     self.assertNotIn('<h4>Android PSS</h4>', core)
                 self.assertEqual('<h4>Physical footprint</h4>' in core, platform != 'android')
                 evidence = html.split('id="section-evidence"', 1)[1].split('</section>', 1)[0]
+                self.assertIn('<details class="evidence-detail" id="evidence-metrics">', evidence)
+                self.assertIn('cpu_process_pct_total', evidence)
+                self.assertIn('id="evidence-phases"', evidence)
+                self.assertIn('id="sdk-traffic-matrix-evidence"', evidence)
+                self.assertNotIn('id="sdk-traffic-matrix-evidence"', core)
+                environment = html.split('id="section-environment"', 1)[1].split('</section>', 1)[0]
+                self.assertEqual(environment.count('class="environment-card"'), 1)
+                self.assertIn('C1 baseline / C2 sdk_light', environment)
                 self.assertNotIn('Cocos Frame and Scene Timelines', evidence)
                 if platform == 'cocos':
                     specialized = html.split('id="section-specialized"', 1)[1].split('</section>', 1)[0]
@@ -621,9 +632,11 @@ class MatrixReportTests(unittest.TestCase):
         self.assertIn('C2 sdk_light</text>', traffic)
         self.assertNotIn('sample/s</text>', traffic)
         self.assertNotIn('chart-card-wide', scenario)
-        performance = actual.split('id="section-performance"', 1)[1].split('<h3>场景对比</h3>', 1)[0]
-        self.assertIn('id="sdk-traffic-matrix-evidence"', performance)
-        self.assertNotIn('<h4>总网络流量与 SDK HTTP 正文流量</h4>', performance)
+        performance = actual.split('id="section-performance"', 1)[1].split('id="section-comparisons"', 1)[0]
+        evidence = actual.split('id="section-evidence"', 1)[1].split('<script', 1)[0]
+        self.assertNotIn('id="sdk-traffic-matrix-evidence"', performance)
+        self.assertIn('id="sdk-traffic-matrix-evidence"', evidence)
+        self.assertIn('<h4>总网络流量与 SDK HTTP 正文流量</h4>', performance)
 
     def test_android_stress_labels_use_replay_initialization(self):
         def android(run):
@@ -676,7 +689,7 @@ class MatrixReportTests(unittest.TestCase):
         self.assertTrue(cpu_calls[0].kwargs['show_missing'])
 
         rendered = render(summarize(paths), paths)
-        evidence = rendered.split('id="section-evidence"', 1)[1].split('<h3>Summary and Scenario Breakdown', 1)[0]
+        evidence = rendered.split('id="timelines"', 1)[1].split('id="disk"', 1)[0]
         cpu_chart = evidence.split('<h4>Process CPU / all active cores</h4>', 1)[1].split('</div></div>', 1)[0]
         self.assertEqual(cpu_chart.count('<polyline'), 2)
         self.assertIn('C1 baseline', cpu_chart)

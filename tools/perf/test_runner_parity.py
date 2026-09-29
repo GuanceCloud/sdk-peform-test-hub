@@ -280,5 +280,93 @@ class RunnerParityTests(unittest.TestCase):
             self.assertEqual(manifest['delivery_status'], 'pending')
 
 
+class AndroidReadinessTests(unittest.TestCase):
+    def test_adb_diagnostics_identify_the_step_without_disclosing_credentials(self):
+        for diagnostic, reason in [
+            ("error: device 'serial' not found", 'Selected device is unavailable'),
+            ('error: device offline', 'Device is offline'),
+            ('error: device unauthorized', 'Device is unauthorized'),
+            ('could not install listener: Operation not permitted', 'ADB access was denied'),
+            ('cannot connect to daemon', 'Cannot connect to the ADB server'),
+            ('Error type 3: Activity class does not exist', 'Test activity is unavailable'),
+            ('unrecognized failure', 'raw ADB output is withheld'),
+        ]:
+            result = argparse.Namespace(returncode=1, stdout='SECRET_OUTPUT',
+                                        stderr=diagnostic + '\nSECRET_STDERR')
+            with self.subTest(diagnostic=diagnostic), patch.object(android_runner.subprocess, 'run', return_value=result):
+                with self.assertRaises(RuntimeError) as caught:
+                    android_runner.adb('serial', 'shell', input_text='--es client_token SECRET_INPUT')
+                message = str(caught.exception)
+                self.assertIn('app control over shell stdin failed (exit 1)', message)
+                self.assertIn(reason, message)
+                self.assertNotIn('SECRET', message)
+                self.assertIs(android_runner.adb('serial', 'shell', allow_failure=True), result)
+
+    def test_adb_missing_executable_and_timeout_are_actionable(self):
+        for exception, expected in [
+            (FileNotFoundError('SECRET'), 'ADB executable not found'),
+            (android_runner.subprocess.TimeoutExpired(['adb', 'SECRET'], 5),
+             'device property query timed out after 5 seconds'),
+        ]:
+            with patch.object(android_runner.subprocess, 'run', side_effect=exception), self.assertRaises(RuntimeError) as caught:
+                android_runner.adb('serial', 'shell', 'getprop', 'ro.kernel.qemu', timeout=5)
+            self.assertIn(expected, str(caught.exception))
+            self.assertNotIn('SECRET', str(caught.exception))
+
+    def readiness_reply(self, overrides=None):
+        responses = {
+            ('get-state',): 'device\n',
+            ('shell', 'getprop', 'ro.kernel.qemu'): '1\n',
+            ('shell', 'getprop', 'sys.boot_completed'): '1\n',
+            ('shell', 'pm', 'path', android_runner.PACKAGE): 'package:/data/app/test/base.apk\n',
+            ('shell', 'cmd', 'package', 'resolve-activity', '--brief', android_runner.PACKAGE): 'com.ft.perftest/.MainActivity\n',
+        }
+        responses.update(overrides or {})
+        def reply(serial, *command, **kwargs):
+            self.assertEqual(serial, 'emulator-5554')
+            self.assertEqual(kwargs, {'allow_failure': True} if command[:3] == ('shell', 'pm', 'path') else {})
+            self.assertIn(command, responses)
+            response = responses[command]
+            return response if isinstance(response, argparse.Namespace) else argparse.Namespace(returncode=0, stdout=response, stderr='')
+        return reply
+
+    def test_preflight_checks_readiness_without_launching_or_creating_output(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / 'unused'
+            with patch.object(android_runner, 'adb', side_effect=self.readiness_reply()) as adb, \
+                 patch.object(android_runner, 'device_lock') as lock, patch.object(android_runner, 'run_case') as run, \
+                 patch.dict(android_runner.os.environ, {'FT_PERF_CLIENT_TOKEN': 'SECRET'}, clear=True), \
+                 patch('sys.stdout', new_callable=io.StringIO) as stdout:
+                result = android_runner.main(['--target', 'simulator', '--device', 'emulator-5554',
+                                              '--mode', 'compare', '--preflight', '--output', str(output)])
+            self.assertEqual(result, 0)
+            evidence = json.loads(stdout.getvalue())
+            self.assertEqual(evidence['status'], 'ready')
+            self.assertFalse(evidence['test_started'])
+            self.assertNotIn('SECRET', stdout.getvalue())
+            self.assertEqual(adb.call_count, 5)
+            lock.assert_not_called(); run.assert_not_called()
+            self.assertFalse(output.exists())
+
+    def test_preflight_distinguishes_boot_package_and_activity_failures(self):
+        cases = [
+            ({('get-state',): 'offline'}, 'not online'),
+            ({('shell', 'getprop', 'ro.kernel.qemu'): '0'}, '--target does not match'),
+            ({('shell', 'getprop', 'sys.boot_completed'): ''}, 'still booting'),
+            ({('shell', 'pm', 'path', android_runner.PACKAGE): ''}, 'APK is not installed'),
+            ({('shell', 'pm', 'path', android_runner.PACKAGE): argparse.Namespace(returncode=1, stdout='', stderr='')}, 'APK is not installed'),
+            ({('shell', 'pm', 'path', android_runner.PACKAGE): argparse.Namespace(returncode=1, stdout='', stderr='error: device offline')}, 'Device is offline'),
+            ({('shell', 'pm', 'path', android_runner.PACKAGE): argparse.Namespace(returncode=1, stdout='', stderr='Package service unavailable')}, 'test APK path query failed (exit 1)'),
+            ({('shell', 'pm', 'path', android_runner.PACKAGE): 'Package service unavailable'}, 'readiness is unverified'),
+            ({('shell', 'cmd', 'package', 'resolve-activity', '--brief', android_runner.PACKAGE): 'No activity found'}, 'MainActivity is unavailable'),
+        ]
+        for overrides, expected in cases:
+            with self.subTest(expected=expected), patch.object(android_runner, 'adb', side_effect=self.readiness_reply(overrides)), \
+                 patch.dict(android_runner.os.environ, {}, clear=True), patch('sys.stderr', new_callable=io.StringIO) as stderr, \
+                 self.assertRaises(SystemExit):
+                android_runner.main(['--target', 'simulator', '--device', 'emulator-5554', '--preflight'])
+            self.assertIn(expected, stderr.getvalue())
+
+
 if __name__ == '__main__':
     unittest.main()

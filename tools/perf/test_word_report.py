@@ -26,6 +26,42 @@ class WordReportTests(unittest.TestCase):
         self.fixture.tearDown()
 
     @unittest.skipUnless(importlib.util.find_spec('docx'), 'python-docx optional Word dependency unavailable')
+    def test_repeated_traffic_html_and_word_share_grouped_values_and_raw_evidence(self):
+        from docx import Document
+        from generate_matrix_report import render
+        from test_sdk_traffic import SdkTrafficTests
+        traffic, pairs, _ = SdkTrafficTests().repeated_traffic_fixture()
+        paths = [self.fixture.run_fixture(record['run_id'], baseline=pairs.get(record['run_id'], {}).get('baseline_run_id'))
+                 for record in traffic]
+        analysis = build_analysis(paths)
+        by_run = {record['run_id']: record for record in traffic}
+        for record in analysis['sdk_traffic']:
+            record['model']['scenario_totals'] = by_run[record['run_id']]['model']['scenario_totals']
+        for lang in ('en', 'zh'):
+            output = self.root / f'repeated-traffic-{lang}.docx'
+            render_docx(analysis, output, lang)
+            tables = [[[cell.text for cell in row.cells] for row in table.rows]
+                      for table in Document(output).tables]
+            header = 'Total network' if lang == 'en' else '总网络流量'
+            traffic_tables = [table for table in tables if header in table[0]
+                              and ('Total network Δ vs baseline' if lang == 'en' else '总网络流量基线差值') in table[0]]
+            self.assertEqual([len(table) for table in traffic_tables], [3, 7])
+            grouped = traffic_tables[0]
+            self.assertEqual(grouped[1][0], 'C1 baseline')
+            self.assertEqual(grouped[2][0], 'C2 sdk_light')
+            self.assertIn('+200.00 B; n=3/3', grouped[2][3])
+            html = render(analysis, lang=lang)
+            chart = html.split('id="sdk-traffic-matrix"', 1)[1].split('</svg>', 1)[0]
+            self.assertIn('C1 baseline', chart)
+            self.assertIn('C2 sdk_light', chart)
+            self.assertNotIn('[r', chart)
+            self.assertIn('200.00 B', chart)
+            self.assertIn('C2 sdk_light [r3]', html)
+            for row in grouped[1:]:
+                for cell in row[2:]:
+                    self.assertIn(cell, html)
+
+    @unittest.skipUnless(importlib.util.find_spec('docx'), 'python-docx optional Word dependency unavailable')
     def test_direct_android_word_command_uses_shared_sections_and_analysis(self):
         from docx import Document
         def android(run):

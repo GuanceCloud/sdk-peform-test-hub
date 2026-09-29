@@ -17,7 +17,7 @@ from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows
 from generate_report import (METRICS, comparison, display, load_run, numeric,
                              read_json, redact, summarize_frames, summarize_resources, summarize_resource_phases, table)
 
-from report_presentation import (RESOURCE_CHARTS, bars, cards, chart_grid, chart_number, document,
+from report_presentation import (bars, cards, chart_grid, document,
                                  comparison_timelines, resource_charts, stress_charts)
 from ios_report_presentation import SCENARIOS, CHARTS as IOS_CHARTS, chart as ios_chart, align_samples, grid as ios_grid, scenario_rows
 from cocos_report_presentation import scenario_panels as cocos_panels, panel_specs, render_specs
@@ -28,10 +28,11 @@ from sdk_traffic import traffic_record, render_report as sdk_traffic_report, ren
 from measurement_contract import (GENERATOR_VERSION, contract, duration_statistics,
                                   duration_metrics, report_identity, status_dimensions, workload_validity_reasons)
 
-from report_details import extra_metrics, scenario_table, timing_table, events_table, disk_table, network_table
-from report_sections import assemble_sections
+from report_details import extra_metrics, grid, disk_table, network_table
+from report_sections import SECTIONS, assemble_sections
 from portable_report_core import repeated_metrics, paired_deltas, report_status, selected_acceptance_input, workload_throughput
 from sdk_inner_log import SIGNAL_KEYS, count_log_signals
+from compatibility_evidence import collect_compatibility, compatibility_html
 
 THRESHOLDS = {'throughput_ratio_min': .95, 'fps_drop_pct': 5., 'cpu_delta_pp': 5., 'memory_delta_mib': 20.}
 ACCEPTANCE_CATALOG = read_json(Path(__file__).with_name('report_assets') / 'acceptance_metric_catalog.json')
@@ -71,7 +72,7 @@ def repeated(values):
     return repeated_metrics({'value': values})['value']
 
 
-def environment_card(index, conditions):
+def environment_card(index, conditions, *, case_label=None):
     """Show a readable identity first and retain complete recorded evidence."""
     device = conditions.get('device')
     if isinstance(device, dict):
@@ -103,7 +104,7 @@ def environment_card(index, conditions):
     versions = '<br>'.join(display(line) for line in sdk_versions_text(conditions).splitlines())
     build = conditions.get('build_identity')
     build_text = str(build) if build not in (None, '') else 'N/A'
-    return ('<article class="environment-card"><h3>' + display(chart_case_label(index, conditions))
+    return ('<article class="environment-card"><h3>' + display(case_label or chart_case_label(index, conditions))
             + '</h3><div class="environment-grid">'
             + '<div><h4>Device</h4><p class="environment-primary">' + target_html
             + '</p><p class="environment-context">' + display(context or 'N/A') + '</p>' + device_detail + '</div>'
@@ -112,6 +113,36 @@ def environment_card(index, conditions):
             + '<div><h4>Collector version</h4><p>'
             + display((conditions.get('measurement_contract') or {}).get('collector_version'))
             + '</p></div></div></article>')
+
+
+def matrix_environment_cards(groups):
+    """Share identical displayed environments without merging case statistics."""
+    environments = {}
+    for index, group in enumerate(groups, 1):
+        condition = group['conditions']
+        identity = {key: condition.get(key) for key in
+                    ('device', 'platform', 'native_platform', 'framework', 'build_identity')}
+        identity['sdk_versions'] = sdk_versions_text(condition)
+        identity['collector_version'] = (condition.get('measurement_contract') or {}).get('collector_version')
+        key = json.dumps(identity, sort_keys=True)
+        entry = environments.setdefault(key, {'index': index, 'condition': condition, 'labels': []})
+        entry['labels'].append(chart_case_label(index, condition))
+    return [environment_card(item['index'], item['condition'], case_label=' / '.join(item['labels']))
+            for item in environments.values()]
+
+
+def evidence_details(identifier, title, content):
+    return (f'<details class="evidence-detail" id="{identifier}"><summary>{display(title)}</summary>'
+            + '<div class="evidence-body">' + content + '</div></details>')
+
+
+def evidence_link(identifier, label='View data evidence'):
+    return f'<a class="evidence-link" href="#{identifier}">{display(label)} <span aria-hidden="true">↗</span></a>'
+
+
+def report_block(identifier, title, content, *, evidence_id=None):
+    return (f'<div class="report-block" id="{identifier}"><div class="block-heading"><h3>{display(title)}</h3>'
+            + (evidence_link(evidence_id) if evidence_id else '') + '</div>' + content + '</div>')
 
 
 def execution_class(run):
@@ -206,12 +237,12 @@ def linked_pair(data, baseline, current_stats, baseline_stats, kind='sdk_total')
         metrics[key + '_delta'] = delta['absolute'] if covered else None
         metrics[key + '_relative_pct'] = delta['relative_pct'] if covered else None
     same_source = current_stats['frame_sources'] == baseline_stats['frame_sources'] and bool(current_stats['frame_sources'])
-    extra_pairs = {key: {'current': a.get(key), 'reference': b.get(key)}
-                   for key in ('thread_count_peak', 'fd_count_peak')}
+    peak_keys = ('thread_count_peak', 'fd_count_peak', *(key + '_max' for key in METRICS))
+    extra_pairs = {key: {'current': a.get(key), 'reference': b.get(key)} for key in peak_keys}
     extra_pairs['render_fps'] = {'current': a.get('render_fps') if same_source else None,
                                  'reference': b.get('render_fps') if same_source else None}
     extras = paired_deltas(extra_pairs)
-    for key in ('thread_count_peak', 'fd_count_peak'):
+    for key in peak_keys:
         metrics[key + '_delta'] = extras[key]['absolute']
     metrics['render_fps_relative_pct'] = extras['render_fps']['relative_pct']
     reference_key = 'baseline_run_id' if kind == 'sdk_total' else 'replay_control_run_id'
@@ -301,7 +332,7 @@ def acceptance_evidence(profile, summaries, run_rows, records):
     return {'profile': profile, 'target': target, 'cases': cases}
 
 
-def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', 'cocos', 'android'), planned_excluded=(), acceptance_profile=None):
+def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', 'cocos', 'android'), planned_excluded=(), acceptance_profile=None, compatibility_paths=()):
     links = links or {}; thresholds = {**THRESHOLDS, **(thresholds or {})}
     pending = [row for row in planned_excluded if row.get('case_status') == 'pending']
     records, excluded, groups = {}, [row for row in planned_excluded if row.get('case_status') != 'pending'], defaultdict(list)
@@ -478,6 +509,8 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
             'recommendation': None, 'thresholds': thresholds,
             'report_status': parent_status, 'run_report_status': run_status,
             'groups': summaries, 'runs': run_rows, 'sdk_traffic': sdk_traffic,
+            'compatibility': collect_compatibility(
+                [(records[row['run_id']]['data'], records[row['run_id']]['path']) for row in run_rows], compatibility_paths),
             'traffic_case_order': {row['run_id']: records[row['run_id']]['matrix_order']
                                    for row in run_rows},
             'pending': pending, 'excluded': excluded}
@@ -497,6 +530,13 @@ def condition_label(condition):
 def chart_case_label(index, condition):
     """Stable short name shared by the matrix's charts and tables."""
     return f'C{index} {condition.get("scenario") or "unknown"}'
+
+
+def traffic_repetition_groups(groups):
+    """Traffic uses the same configuration boundaries and labels as resource charts."""
+    return [{'group_id': group['group_id'], 'label': chart_case_label(index, group['conditions']),
+             'scenario': group['conditions'].get('scenario'), 'run_ids': group['run_ids']}
+            for index, group in enumerate(groups, 1)]
 
 
 def replay_state(condition):
@@ -629,8 +669,7 @@ def ios_network_observations(groups):
                                for direction, label, color in (('rx', 'Workload HTTP RX/s', '#0891b2'),
                                                                ('tx', 'Workload HTTP TX/s', '#be123c'))],
                               ' B/s', note, show_missing=True)
-                         for start in range(0, len(rows), 3))
-            + table(rows, [('chart_id', 'Configuration'), ('tx_kib_s', 'Workload TX KiB/s'), ('rx_kib_s', 'Workload RX KiB/s')]))
+                         for start in range(0, len(rows), 3)))
 
 
 def ios_network_comparison(summary, evidence):
@@ -787,7 +826,7 @@ def render(summary, paths=(), lang="en"):
                        ('Strict delivery pairs', sum(g.get('strict_paired_repetitions', 0) for g in summary['groups']), 'Requires verified whole-round delivery'),
                        ('Acceptance gate', gate_value, gate_detail),
                        ('Report verdict', summary['report_status']['verdict'], ' | '.join(summary['report_status']['reasons']))]),
-                '<nav><a href="#overview">Scenario Overview</a><a href="#sdk-traffic-matrix">SDK Traffic Comparison</a><a href="#stress">Stress Evidence</a><a href="#resources">Resource Evidence</a><a href="#compatibility">Compatibility</a><a href="#raw">Raw Tables</a><a href="#json">Raw JSON</a></nav>']
+                '<p class="reading-guide">Read the charts for trends; open data evidence for exact values, ranges and source records.</p>']
     if any(group['conditions'].get('evidence_kind') == 'synthetic_report_fixture' for group in summary['groups']):
         sections.insert(1, '<p class="notice">Synthetic report fixtures only. These values are not device measurements.</p>')
     if any(group['conditions'].get('platform') == 'android' and
@@ -797,10 +836,9 @@ def render(summary, paths=(), lang="en"):
         sections.append('<p class="data-note">Delivery status is reported separately from workload completion. Exploratory observations do not establish whole-round ingestion or strict isolation.</p>')
     if any(row.get('workflow_status') == 'failed' for row in summary['runs']):
         sections.append('<p class="notice">Measured workloads completed, but upload settlement failed for some runs. Measurements are retained as exploratory evidence; upload completion remains unverified.</p>')
-    groups['environment'].extend(environment_card(index, group['conditions'])
-                                 for index, group in enumerate(summary['groups'], 1))
+    groups['environment'].extend(matrix_environment_cards(summary['groups']))
     sections = groups['cases']
-    sections += ['<h3>Configuration Overview</h3>', table(overview, [
+    sections += ['<h3 id="overview">Configuration Overview</h3>', table(overview, [
         ('id', 'Case'), ('source_case_ids', 'Source case ID'),
         ('condition', 'Configuration'), ('rate', 'Target sample/s'),
         ('threads', 'Threads'), ('measured_seconds', 'Measured seconds'),
@@ -812,36 +850,42 @@ def render(summary, paths=(), lang="en"):
                                           if row['group_id'] == group['group_id']],
                       'target': (group['conditions'].get('config') or {}).get('rate_per_second'),
                       'runs': group['valid_repetitions']} for index, group in enumerate(summary['groups'], 1)]
-    sections.append('<h3 id="overview">Scenario Overview</h3>' + scenario_table(overview_rows, repeated=True))
     traffic_labels = {}
     for index, group in enumerate(summary['groups'], 1):
         base_label = chart_case_label(index, group['conditions'])
         run_ids = group['run_ids']
         for repetition, identifier in enumerate(run_ids, 1):
             traffic_labels[identifier] = base_label + (f' [r{repetition}]' if len(run_ids) > 1 else '')
-    sections = groups['performance']
     completed_traffic = [item for item in summary.get('sdk_traffic', []) if item['run_id'] in accepted]
     traffic_pairs = {row['run_id']: row['pair'] for row in summary['runs']}
     traffic_chart = sdk_traffic_matrix_report(completed_traffic,
                                               lang, summary.get('traffic_case_order'), part='chart',
-                                              case_labels=traffic_labels, baseline_pairs=traffic_pairs)
-    sections.append(sdk_traffic_matrix_report(completed_traffic,
+                                              case_labels=traffic_labels, baseline_pairs=traffic_pairs,
+                                              repetition_groups=traffic_repetition_groups(summary['groups']))
+    traffic_summary = sdk_traffic_matrix_report(completed_traffic,
                                               lang, summary.get('traffic_case_order'), part='table',
-                                              case_labels=traffic_labels, baseline_pairs=traffic_pairs))
+                                              case_labels=traffic_labels, baseline_pairs=traffic_pairs,
+                                              repetition_groups=traffic_repetition_groups(summary['groups']))
+    traffic_table = sdk_traffic_matrix_report(completed_traffic,
+                                              lang, summary.get('traffic_case_order'), part='table',
+                                              case_labels=traffic_labels, baseline_pairs=traffic_pairs)
     traffic_details = ''.join(sdk_traffic_report(item, lang, include_charts=False)
                               for item in completed_traffic)
-    if traffic_details:
-        sections.append('<details><summary>Per-run SDK transport evidence</summary>' + traffic_details + '</details>')
-    sections += ['<h3>Resource costs by phase</h3>', '<p class="muted">' + PHASE_NOTE + '</p>', table(phase_resource_rows(summary['runs']), PHASE_COLUMNS)]
-    sections.append('<h3 id="stress">Stress Evidence</h3>')
-    sections += ['<h3>Per-run throughput provenance</h3>',
-                 '<p class="muted">Completed sample count is the numerator when recorded. Older runs fall back to attempted workload counts and retain that limitation.</p>',
-                 table([{'run_id': row['run_id'], **throughput_availability(row['throughput_provenance'], row['metrics'])}
+    groups['evidence'].append(evidence_details('evidence-traffic', 'Traffic values and transport evidence',
+        traffic_summary + '<details><summary>Per-run traffic values</summary>'
+        + traffic_table.replace('id="sdk-traffic-matrix-evidence"', 'id="sdk-traffic-matrix-per-run"') + '</details>'
+        + ('<details><summary>Per-run SDK transport evidence</summary>' + traffic_details + '</details>'
+                         if traffic_details else '')))
+    groups['evidence'].append(evidence_details('evidence-phases', 'Resource costs by phase',
+        '<p class="muted">' + PHASE_NOTE + '</p>' + table(phase_resource_rows(summary['runs']), PHASE_COLUMNS)))
+    # Provenance supplements plotted rates without interrupting the chart sequence.
+    groups['evidence'].append(evidence_details('evidence-throughput', 'Per-run throughput provenance',
+                 '<p class="muted">Completed sample count is the numerator when recorded. Older runs fall back to attempted workload counts and retain that limitation.</p>'
+                 + table([{'run_id': row['run_id'], **throughput_availability(row['throughput_provenance'], row['metrics'])}
                         for row in summary['runs']],
                        [('run_id', 'Run'), ('count_source', 'Count source'),
                         ('rate_availability', 'Rate availability'),
-                        ('ratio_availability', 'Ratio availability')])]
-    sections += [timing_table(overview_rows), '<h3>SDK Generated Calls</h3>', events_table(overview_rows)]
+                        ('ratio_availability', 'Ratio availability')])))
     panels = ios_scenario_panels(summary['groups'])
     cocos = cocos_panels(summary['groups'])
     def cocos_heading(panel):
@@ -862,6 +906,7 @@ def render(summary, paths=(), lang="en"):
     batches = [other[start:start + 8] for start in range(0, len(other), 8)]
     for batch in batches:
         comparison_panels.append(([label for label, _ in batch], [group for _, group in batch], ''))
+    workload_charts = []
     for labels, selected, heading in comparison_panels:
         metrics = [{key: value.get('median') for key, value in group['metrics'].items()} if group else {}
                    for group in selected]
@@ -869,10 +914,10 @@ def render(summary, paths=(), lang="en"):
                    for group in selected]
         scenarios = [group['conditions'].get('scenario') if group else label.split(' ', 1)[-1]
                      for label, group in zip(labels, selected)]
-        sections.append(heading + stress_charts(labels, metrics, targets, scenarios))
-    sections += ['<h3 id="resources">Resource Evidence</h3>', '<h3>Scenario Comparison</h3>',
-                 '<p class="muted">Mean bars show medians of per-run duration-weighted means; peak bars show the highest measured sample across valid completed runs. Per-configuration tables retain ranges and valid counts.</p>']
-    sections.append('<p class="muted">Bars show measured values. Orange Δ labels show paired median differences against each SDK case’s linked baseline; missing pairs have no Δ label.</p>')
+        workload_charts.append(heading + stress_charts(labels, metrics, targets, scenarios))
+    sections = ['<p class="muted">Mean and peak bars show medians of per-run duration-weighted means and measured peaks, respectively. Exact values, ranges, sample counts and coverage remain in data evidence.</p>',
+                '<p class="muted">PSS, Java heap, Native heap and private dirty memory have different accounting scopes; do not add them together.</p>']
+    sections.append('<p class="muted">Orange Δ labels show paired median differences in per-run means against the linked baseline. Peak differences remain in data evidence; missing pairs have no Δ label.</p>')
     for panel_index, (labels, selected, heading) in enumerate(comparison_panels):
         metrics = [{key: value.get('median') for key, value in group['metrics'].items()} if group else {}
                    for group in selected]
@@ -883,43 +928,43 @@ def render(summary, paths=(), lang="en"):
         native_platform = next(iter(native_platforms)) if len(native_platforms) == 1 else None
         sections.append(heading + resource_charts(labels, metrics, paired_metrics=paired,
             prepend_charts=[traffic_chart] if panel_index == 0 and traffic_chart else None,
-            cpu_wide=False, native_platform=native_platform))
+            cpu_wide=False, native_platform=native_platform, include_peaks=True))
     if traffic_chart and not comparison_panels:
         sections.append(chart_grid([traffic_chart]))
     sections.append(ios_network_observations(summary['groups']))
-    sections.append(ios_network_comparison(summary, evidence))
+    sections.append('<div class="evidence-links">' + evidence_link('evidence-traffic', 'Traffic values and transport evidence')
+                    + evidence_link('evidence-phases', 'Resource costs by phase') + '</div>')
+    groups['performance'].append(report_block('resources', 'Scenario Comparison', ''.join(sections), evidence_id='evidence-metrics'))
+    groups['performance'].append(report_block('stress', 'Throughput and Duration', ''.join(workload_charts), evidence_id='evidence-metrics'))
     sections = groups['comparisons']
     sections += ['<h3>Estimated Overhead vs Baseline</h3>',
                  '<p class="muted">Deltas require explicitly linked, comparable baseline runs. CPU absolute deltas use percentage points. Same-process cache isolation cannot supply accepted overhead.</p>']
     if any(g['conditions'].get('cache_isolation') == 'preserved' and g['paired_repetitions'] for g in summary['groups']):
         sections.append('<p class="data-note">Preserved-storage pairs show exploratory differences after queue settlement and fresh-process launch. SDK caches remain on disk; these differences do not establish strict isolated overhead or confirmed backend delivery.</p>')
-    for labels, selected, heading in comparison_panels:
-        rows = []
-        for label, group in zip(labels, selected):
-            if not group or group['conditions'].get('scenario') == 'baseline':
-                continue
-            for key, title, unit, scale in RESOURCE_CHARTS:
-                if key.startswith('network_'):
-                    continue
-                stat = group['paired_deltas'].get(key + '_delta', {})
-                value = stat.get('median')
-                if not numeric(value):
-                    continue
-                scaled = value * scale
-                suffix = ' pp' if unit == '%' else unit
-                rows.append({'configuration': label, 'metric': title,
-                             'median': ('+' if scaled > 0 else '') + chart_number(scaled, suffix),
-                             'pairs': stat.get('count')})
-        sections.append(heading + ('<p class="muted">Measured values and paired differences share one chart per metric in Resource Evidence above.</p>'
-                                   if rows else '<p class="muted">N/A — no eligible paired measurements for these cases.</p>')
-                        + table(rows, [('configuration', 'Configuration'), ('metric', 'Metric (CPU absolute = pp)'),
-                                       ('median', 'Median'), ('pairs', 'Pairs')]))
+    sections.append('<p class="muted">Measured values and paired differences share the charts in Core Performance.</p>')
+    pairing_rows = []
+    for index, group in enumerate(summary['groups'], 1):
+        if group['conditions'].get('scenario') == 'baseline':
+            continue
+        references = sorted({row['pair']['baseline_run_id'] for row in summary['runs']
+                             if row['group_id'] == group['group_id'] and row['pair']['eligible']})
+        pairing_rows.append({'case': chart_case_label(index, group['conditions']),
+                             'baselines': ', '.join(references) or None,
+                             'pairs': group['paired_repetitions'],
+                             'strict_pairs': group.get('strict_paired_repetitions', 0)})
+    sections.append(table(pairing_rows, [('case', 'Case'), ('baselines', 'Linked baseline runs'),
+                                         ('pairs', 'Analytical workload pairs'), ('strict_pairs', 'Strict delivery pairs')]))
+    sections.append(evidence_link('evidence-metrics', 'Exact values, ranges and paired differences'))
+    network_comparison = ios_network_comparison(summary, evidence)
+    if network_comparison:
+        sections.append(evidence_details('matched-network', 'Matched Workload Network', network_comparison))
     baseline_group_ids = {group['group_id'] for group in summary['groups']
                           if group['conditions'].get('scenario') == 'baseline'}
     rejected = [{'run_id': row['run_id'], 'reason': '; '.join(row['pair']['reasons'])}
                 for row in summary['runs']
                 if not row['pair']['eligible'] and row['group_id'] not in baseline_group_ids]
-    sections.append(table(rejected, [('run_id', 'Unavailable baseline comparison'), ('reason', 'Reason')]))
+    if rejected:
+        sections.append(table(rejected, [('run_id', 'Unavailable baseline comparison'), ('reason', 'Reason')]))
     sections = groups['specialized']
     if any(g['conditions'].get('platform') == 'cocos' for g in summary['groups']):
         sections.append('<h3>Cocos Frame Quality</h3>')
@@ -946,11 +991,13 @@ def render(summary, paths=(), lang="en"):
         ('delivery', 'Delivery'), ('workflow_status', 'Workflow status'),
         ('upload_status', 'Original upload settlement'), ('recovery_status', 'Later recovery'),
         ('verdict', 'Verdict')])]
-    sections = groups['performance']
-    sections += ['<h3>Disk Evidence</h3>', disk_table(overview_rows),
+    sections += ['<h3>Workload Completion</h3>',
+                 grid(overview_rows, [('label', 'Case'), ('sample_target_count', 'Planned', 1),
+                    ('sample_completed_count', 'Completed', 1), ('sample_failed_count', 'Failed', 1),
+                    ('sample_not_started_count', 'Not started', 1), ('sample_inflight_count', 'In flight', 1)]),
+                 evidence_link('evidence-throughput', 'Per-run throughput provenance'),
                  '<h3>Network and Availability</h3>', network_table(overview_rows)]
-    sections = groups['evidence']
-    sections += ['<h3>Time Series</h3>', '<p class="muted">Measured phase only. Each case starts at its own first measured sample (0 s); runs are independent, and curves never join across runs. Legend values are the last sample, not the run average.</p>']
+    sections = ['<p class="muted">Measured phase only. Each case starts at its own first measured sample (0 s); runs are independent, and curves never join across runs. Legend values are the last sample, not the run average.</p>']
     for labels, selected, heading in comparison_panels:
         repetitions = max((len(group['run_ids']) for group in selected if group), default=0)
         for repetition in range(repetitions):
@@ -969,7 +1016,11 @@ def render(summary, paths=(), lang="en"):
                                 + comparison_timelines(runs))
     if not evidence:
         sections.append('<p class="muted">N/A — raw run inputs were not supplied for time series.</p>')
-    log_section = ['<h3>SDK Inner Log Signals</h3>']
+    groups['performance'].append(report_block('timelines', 'Time Series', ''.join(sections)))
+    groups['performance'].append(report_block('disk', 'Disk Evidence', disk_table(overview_rows)))
+    sections = groups['evidence']
+    log_section = ['<h3>SDK Inner Log Signals</h3>',
+                   '<p class="muted">SDK log signals count text matches across the exported log, not unique delivered events. Sync success, queue activity and Replay activity have different scopes; zero matches in a recorded log are not proof of absence.</p>']
     android_runs = [(identifier, data) for identifier, data in evidence.items()
                     if data['run'].get('platform') == 'android']
     if android_runs:
@@ -992,12 +1043,11 @@ def render(summary, paths=(), lang="en"):
         log_section += ['<p class="muted">N/A — no Android-style structured SDK log signal summary is recorded by these native adapters. Raw logs, when present, remain in the exported run directory.</p>']
     if any(data['run'].get('platform') != 'android' for data in evidence.values()) and android_runs:
         log_section += ['<p class="muted">iOS and Cocos adapters do not record structured SDK inner-log signals.</p>']
-    groups['correctness'] += log_section
-    sections += ['<h3>Summary and Scenario Breakdown</h3>',
-                 '<details><summary>Review lines</summary>' + table([{'parameter': key, 'value': value} for key, value in summary['thresholds'].items()], [('parameter', 'Parameter'), ('value', 'Value')]) + '</details>']
+    groups['correctness'].append(evidence_details('evidence-logs', 'SDK Inner Log Signals', ''.join(log_section)))
+    metric_evidence = []
     for index, group in enumerate(summary['groups'], 1):
         c = group['conditions']
-        sections += [f'<h3>{display(chart_case_label(index, c))}</h3>',
+        case_evidence = [
                      f'<p>Status: {display(group["status"])} · runs: {group["valid_repetitions"]} · analytical pairs: {group["paired_repetitions"]} · strict pairs: {group.get("strict_paired_repetitions", 0)} · independent baselines: {group["independent_baselines"]}</p>',
                      f'<p>{display("; ".join(group["concerns"]))}</p>',
                      '<details><summary>Exact configuration and environment</summary><pre>' + display(c) + '</pre></details>',
@@ -1008,7 +1058,7 @@ def render(summary, paths=(), lang="en"):
                      '<details><summary>Run identities</summary><pre>' + display(group['run_ids']) + '</pre></details>']
         if c['platform'] == 'cocos':
             engine = c.get('requested_engine') or {}; replay = (c.get('sdk_config') or {}).get('replay', {})
-            sections.insert(len(sections)-5, table([{
+            case_evidence.append(table([{
                 'game_fps': engine.get('target_fps'), 'game_quality': engine.get('quality'), 'scene': engine.get('scene'),
                 'replay_fps': replay.get('captureFps'), 'image_quality': replay.get('imagePolicy', {}).get('quality'),
                 'image_dimension': replay.get('maxImageDimension'), 'frame_byte_limit': replay.get('imagePolicy', {}).get('maxFrameBytes'),
@@ -1026,17 +1076,30 @@ def render(summary, paths=(), lang="en"):
                             for row in summary['runs'] if row['group_id'] == group['group_id'] and not row['replay_pair']['eligible']]
                 if rejected:
                     groups['comparisons'].append(table(rejected, [('run_id', 'Replay pair excluded'), ('reason', 'Reason')]))
-    compatibility = [{'source_run': identifier, **row} for identifier, data in evidence.items() for row in data['compatibility']]
+        metric_evidence.append(evidence_details(f'evidence-case-{index}', chart_case_label(index, c), ''.join(case_evidence)))
+    sections.insert(0, '<p class="muted">Open an evidence group to verify chart values. Raw metric keys retain their original units; missing observations remain N/A.</p>')
+    sections.insert(1, evidence_details('evidence-metrics', 'Exact values, ranges and paired differences', ''.join(metric_evidence)))
+    sections.append(evidence_details('evidence-review', 'Review lines', table(
+        [{'parameter': key, 'value': value} for key, value in summary['thresholds'].items()],
+        [('parameter', 'Parameter'), ('value', 'Value')])))
+    compatibility = summary.get('compatibility')
+    if compatibility is None:  # Keep earlier companion JSON files readable.
+        compatibility = collect_compatibility([(data, evidence_paths[identifier]) for identifier, data in evidence.items()])
     stress = [{'source_run': identifier, **row} for identifier, data in evidence.items() for row in data['stress']]
     groups['specialized'] += ['<h3 id="compatibility">Compatibility</h3>',
-                              table(compatibility, [('source_run', 'Run'), ('case_id', 'Case'), ('status', 'Status'), ('reason', 'Evidence / limitation'), ('details', 'Observed values')])]
+                              compatibility_html(compatibility)]
     sections += ['<h3 id="raw">Raw Tables</h3>', '<details><summary>Stress raw rows</summary>',
                  stress_evidence_table(stress), '</details>',
                  '<h3 id="json">Raw JSON</h3>', '<details><summary>Matrix summary</summary><pre>'
                  + display({key: value for key, value in summary.items() if key not in ('pending', 'excluded')})
                  + '</pre></details>',
                  '<details><summary>Run configuration and environment</summary><pre>' + display([data['run'] for data in evidence.values()]) + '</pre></details>']
-    return document('SDK Performance Report', ['<h1>SDK Performance Report</h1>', *assemble_sections(groups)], lang=lang)
+    navigation = '<nav class="report-nav" aria-label="Report sections">' + ''.join(
+        f'<a href="#section-{key}"><span class="nav-number">{index:02}</span><span>{display(en)}</span></a>'
+        for index, (key, en, _) in enumerate(SECTIONS, 1)) + '</nav>'
+    return document('SDK Performance Report', ['<div class="matrix-report"><header class="report-header"><h1>SDK Performance Report</h1>'
+        '<p class="muted">Repeated-run comparison</p></header>', navigation,
+        *assemble_sections(groups), '</div>'], lang=lang)
 
 
 
@@ -1106,6 +1169,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('run_dirs', nargs='*', type=Path)
     parser.add_argument('--matrix', action='append', type=Path, default=[])
+    parser.add_argument('--compatibility-run', nargs='+', action='extend', type=Path, default=[],
+                        help='Raw functional run directories to attach without changing performance statistics')
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--lang', choices=('en', 'zh'), default='en')
     parser.add_argument('--acceptance-profile', type=Path,
@@ -1129,7 +1194,7 @@ def main():
         if not isinstance(profile, dict) or profile.get('schema_version') != 1:
             parser.error('Acceptance profile must be a schema_version 1 object')
     summary = summarize(paths, links, thresholds,
-                        acceptance_profile=profile)
+                        acceptance_profile=profile, compatibility_paths=args.compatibility_run)
     if not summary['runs']:
         print('No completed runs with usable measurements; no comparison report generated')
         return 1

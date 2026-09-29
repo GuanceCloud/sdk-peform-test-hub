@@ -7,7 +7,7 @@ import json
 import math
 from collections import Counter
 from html import escape
-from portable_report_core import weighted_metrics
+from portable_report_core import weighted_metrics, repeated_metrics
 from measurement_contract import report_identity, uid_rates
 from report_presentation import traffic_byte_label
 
@@ -499,7 +499,65 @@ def traffic_display_charts(chart, scenarios, lang):
     return [uid, sdk]
 
 
-def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None, baseline_pairs=None):
+def aggregate_traffic_repetitions(rows, deltas, groups):
+    """Use the report's configuration groups, after validating each run's pair.
+
+    Totals are per-run medians, never sums across repetitions. A median containing
+    partial observations is a lower bound for the observed subset. Missing runs
+    stay missing, and every metric retains its own observation count and range.
+    """
+    by_run = {}
+    for row, delta in zip(rows, deltas):
+        by_run.setdefault(row['run_id'], []).append((row, delta))
+    result, grouped_deltas, consumed = [], [], set()
+    for group in groups:
+        identifiers = group['run_ids']
+        members = [entry for identifier in identifiers for entry in by_run.get(identifier, [])]
+        # Legacy multi-scenario runs cannot be reduced to a run-level case.
+        if not members or any(len(by_run.get(identifier, [])) > 1 for identifier in identifiers):
+            continue
+        if any(row['scenario'] != group['scenario'] for row, _ in members):
+            continue
+        metric_inputs, series = {}, {}
+        for key in ('uid', 'rum', 'log', 'replay'):
+            metrics = [row['metrics'].get(key, {}) for row, _ in members]
+            scopes = {metric.get('scope', 'sdk_transport_body_bytes_caller_process' if key != 'uid' else None)
+                      for metric in metrics if number(metric.get('value'))}
+            compatible = (len(scopes) == 1 and None not in scopes
+                          and all(metric.get('unit', 'bytes') == 'bytes'
+                                  and metric.get('phase', 'measured') == 'measured' for metric in metrics))
+            observed = [metric for metric in metrics if number(metric.get('value'))
+                        and metric.get('status') in ('complete', 'partial')] if compatible else []
+            series[key] = [metric['value'] for metric in observed]
+            metric_inputs[key] = (observed, next(iter(scopes)) if len(scopes) == 1 else None, compatible)
+        # Do not subtract the two group medians: that can yield a different delta.
+        series['delta'] = [delta for _, delta in members if delta is not None] if metric_inputs['uid'][2] else []
+        statistics = repeated_metrics(series)
+        metrics = {}
+        for key, (observed, scope, compatible) in metric_inputs.items():
+            stats = statistics[key]
+            partial = sum(metric['status'] == 'partial' for metric in observed)
+            metrics[key] = {'value': stats['median'], 'unit': 'bytes', 'phase': 'measured', 'scope': scope,
+                            'status': 'unavailable' if not observed else 'partial' if partial else 'complete',
+                            'statistics': stats, 'expected_repetitions': len(identifiers),
+                            'partial_repetitions': partial,
+                            'availability_reason': None if observed else
+                                'No compatible observed totals' if compatible else 'Missing or incompatible traffic scope, unit or phase'}
+        delta_stats = statistics['delta']
+        result.append({'label': group['label'], 'case_id': group['group_id'], 'scenario': group['scenario'],
+                       'run_ids': identifiers, 'state': 'repeated', 'metrics': metrics,
+                       'expected_repetitions': len(identifiers), 'delta_statistics': delta_stats})
+        grouped_deltas.append(delta_stats['median'])
+        consumed.update(identifiers)
+    for row, delta in zip(rows, deltas):
+        if row['run_id'] not in consumed:
+            result.append(row)
+            grouped_deltas.append(delta)
+    return result, grouped_deltas
+
+
+def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None, baseline_pairs=None,
+                                repetition_groups=None):
     """Project completed cases into one chart while retaining observed table cells."""
     if lang not in ('en', 'zh'):
         raise ValueError('Language must be en or zh')
@@ -561,9 +619,14 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
             reference = references[0]['metrics'].get('uid', {})
             if (current.get('status') == reference.get('status') == 'complete'
                     and current.get('scope') is not None and current.get('scope') == reference.get('scope')
+                    and current.get('unit', 'bytes') == reference.get('unit', 'bytes') == 'bytes'
+                    and current.get('phase', 'measured') == reference.get('phase', 'measured') == 'measured'
                     and number(current.get('value')) and number(reference.get('value'))):
                 delta = current['value'] - reference['value']
         deltas.append(delta)
+
+    if repetition_groups is not None:
+        rows, deltas = aggregate_traffic_repetitions(rows, deltas, repetition_groups)
 
     definitions = (('uid', '总网络流量' if lang == 'zh' else 'Total network', '#64748b'), ('rum', 'RUM', '#0891b2'),
                    ('log', 'Log', '#059669'), ('replay', 'Replay', '#7c3aed'))
@@ -576,18 +639,43 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
                          'values': [row['metrics'].get(key, {}).get('value') for row in rows],
                          'partial': [row['metrics'].get(key, {}).get('status') == 'partial' for row in rows]}
                         for key, name, color in definitions]}
+    if any(row['state'] == 'repeated' for row in rows):
+        counts = '; '.join(row['label'] + ': ' + str(row['expected_repetitions']) + tr(' runs', ' 轮')
+                           for row in rows if row['state'] == 'repeated')
+        chart['title'] = tr('Traffic by configuration: median across runs', '配置流量对比：各轮中位数')
+        chart['note'] = counts + '. ' + tr(
+            'Bars show medians of per-run measured totals, not sums across runs. Δ is the median of valid per-run paired differences. Evidence lists each metric’s observed n / expected runs and min–max; missing observations are excluded, and ≥ marks medians containing partial subtotals. ',
+            '柱形为各轮正式测量总量的中位数，不累加多轮流量；Δ 为各轮有效配对差值的中位数。数据证据列出每项指标的有效 n / 总轮数及最小—最大值；缺失观测不计入，含部分观测的中位数标记为 ≥。') + chart['note']
 
-    def cell(metric):
+    def cell(metric, *, exact=False):
         value = metric.get('value')
-        return (('≥ ' if metric.get('status') == 'partial' else '') + f'{value:,.2f} B') if number(value) else 'N/A'
+        label = (('≥ ' if metric.get('status') == 'partial' else '')
+                + (f'{value:,} B' if exact else traffic_byte_label(value))) if number(value) else 'N/A'
+        return label + repetition_detail(metric.get('statistics'), metric.get('expected_repetitions'), exact)
 
-    table_rows = [[row['label'].replace('\n', ' / '),
-                   tr('Observed', '已观测') + '; ' + traffic_scope_label(row['metrics']['uid'], lang)
+    def repetition_detail(stats, expected, exact):
+        if stats is None:
+            return ''
+        count = f"; n={stats['count']}/{expected}"
+        if stats['count'] == 0:
+            return count
+        format_value = (lambda value: f'{value:,} B') if exact else traffic_byte_label
+        return count + '; ' + format_value(stats['min']) + ' … ' + format_value(stats['max'])
+
+    def table_rows(*, exact=False):
+        result = [[row['label'].replace('\n', ' / '),
+                   (tr('Median across runs', '各轮中位数') if row['state'] == 'repeated' else tr('Observed', '已观测'))
+                   + '; ' + traffic_scope_label(row['metrics']['uid'], lang)
                    + (tr('; upload settlement: ', '；上传排空：') + str(row['upload_status']) if row.get('upload_status') else ''),
-                   *(cell(row['metrics'].get(key, {})) for key, _, _ in definitions)] for row in rows]
-    for index, cells in enumerate(table_rows):
-        delta = deltas[index]
-        cells.insert(3, f'{delta:+,.2f} B' if delta is not None else 'N/A')
+                   *(cell(row['metrics'].get(key, {}), exact=exact) for key, _, _ in definitions)] for row in rows]
+        for index, cells in enumerate(result):
+            delta = deltas[index]
+            label = 'N/A' if delta is None else (f'{delta:+,} B' if exact else
+                    ('+' if delta >= 0 else '') + traffic_byte_label(delta))
+            if str(rows[index]['scenario']).startswith('sdk_'):
+                label += repetition_detail(rows[index].get('delta_statistics'), rows[index].get('expected_repetitions'), exact)
+            cells.insert(3, label)
+        return result
     display_series = []
     for index, series in enumerate(chart['series']):
         omitted = [index > 0 and not str(row['scenario']).startswith('sdk_') for row in rows]
@@ -605,9 +693,16 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
                      'title': tr('Total network and SDK HTTP body traffic', '总网络流量与 SDK HTTP 正文流量'),
                      'axis_label': tr('Traffic · shared left axis', '流量 · 统一左轴'),
                      'series': display_series}
-    return {'chart': chart, 'display_chart': display_chart,
+    if any(row['state'] == 'repeated' for row in rows):
+        scopes = list(dict.fromkeys(traffic_scope_label(row['metrics']['uid'], lang) for row in rows))
+        display_chart['note'] = counts + tr('. ', '。') + tr(
+            'Medians of per-run measured totals; Δ is the median of validated paired differences. Total network scope: ',
+            '柱形为各轮正式测量总量的中位数；Δ 先逐轮配对计算，再取中位数。总网络范围：') + ' / '.join(scopes) + tr(
+            '. RUM/Log/Replay cover SDK HTTP bodies, a different scope. Counts, ranges and missing/partial observations are in traffic evidence.',
+            '；RUM / Log / Replay 为 SDK HTTP 正文，两者口径不同。有效轮数、范围及缺失 / 部分观测详见流量数据证据。')
+    return {'chart': chart, 'display_chart': display_chart, 'cases': rows,
             'headers': [tr('Case', '用例'), tr('State', '状态'), tr('Total network', '总网络流量'), delta_label, 'RUM', 'Log', 'Replay'],
-            'rows': table_rows}
+            'rows': table_rows(), 'exact_rows': table_rows(exact=True)}
 
 
 def uid_network_chart(model, lang):
@@ -761,10 +856,11 @@ def traffic_title(record, lang):
     return target + (' SDK 传输流量：' if lang == 'zh' else ' SDK transport traffic: ') + run_label
 
 
-def render_matrix_report(records, lang, case_order=None, *, part='all', case_labels=None, baseline_pairs=None):
+def render_matrix_report(records, lang, case_order=None, *, part='all', case_labels=None, baseline_pairs=None,
+                         repetition_groups=None):
     """Show completed matrix cases together before their individual evidence."""
     from report_presentation import matrix_traffic_bar
-    view = matrix_traffic_presentation(records, lang, case_order, case_labels, baseline_pairs)
+    view = matrix_traffic_presentation(records, lang, case_order, case_labels, baseline_pairs, repetition_groups)
     if view is None:
         return ''
     if part not in ('all', 'chart', 'table'):
@@ -774,13 +870,16 @@ def render_matrix_report(records, lang, case_order=None, *, part='all', case_lab
     table_html = ('<div class="scroll"><table><thead><tr>'
             + ''.join('<th>' + escape(header) + '</th>' for header in view['headers'])
             + '</tr></thead><tbody>'
-            + ''.join('<tr>' + ''.join('<td>' + escape(cell) + '</td>' for cell in row) + '</tr>'
-                      for row in view['rows'])
+            + ''.join('<tr>' + ''.join('<td title="' + escape(exact, quote=True) + '">' + escape(cell) + '</td>'
+                                      for cell, exact in zip(row, exact_row)) + '</tr>'
+                      for row, exact_row in zip(view['rows'], view['exact_rows']))
             + '</tbody></table></div>')
     if part == 'chart':
         return chart_html.replace('<div class="chart-card">',
                                   '<div id="sdk-traffic-matrix" class="chart-card">', 1)
     heading = '<h3>' + escape(chart['title']) + '</h3>'
+    if repetition_groups is not None:
+        heading += '<p class="data-note">' + escape(chart['note']) + '</p>'
     if part == 'table':
         return '<div id="sdk-traffic-matrix-evidence">' + heading + table_html + '</div>'
     return ('<div id="sdk-traffic-matrix">' + heading

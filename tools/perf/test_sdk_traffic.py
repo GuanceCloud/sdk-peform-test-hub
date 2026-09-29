@@ -27,6 +27,80 @@ def snapshot(tx=120, rx=20, attempts=2, samples=2):
 
 
 class SdkTrafficTests(unittest.TestCase):
+    def repeated_traffic_fixture(self):
+        records, pairs = [], {}
+        for repetition, (baseline, sdk) in enumerate(((100, 400), (1000, 1100), (2000, 2200)), 1):
+            for scenario, value in (('baseline', baseline), ('sdk_light', sdk)):
+                identifier = f'{scenario}-{repetition}'
+                records.append({'run_id': identifier, 'scenario': scenario,
+                    'model': {'scenario_totals': [{'case_id': identifier, 'scenario': scenario, 'label': identifier,
+                        'metrics': {'uid': {'value': value, 'status': 'complete'},
+                                    'rum': {'value': repetition * 10, 'status': 'complete'},
+                                    'log': {'value': None, 'status': 'unavailable'},
+                                    'replay': {'value': None, 'status': 'unavailable'}}}]}})
+            pairs[f'sdk_light-{repetition}'] = {'eligible': True, 'baseline_run_id': f'baseline-{repetition}'}
+        groups = [{'group_id': scenario, 'label': f'C{index} {scenario}', 'scenario': scenario,
+                   'run_ids': [f'{scenario}-{repetition}' for repetition in range(1, 4)]}
+                  for index, scenario in enumerate(('baseline', 'sdk_light'), 1)]
+        return records, pairs, groups
+
+    def test_traffic_repetitions_match_resource_groups_and_pair_before_median(self):
+        records, pairs, groups = self.repeated_traffic_fixture()
+        original = copy.deepcopy(records)
+        for lang in ('en', 'zh'):
+            view = matrix_traffic_presentation(records, lang, baseline_pairs=pairs, repetition_groups=groups)
+            spec = view['display_chart']
+            self.assertEqual(spec['labels'], ['C1 baseline', 'C2 sdk_light'])
+            self.assertEqual(spec['series'][0]['values'], [1000, 1100])
+            self.assertEqual(spec['series'][1]['values'], [None, 200])  # Not 1100 - 1000.
+            self.assertEqual(spec['series'][2]['values'], [None, 20])
+            self.assertEqual(view['cases'][1]['metrics']['uid']['statistics'],
+                             {'median': 1100, 'min': 400, 'max': 2200, 'count': 3})
+            self.assertIn('n=3/3', view['rows'][1][3])
+            self.assertIn('+200.00 B', view['rows'][1][3])
+            rendered = render_matrix_report(records, lang, baseline_pairs=pairs, repetition_groups=groups)
+            self.assertIn('C2 sdk_light', rendered)
+            self.assertNotIn('sdk_light-3', rendered)
+            self.assertIn('n=3/3', rendered)
+        # Without explicit configuration grouping the appendix retains all six runs.
+        individual = matrix_traffic_presentation(records, 'en', baseline_pairs=pairs)
+        self.assertEqual(len(individual['rows']), 6)
+        self.assertEqual(individual['display_chart']['series'][1]['values'], [None, 300, None, 100, None, 200])
+        self.assertEqual(records, original)
+
+    def test_repeated_traffic_keeps_missing_partial_and_scope_evidence(self):
+        records, pairs, groups = self.repeated_traffic_fixture()
+        records[1]['model']['scenario_totals'][0]['metrics']['uid']['status'] = 'partial'
+        records[3]['model']['scenario_totals'][0]['metrics']['rum'] = {'value': None, 'status': 'unavailable'}
+        pairs['sdk_light-3']['eligible'] = False
+        view = matrix_traffic_presentation(records, 'en', baseline_pairs=pairs, repetition_groups=groups)
+        self.assertTrue(view['display_chart']['series'][0]['partial'][1])
+        self.assertEqual(view['display_chart']['series'][1]['values'], [None, 100])
+        self.assertIn('n=1/3', view['rows'][1][3])
+        self.assertIn('n=2/3', view['rows'][1][4])
+        self.assertIn('N/A; n=0/3', view['rows'][1][5])
+        self.assertTrue(view['rows'][1][2].startswith('≥ '))
+        # A configuration alone is insufficient to pool unlike measurement scopes.
+        for field, value in (('scope', 'device_physical_interfaces'), ('unit', 'B/s'), ('phase', 'warmup')):
+            with self.subTest(field=field):
+                candidates = copy.deepcopy(records)
+                metrics = candidates[3]['model']['scenario_totals'][0]['metrics']
+                metrics['network_total'] = {**metrics['uid'], 'scope': 'application_uid', field: value}
+                incompatible = matrix_traffic_presentation(candidates, 'en', baseline_pairs=pairs, repetition_groups=groups)
+                self.assertIsNone(incompatible['display_chart']['series'][0]['values'][1])
+                self.assertIsNone(incompatible['display_chart']['series'][1]['values'][1])
+                self.assertIn('incompatible', incompatible['cases'][1]['metrics']['uid']['availability_reason'])
+
+    def test_repeated_traffic_respects_explicit_configuration_boundaries(self):
+        records, pairs, groups = self.repeated_traffic_fixture()
+        # Identical scenario names do not authorize pooling different configurations.
+        groups.append({**groups[1], 'group_id': 'other-load', 'label': 'C3 sdk_light', 'run_ids': ['sdk_light-3']})
+        groups[1]['run_ids'] = ['sdk_light-1', 'sdk_light-2']
+        view = matrix_traffic_presentation(records, 'en', baseline_pairs=pairs, repetition_groups=groups)
+        self.assertEqual(view['display_chart']['labels'], ['C1 baseline', 'C2 sdk_light', 'C3 sdk_light'])
+        self.assertEqual(view['display_chart']['series'][0]['values'], [1000, 750, 2200])
+        self.assertEqual(view['display_chart']['series'][1]['values'], [None, 200, 200])
+
     def test_ios_total_network_integrates_rates_and_preserves_scope_and_missing(self):
         event = {'phase': 'complete', 'scenario': 'sdk_light'}
         model = {'identity': {'platform': 'ios'}, 'windows': []}
@@ -466,6 +540,34 @@ class SdkTrafficTests(unittest.TestCase):
         self.assertIn(' MB', svg)
         self.assertNotIn('bytes', svg)
 
+    def test_matrix_table_scales_units_and_retains_exact_evidence(self):
+        def record(identifier, scenario, total, rum=None, log=None, replay=None):
+            return {'run_id': identifier, 'scenario': scenario,
+                    'model': {'scenario_totals': [{'case_id': identifier, 'scenario': scenario,
+                              'metrics': {key: {'value': value, 'status': 'partial' if key == 'replay' else 'complete'}
+                                          for key, value in [('uid', total), ('rum', rum), ('log', log), ('replay', replay)]}}]}}
+
+        records = [record('base', 'baseline', 1322405),
+                   record('sdk', 'sdk_light', 2509775, 571051, 119066, 40807)]
+        original = copy.deepcopy(records)
+        pairs = {'sdk': {'eligible': True, 'baseline_run_id': 'base'}}
+        for lang in ('en', 'zh'):
+            view = matrix_traffic_presentation(records, lang, baseline_pairs=pairs)
+            self.assertEqual(view['rows'][0][2:], ['1.32 MB', 'N/A', 'N/A', 'N/A', 'N/A'])
+            self.assertEqual(view['rows'][1][2:],
+                             ['2.51 MB', '+1.19 MB', '571.05 KB', '119.07 KB', '≥ 40.81 KB'])
+            self.assertEqual(view['exact_rows'][1][2:],
+                             ['2,509,775 B', '+1,187,370 B', '571,051 B', '119,066 B', '≥ 40,807 B'])
+            rendered = render_matrix_report(records, lang, part='table', baseline_pairs=pairs)
+            self.assertIn('title="+1,187,370 B">+1.19 MB</td>', rendered)
+            self.assertIn('title="≥ 40,807 B">≥ 40.81 KB</td>', rendered)
+        self.assertEqual(records, original)
+        records = [record('base', 'baseline', 2000000000),
+                   record('sdk', 'sdk_light', 1000000000, 1000, 0, None)]
+        view = matrix_traffic_presentation(records, 'en', baseline_pairs=pairs)
+        self.assertEqual(view['rows'][1][2:], ['1.00 GB', '-1.00 GB', '1.00 KB', '0.00 B', 'N/A'])
+        self.assertEqual(view['display_chart']['series'][1]['values'], [None, -1000000000])
+
     def test_matrix_uid_delta_uses_validated_pair_and_shared_axis(self):
         from report_presentation import matrix_traffic_bar
 
@@ -548,10 +650,10 @@ class SdkTrafficTests(unittest.TestCase):
                 self.assertIn('≥ 232.80 KB', svgs[0])
                 self.assertNotIn('baseline-r1 · Replay:', svgs[0])
                 self.assertTrue(all('bytes' not in svg for svg in svgs))
-                self.assertEqual(view['rows'][1][-1], '≥ 232,804.00 B')
+                self.assertEqual(view['rows'][1][-1], '≥ 232.80 KB')
                 self.assertEqual(view['rows'][-1][-1], 'N/A')
                 self.assertNotIn('medium-replay-r1', html)
-                self.assertIn('≥ 232,804.00 B', html)
+                self.assertIn('title="≥ 232,804 B">≥ 232.80 KB</td>', html)
 
     def test_traffic_chart_uses_per_value_units_and_spaced_labels(self):
         from report_presentation import sdk_traffic_bar

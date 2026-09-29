@@ -432,8 +432,11 @@ SDK HTTP body traffic have different scopes and must remain separate series.
   before the unit. Rates add `/s`. Plot height and normalized values remain in
   raw bytes or B/s; mixed display units must never affect comparisons. Preserve
   `≥` for known partial values and N/A for missing observations. Never append the
-  semantic word `bytes` to an unscaled chart value. Adjacent tables retain exact
-  byte counts with a `B` unit.
+  semantic word `bytes` to an unscaled chart value. Matrix traffic evidence tables
+  use the same per-value B/KB/MB/GB conversion in HTML and Word, preserving signed
+  differences, partial markers, and N/A. HTML cells retain exact byte counts with
+  a `B` unit in hover text; normalized evidence retains the original numeric bytes.
+  Other detailed traffic tables retain exact byte counts with a `B` unit.
 - A matrix report places total network and SDK HTTP body traffic in one scenario
   comparison chart, with a single labeled left byte axis shared by every series.
   Total network means measured-phase TX + RX in the collector's actual scope:
@@ -459,6 +462,14 @@ SDK HTTP body traffic have different scopes and must remain separate series.
   identity of completed runs. Unexecuted and invalid runs remain in execution
   evidence but are not projected into report charts or tables. A partially observed
   value from a completed workload retains its known-subtotal marker.
+- Repeated matrix comparisons use the same configuration groups and case labels
+  for traffic and resource charts. Plot the median of per-run measured traffic
+  totals, not the sum of repetitions. Compute each eligible traffic delta against
+  its validated run-level baseline first, then take the median of those deltas;
+  do not subtract group medians. Preserve per-metric observed/expected counts,
+  min/max, partial markers and unavailable states in the shared evidence table.
+  Do not pool incompatible scopes, units or phases. Keep the individual completed
+  runs in manifest order in the evidence appendix, including all baseline channels.
 - The charts and Word overview table consume the same normalized case and metric
   projection. Numbers, phases, missingness and partial markers must agree for
   every displayed case. The Word table retains all cases and channels, including
