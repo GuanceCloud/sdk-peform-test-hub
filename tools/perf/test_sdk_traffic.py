@@ -10,7 +10,7 @@ import unittest
 from zipfile import ZipFile
 from xml.etree import ElementTree as ET
 
-from sdk_traffic import load_sdk_traffic, normalize_window, presentation, comparison_charts, scenario_totals, traffic_totals_chart, traffic_display_charts, uid_network_chart, traffic_record, render_report, matrix_traffic_presentation, render_matrix_report, evidence_presentation
+from sdk_traffic import aggregate_window, load_sdk_traffic, normalize_window, presentation, comparison_charts, scenario_totals, traffic_totals_chart, traffic_display_charts, uid_network_chart, traffic_record, render_report, matrix_traffic_presentation, render_matrix_report, evidence_presentation
 
 ROOT = Path(__file__).resolve().parents[2]
 RENDERERS = ROOT / 'android/ft-perf-test-app/tools/perf'
@@ -160,6 +160,48 @@ class SdkTrafficTests(unittest.TestCase):
                    for rx in (20, None)]
         metric = scenario_totals(model, [event], samples, {}, None)[1]['metrics']['network_total']
         self.assertEqual((metric['value'], metric['scope'], metric['status']), (30, 'process', 'partial'))
+
+    def test_simulator_physical_traffic_is_host_background_not_app_delta(self):
+        model = {'identity': {'platform': 'ios'}, 'simulator': True, 'windows': []}
+        event = {'phase': 'complete', 'scenario': 'sdk_light'}
+        samples = [dict(scenario='sdk_light', phase='measured', sample_interval_ms=1000,
+                        network_total_rx_bytes_per_sec=200, network_total_tx_bytes_per_sec=100)]
+        group = scenario_totals(model, [event], samples, {}, None)[1]
+        self.assertEqual(group['metrics']['network_total']['value'], 300)
+        self.assertEqual(group['metrics']['network_total']['scope'], 'host_physical_interfaces')
+        chart = traffic_totals_chart({**model, 'scenario_totals': [group]}, 'en')
+        self.assertIn('Host', chart['series'][0]['label'])
+        samples[0].update(network_process_rx_bytes_per_sec=20, network_process_tx_bytes_per_sec=10)
+        group = scenario_totals(model, [event], samples, {}, None)[1]
+        self.assertEqual(group['metrics']['network_total']['scope'], 'process')
+        self.assertEqual(group['metrics']['network_total']['value'], 30)
+
+        records, pairs, groups = self.repeated_traffic_fixture()
+        for record in records:
+            metrics = record['model']['scenario_totals'][0]['metrics']
+            metrics['network_total'] = {**metrics['uid'], 'scope': 'host_physical_interfaces'}
+        for lang in ('en', 'zh'):
+            for repetitions in (None, groups):
+                view = matrix_traffic_presentation(records, lang, baseline_pairs=pairs,
+                                                   repetition_groups=repetitions)
+                series = view['display_chart']['series']
+                self.assertEqual(len(series), 4)  # No misleading host-network delta bar.
+                self.assertEqual([s['label'] for s in series[1:]], ['RUM', 'Log', 'Replay'])
+                self.assertEqual(series[0]['values'], [1000, 1100] if repetitions else [100, 400, 1000, 1100, 2000, 2200])
+                self.assertIn('loopback' if lang == 'en' else '回环', view['display_chart']['note'])
+                self.assertTrue(all(row[3].startswith('N/A') for row in view['rows']))
+
+    def test_simulator_identity_reaches_traffic_normalization(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'run.json').write_text(json.dumps({'run_id': 'r', 'platform': 'ios',
+                                                       'device': {'simulator': True}}))
+            (root / 'resource_samples.jsonl').write_text(json.dumps({
+                'scenario': 'sdk_light', 'phase': 'measured', 'sample_interval_ms': 1000,
+                'network_total_rx_bytes_per_sec': 200, 'network_total_tx_bytes_per_sec': 100}) + '\n')
+            model = load_sdk_traffic(root, [{'phase': 'complete', 'scenario': 'sdk_light'}])
+            self.assertEqual(model['scenario_totals'][1]['metrics']['network_total']['scope'],
+                             'host_physical_interfaces')
 
     def test_total_network_pair_rejects_different_scopes(self):
         records = []
@@ -464,6 +506,39 @@ class SdkTrafficTests(unittest.TestCase):
         self.assertEqual(result['aggregate']['status'], 'partial')
         self.assertEqual(result['aggregate']['observed_total_bytes'], 140)
         self.assertIsNone(result['aggregate']['total_bytes'])
+
+    def test_channel_completeness_uses_reconciled_channel_attempts(self):
+        end = snapshot()
+        end['counters'] = {key.replace('log.', 'replay.'): value for key, value in end['counters'].items()}
+        end['counters'].update({'replay.upload_start.observations': 2,
+                                'log.upload_start.observations': 1})
+        end['in_flight_uploads'] = 1
+        result = normalize_window('measured', end, duration_ms=1000)
+        replay = next(row for row in result['rows'] if row['channel'] == 'replay')
+        self.assertEqual(aggregate_window({**result, 'rows': [replay]})['status'], 'complete')
+        self.assertEqual(result['aggregate']['status'], 'partial')
+        self.assertEqual(result['rows'][0]['in_flight_uploads'], 1)
+        self.assertEqual(result['rows'][0]['completed_attempts'], 0)
+        self.assertIsNone(result['rows'][0]['tx']['value'])
+        self.assertIn('No completed upload', result['rows'][0]['tx']['availability_reason'])
+        # Never upgrade legacy or inconsistent snapshots to channel-complete.
+        for gauge in (2, None):
+            result = normalize_window('measured', dict(end, in_flight_uploads=gauge), duration_ms=1000)
+            self.assertIsNone(result['rows'][2]['in_flight_uploads'])
+        end['counters'].pop('replay.upload_start.observations')
+        result = normalize_window('measured', end, duration_ms=1000)
+        self.assertIsNone(result['rows'][2]['in_flight_uploads'])
+        self.assertEqual(aggregate_window({**result, 'rows': [result['rows'][2]]})['status'], 'partial')
+
+    def test_sparse_no_upload_reason_survives_repetition_presentation(self):
+        records, pairs, groups = self.repeated_traffic_fixture()
+        reason = 'No completed upload in this window; transferred bytes are unknown'
+        for record in records:
+            record['model']['scenario_totals'][0]['metrics']['log']['availability_reason'] = reason
+        for lang in ('en', 'zh'):
+            view = matrix_traffic_presentation(records, lang, baseline_pairs=pairs, repetition_groups=groups)
+            self.assertEqual(view['cases'][1]['metrics']['log']['availability_reason'], reason)
+            self.assertIn('此窗口无上传完成记录' if lang == 'zh' else reason, str(view['rows']))
 
     def make_fixture(self, root):
         (root / 'run.json').write_text(json.dumps({'run_id': 'synthetic-traffic', 'platform': 'android', 'device': {'model': 'Synthetic fixture'}, 'config': {}}))

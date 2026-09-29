@@ -177,31 +177,52 @@ def run_case(args, profile, source_environment=None):
             'sdk_storage_retained': True, **(process_boundary or {}), 'launch_id': launch_id})
     status_path = container / 'Documents' / ('ft-perf-launch-' + launch_id + '.json')
     mode_args = ['--network-probe'] if args.network_probe else ['--compatibility'] if args.compatibility else []
-    command('xcrun', 'simctl', 'launch', '--terminate-running-process', args.device, BUNDLE,
+    launch_output = command('xcrun', 'simctl', 'launch', '--terminate-running-process', args.device, BUNDLE,
             '--config', str(profile_path), '--scenario', args.scenario, '--baseline-rate', str(args.baseline_rate), '--autostart', *mode_args, env=environment)
-    from upload_boundary import collection_budget
-    budget = collection_budget(profile['workload'], policy=getattr(args, 'upload_drain', None))
-    deadline = time.monotonic() + (55 if args.compatibility or args.network_probe else budget)
-    started = time.monotonic(); directory = None; summary = None
-    while time.monotonic() < deadline:
-        if status_path.exists():
-            from device_runner import check_status
-            status = check_status(json.loads(status_path.read_text()), launch_id)
-            directory = run_root / status['run_id']
-            summary_path = directory / 'summary.json'
-            if summary_path.exists():
-                summary = json.loads(summary_path.read_text())
-                if summary.get('run_id') != status['run_id']:
-                    raise RuntimeError('Summary belongs to another launch')
-                if summary.get('status') != 'running':
-                    break
-        if args.stop_after and directory and time.monotonic()-started >= args.stop_after:
-            command('xcrun', 'simctl', 'terminate', args.device, BUNDLE)
-            command('xcrun', 'simctl', 'launch', args.device, BUNDLE)
-            args.stop_after = None
-        time.sleep(.25)
-    else:
-        raise RuntimeError('Run did not finalize before timeout; inspect app status (invalid configuration or runtime failure)')
+    from process_network import ProcessNetworkCollector
+    try:
+        pid = int(launch_output.rsplit(':', 1)[1].strip())
+    except (IndexError, ValueError) as error:
+        raise RuntimeError('simctl did not return the launched process ID') from error
+    collector = ProcessNetworkCollector(args.output / '.process-network' / launch_id,
+                                        pid, launch_id, BUNDLE).start()
+    directory = summary = None
+    try:
+        from upload_boundary import collection_budget
+        budget = collection_budget(profile['workload'], policy=getattr(args, 'upload_drain', None))
+        deadline = time.monotonic() + (55 if args.compatibility or args.network_probe else budget)
+        started = time.monotonic()
+        while time.monotonic() < deadline:
+            if status_path.exists():
+                from device_runner import check_status
+                status = check_status(json.loads(status_path.read_text()), launch_id)
+                directory = run_root / status['run_id']
+                summary_path = directory / 'summary.json'
+                if summary_path.exists():
+                    summary = json.loads(summary_path.read_text())
+                    if summary.get('run_id') != status['run_id']:
+                        raise RuntimeError('Summary belongs to another launch')
+                    if summary.get('status') != 'running':
+                        break
+            if args.stop_after and directory and time.monotonic()-started >= args.stop_after:
+                command('xcrun', 'simctl', 'terminate', args.device, BUNDLE)
+                command('xcrun', 'simctl', 'launch', args.device, BUNDLE)
+                args.stop_after = None
+            time.sleep(.25)
+        else:
+            raise RuntimeError('Run did not finalize before timeout; inspect app status (invalid configuration or runtime failure)')
+    finally:
+        # Retain raw collection even if the run fails or is interrupted. Never
+        # terminate an unsettled app merely to stop this host-side observer.
+        through_ms = None
+        if directory and (directory / 'stress.jsonl').exists():
+            try:
+                events = [json.loads(line) for line in (directory / 'stress.jsonl').read_text().splitlines() if line.strip()]
+                through_ms = next((event['time_ms'] for event in reversed(events)
+                                   if event.get('phase') == 'complete'), None)
+            except (ValueError, KeyError):
+                pass
+        collector.stop(through_ms=through_ms)
     # Pending uploads keep their process and original container. Export only the
     # run evidence; never treat its successful copy as permission to uninstall.
     run = json.loads((directory / 'run.json').read_text())
@@ -215,6 +236,7 @@ def run_case(args, profile, source_environment=None):
     args.output.mkdir(parents=True, exist_ok=True)
     destination = args.output / directory.name
     shutil.copytree(directory, destination)
+    collector.export(destination)
     report = command(sys.executable, str(ROOT / 'tools/perf/generate_report.py'), str(destination))
     print(json.dumps({'run_dir': str(destination), 'status': summary['status'], 'report': report,
                       'workload_status': summary.get('workload_status', summary['status']),

@@ -505,6 +505,41 @@ layouts and visual rendering still have the limits recorded below.
 
 ### Report entry points and remaining limits
 
+SDK traffic completeness uses per-channel outstanding attempts only when the
+schema-1 start/end counters reconcile with the collector's global in-flight
+count. Older or inconsistent exports retain the conservative global fallback.
+Sparse completion counters with reconciled evidence are labeled as no completed
+uploads in the window; byte values remain N/A, not fabricated zeroes. Matrix
+evidence preserves that reason across repetitions. Measured, drain and full-session
+bytes remain separate: uploads deferred until drain must not be moved into measured
+traffic or interpreted as measured-phase upload overhead.
+For explicitly identified iOS simulator runs, physical-interface traffic is
+normalized as `host_physical_interfaces`: host background observations excluding
+loopback, not application total traffic. Preserve those bytes but omit the
+baseline-difference bar and explain the unavailable difference in evidence.
+This matters for local SDK receivers: their body bytes travel over loopback and
+are absent from the physical-interface counters. Available process counters and
+physical-device observations keep their existing scopes and pairing rules.
+
+The native simulator runner now records `process-network/metadata.json`, raw
+`nettop.csv`, and timestamped `samples.jsonl` using one continuous macOS `nettop`
+subscription to the PID returned by `simctl launch`. It covers TCP/UDP on all
+interfaces, including loopback and completed connections. The shared
+`process_network_evidence.py` adapter verifies run/launch/PID/bundle identity and
+gives these counters precedence over background interfaces for traffic totals.
+Both baseline and SDK cases use the same collector; no SDK-body or workload-byte
+sum substitutes for the process counter. Collector failure remains unavailable.
+
+This is 1 Hz sampled process traffic, not packet-level wire accounting. Each
+measured boundary selects the first following sample (maximum 1500 ms offset);
+subtract actual counters without interpolation. Preserve observed start/end,
+duration and boundary offsets in normalized evidence and HTML/Word tables.
+Reject clock discontinuities, resets, missing intervals over 1500 ms, mismatched
+collectors and uncovered boundaries. Sampling offsets can include a small part
+of the upload tail; SDK body bytes remain independently completion-attributed.
+Do not interpret a small paired delta as precise overhead below this resolution.
+Old exports without this sidecar retain their recorded scope and values.
+
 SDK traffic details in single/matrix HTML and shared Word expose the same
 diagnostic whole-session and per-phase durations, measured Replay body-byte
 subtotal, and run-identity-checked `upload_completion.json` evidence. A queue

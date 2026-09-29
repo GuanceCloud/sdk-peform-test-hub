@@ -109,11 +109,12 @@ class UploadBoundaryTests(unittest.TestCase):
                     launch = kwargs['env']['SIMCTL_CHILD_FT_PERF_LAUNCH_ID']
                     (container / 'Documents' / ('ft-perf-launch-' + launch + '.json')).write_text(
                         json.dumps({'launch_id': launch, 'run_id': RUN, 'status': 'completed'}))
+                    return simulator.BUNDLE + ': 12345'
                 return ''
             args = argparse.Namespace(fresh_install=False, device='fixture', app=root / 'Host.app',
                 compatibility=False, network_probe=False, scenario='sdk_light', baseline_rate=20,
                 stop_after=None, output=root / 'results')
-            with patch.object(simulator, 'installed_apps', return_value={simulator.BUNDLE: {}}), patch.object(simulator, 'command', side_effect=command) as calls, contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(simulator, 'installed_apps', return_value={simulator.BUNDLE: {}}), patch.object(simulator, 'command', side_effect=command) as calls, patch('process_network.ProcessNetworkCollector'), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(simulator.run_case(args, {'workload': {'duration_seconds': 1, 'warmup_seconds': 0}}), 0)
             self.assertTrue(any('terminate' in call.args for call in calls.call_args_list))
             self.assertFalse(any('uninstall' in call.args for call in calls.call_args_list))
@@ -259,12 +260,13 @@ class UploadBoundaryTests(unittest.TestCase):
                     launch = kwargs['env']['SIMCTL_CHILD_FT_PERF_LAUNCH_ID']
                     (container / 'Documents' / ('ft-perf-launch-' + launch + '.json')).write_text(
                         json.dumps({'launch_id': launch, 'run_id': RUN, 'status': 'upload_pending'}))
+                    return simulator.BUNDLE + ': 12345'
                 return ''
             args = argparse.Namespace(fresh_install=False, device='fixture', app=root / 'Host.app',
                 compatibility=False, network_probe=False, scenario='sdk_light', baseline_rate=20,
                 stop_after=None, output=root / 'results')
             output = io.StringIO()
-            with patch.object(simulator, 'installed_apps', return_value={}), patch.object(simulator, 'command', side_effect=command) as calls, contextlib.redirect_stdout(output):
+            with patch.object(simulator, 'installed_apps', return_value={}), patch.object(simulator, 'command', side_effect=command) as calls, patch('process_network.ProcessNetworkCollector'), contextlib.redirect_stdout(output):
                 self.assertEqual(simulator.run_case(args, {'workload': {'duration_seconds': 1, 'warmup_seconds': 0}}), 1)
             self.assertFalse(any('terminate' in call.args or 'uninstall' in call.args for call in calls.call_args_list))
             self.assertTrue(json.loads(output.getvalue())['sdk_storage_retained'])

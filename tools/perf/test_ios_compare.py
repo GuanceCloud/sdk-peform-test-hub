@@ -20,7 +20,9 @@ import run as ios_runner
 
 
 class PreservedCompareTests(unittest.TestCase):
-    delta_chart_label = "Estimated Overhead vs Baseline"
+    # Paired values now share the core CPU chart; the old delta title is a
+    # comparison-table heading, not an SVG aria-label.
+    delta_chart_label = "Process CPU by denominator"
     def setUp(self):
         self.fixture = test_matrix_report.MatrixReportTests()
         self.fixture.setUp()

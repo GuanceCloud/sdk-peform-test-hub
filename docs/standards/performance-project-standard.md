@@ -456,6 +456,20 @@ SDK HTTP body traffic have different scopes and must remain separate series.
   zero or a difference between partial subtotals. Keep the same delta in the HTML
   evidence and Word table. Shared scales allow byte-magnitude comparisons, but
   total network and SDK scopes do not form an accounting equality.
+  On an iOS simulator, physical-interface counters belong to the host and
+  exclude loopback traffic. Label them as host background observations, preserve
+  the measured bytes, and omit their baseline-difference bar; the evidence table
+  must explain why the difference is unavailable. Do not call these observations
+  application total traffic or compare them as SDK overhead. Process-scoped
+  counters, when actually available, retain their own scope and pairing rules.
+  Simulator PID TCP/UDP collection may restore application totals including
+  loopback. Validate run/launch/PID identity, preserve raw counters, and use the
+  same collector in each pair. For periodically sampled counters, disclose
+  cadence, boundary-selection policy, actual observed duration and offsets;
+  never interpolate bytes or claim exact phase-aligned packet accounting.
+  Reject missing boundary coverage, counter resets and collector errors instead
+  of substituting background or HTTP-body totals. Boundary offset can include
+  upload-tail traffic and limits the precision of exploratory paired differences.
   Baseline SDK-channel observations remain in the evidence
   table, never as comparison bars. Keep distinct loads and Replay variants separate;
   never pool unmatched conditions. Preserve the relative manifest order and case
