@@ -43,6 +43,41 @@ the shared runner or a platform shortcut; no runner automatically discovers env
 files. Environment files contain connection settings, while maintained project
 `configs/` profiles contain workload and SDK behavior settings.
 
+If `.env.local` does not exist, copy `.env.example` to `.env.local`, fill in the
+connection values and retain their `export` declarations before sourcing it.
+Do not overwrite an existing local environment file or publish its contents.
+
+For Android, check local readiness before a longer run:
+
+```sh
+source .env.local
+python3 tools/perf/run.py --platform android --target simulator --device emulator-5554 --preflight
+```
+
+`--preflight` validates configuration, ADB connection, target kind, boot completion,
+installed `com.ft.perftest` and its launch activity. It creates no run artifacts,
+does not launch or stop the app, and does not install an APK. Do not combine it
+with `--app` or upload recovery. A `ready` result does not check SDK endpoint
+reachability, establish that the APK matches current source, or replace a
+functional/performance run. Use the actual serial from
+`adb devices -l`. Android ADB failures now identify the operation and recognized
+connection/authorization/permission errors while withholding raw output that may
+contain launch credentials.
+
+If the test APK is missing or predates the current host/runner, build and install
+the current source before preflight. The project uses `.external-build`, not the
+standard module `build/outputs` location. Run from the repository root:
+
+```sh
+(cd android/ft-perf-test-app && ./gradlew --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx1024m -XX:MaxMetaspaceSize=384m -Dfile.encoding=UTF-8' :perf-test-app:assembleDebug)
+adb -s emulator-5554 install -r android/ft-perf-test-app/.external-build/_perf-test-app/outputs/apk/debug/perf-test-app-debug.apk
+```
+
+Install only when that device has no active test. Installation preserves app data;
+do not uninstall or clear data to repair a missing/outdated host. A package-manager
+exit code of 1 with empty stdout/stderr is reported as a missing test APK, while
+transport or service errors retain their separate diagnostics.
+
 | Variable | Meaning |
 | --- | --- |
 | `FT_PERF_DATAWAY_URL` | SDK Dataway upload endpoint; requires client token |
@@ -292,6 +327,62 @@ python3 tools/perf/generate_matrix_report.py \
   --output perf-results/ios/<topic> --lang zh
 ```
 
+Attach independently collected compatibility evidence to a comparison:
+
+```sh
+# Run from the repository root with an installed current test APK and configured
+# ignored environment file. Replace target/device together for a physical device.
+(
+  set -e
+  source .env.local
+  python3 tools/perf/run.py --platform android --target simulator \
+    --device emulator-5554 --profile android/configs/native-default.json --preflight
+  REPORT_RUN="perf-results/android/compare-light-compat-$(date +%Y%m%d-%H%M%S)"
+  python3 tools/perf/run.py --platform android --target simulator \
+    --device emulator-5554 --mode compare --tiers light \
+    --profile android/configs/native-default.json \
+    --repetitions 3 --duration-seconds 60 --warmup-seconds 10 \
+    --cooldown-seconds 15 --light-rate 20 --threads 2 \
+    --output "$REPORT_RUN/compare"
+  python3 tools/perf/run.py --platform android --target simulator \
+    --device emulator-5554 --mode compatibility \
+    --profile android/configs/native-default.json \
+    --output "$REPORT_RUN/compatibility"
+  python3 tools/perf/generate_matrix_report.py \
+    --matrix "$REPORT_RUN/compare/matrix.json" \
+    --compatibility-run "$REPORT_RUN"/compatibility/*/run \
+    --output "$REPORT_RUN/report" --lang zh
+)
+```
+
+`compare` and `compatibility` are separate modes; `--compatibility` is not an
+add-on to `--mode compare`. Run them sequentially on the same device. The native
+default profile enables SDK upload compression; use an explicit local profile
+for another configuration. Compatibility keeps destructive Crash/ANR probes
+disabled and requires reachable configured workload/upload endpoints. The report
+is `report/matrix_report.html` under the newly created result directory.
+
+Both `generate_matrix_report.py` and `generate_word_report.py` accept
+`--compatibility-run <raw_run_dir> [<raw_run_dir> ...]` (repeatable). Word uses the
+same arguments but requires `--output <report.docx>`. Supply raw directories with
+`run.json`, `summary.json` and `compatibility.jsonl`, not an older HTML report.
+The shared `compatibility_evidence.py` model retains every case name, status,
+duration, reason, redacted observed values, source timestamp and source hashes.
+Passed, failed, unsupported and skipped are counted separately. Missing evidence
+remains explicit. Recorded environment matching does not prove the same physical
+device or runtime configuration, and a historical attachment does not become a
+current-run result. Supplemental runs never enter performance repetitions,
+baseline deltas or the performance acceptance gate. Compatibility conclusions
+must be reviewed separately, especially failed, unsupported and skipped probes.
+
+Shared HTML/Word resource models also retain measured Java heap used, Native heap
+allocated and private dirty memory when recorded. These scopes are not additive
+with PSS. Matrix resource charts show medians of per-run means and peaks; linked
+peak differences use the same paired-run rules as mean differences. Phase evidence
+retains metric-specific samples and coverage. Missing or insufficient coverage
+does not become zero. Historical heap capacity fields are not relabeled as usage.
+Native in-app renderers are not migrated by this generator change.
+
 The iOS matrix HTML displays observed workload HTTP RX/TX for every exact
 configuration, using the normalized per-run duration-weighted rates and repeated-run
 medians. These observations remain visible when baseline comparisons are unavailable.
@@ -302,9 +393,9 @@ rates. Unavailable comparisons show their reasons instead of empty matched-pair
 charts. Workload HTTP traffic excludes SDK uploads; missing SDK transport byte
 measurements cannot be recovered by merging reports or substituting device traffic.
 Likewise, iOS CPU/memory and runtime-handle delta panels show an explicit
-unavailability message when all paired metrics are missing. The comparison section
-retains a separate table of observed resource values; it does not relabel those
-values as SDK overhead or bypass baseline eligibility.
+unavailability message when all paired metrics are missing. Observed resource
+values remain in the core charts and expandable metric evidence; they are not
+relabeled as SDK overhead and do not bypass baseline eligibility.
 
 HTML charts use two equal columns on viewports wider than 1000 px, including
 Cocos comparisons and the matrix scenario comparison. Narrow screens use one
@@ -331,6 +422,25 @@ Matrix charts and summary tables use `C1 baseline`, `C2 sdk_light`, and the same
 short label pattern for further cases. The opening configuration overview maps
 those labels to load, phase durations, threads, Replay state, and source case IDs;
 chart axes omit repeated configuration text.
+Traffic comparisons use the same configuration groups as resource charts: each
+bar is the median of the per-run measured totals, not a sum of repetitions.
+Traffic deltas are calculated for each validated baseline pair before taking
+their median. The traffic evidence table records observed/expected repetition
+counts and min/max for each metric; partial subtotals retain their marker, and
+missing observations are excluded without becoming zero. Individual runs remain
+in a separate evidence table in manifest order. HTML and Word use this same
+grouped projection, including scope checks and missing/partial states.
+Matrix HTML follows a chart-first reading path: resource/traffic comparisons,
+throughput/duration, then measured-phase timelines in Core Performance. Identical
+displayed environments share one card, while configuration and statistical groups
+remain separate. Tables in the reading flow add configuration, pairing, completion,
+delivery or disk context; chart values are not repeated in adjacent summary tables.
+Exact metric medians, ranges, valid counts, paired differences, phase costs and
+traffic bytes remain in expandable Evidence and Reproduction groups. Chart-side
+links open the corresponding evidence group, including when following a direct
+fragment URL. These presentation changes do not change the normalized JSON or Word
+calculations. The same layout applies to Android, iOS and Cocos matrix HTML; other
+report entry points keep their existing presentation.
 Print layouts also use two columns. Regenerate HTML from retained inputs to
 update existing reports.
 These layouts and labels are implemented in the maintained shared generators,
@@ -423,6 +533,41 @@ parity, specialized content outside the common model, historical fallback
 layouts and visual rendering still have the limits recorded below.
 
 ### Report entry points and remaining limits
+
+SDK traffic completeness uses per-channel outstanding attempts only when the
+schema-1 start/end counters reconcile with the collector's global in-flight
+count. Older or inconsistent exports retain the conservative global fallback.
+Sparse completion counters with reconciled evidence are labeled as no completed
+uploads in the window; byte values remain N/A, not fabricated zeroes. Matrix
+evidence preserves that reason across repetitions. Measured, drain and full-session
+bytes remain separate: uploads deferred until drain must not be moved into measured
+traffic or interpreted as measured-phase upload overhead.
+For explicitly identified iOS simulator runs, physical-interface traffic is
+normalized as `host_physical_interfaces`: host background observations excluding
+loopback, not application total traffic. Preserve those bytes but omit the
+baseline-difference bar and explain the unavailable difference in evidence.
+This matters for local SDK receivers: their body bytes travel over loopback and
+are absent from the physical-interface counters. Available process counters and
+physical-device observations keep their existing scopes and pairing rules.
+
+The native simulator runner now records `process-network/metadata.json`, raw
+`nettop.csv`, and timestamped `samples.jsonl` using one continuous macOS `nettop`
+subscription to the PID returned by `simctl launch`. It covers TCP/UDP on all
+interfaces, including loopback and completed connections. The shared
+`process_network_evidence.py` adapter verifies run/launch/PID/bundle identity and
+gives these counters precedence over background interfaces for traffic totals.
+Both baseline and SDK cases use the same collector; no SDK-body or workload-byte
+sum substitutes for the process counter. Collector failure remains unavailable.
+
+This is 1 Hz sampled process traffic, not packet-level wire accounting. Each
+measured boundary selects the first following sample (maximum 1500 ms offset);
+subtract actual counters without interpolation. Preserve observed start/end,
+duration and boundary offsets in normalized evidence and HTML/Word tables.
+Reject clock discontinuities, resets, missing intervals over 1500 ms, mismatched
+collectors and uncovered boundaries. Sampling offsets can include a small part
+of the upload tail; SDK body bytes remain independently completion-attributed.
+Do not interpret a small paired delta as precise overhead below this resolution.
+Old exports without this sidecar retain their recorded scope and values.
 
 SDK traffic details in single/matrix HTML and shared Word expose the same
 diagnostic whole-session and per-phase durations, measured Replay body-byte
@@ -555,7 +700,9 @@ fallback when the applied rate is absent. A new platform
 must feed raw semantic `bytes` or `B/s` values to `sdk_traffic_bar` / `bars` in
 `report_presentation.py`, not format chart units in its adapter. The shared
 renderer formats each traffic tick, bar label, tooltip, and overview card as
-B/KB/MB/GB using 1000-based conversion; exact byte counts remain in the table. Run
+B/KB/MB/GB using 1000-based conversion. Matrix traffic evidence tables use the same
+conversion in HTML and Word; HTML cell hover text retains exact byte counts.
+Normalized values remain raw bytes, including signed baseline differences. Run
 `python3 -m unittest test_report_details test_sdk_traffic test_cocos_sdk_traffic test_report_entry_parity`
 from `tools/perf` when changing traffic normalization or presentation. These
 fixtures check native Android/iOS and Cocos hosts, including missing, partial,

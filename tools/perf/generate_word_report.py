@@ -14,7 +14,7 @@ import sys
 
 from report_presentation import throughput_availability, REPLAY_CAPTURE_NOTE, UPLOAD_ACCEPTANCE_NOTE, sdk_versions_text
 from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows
-from generate_matrix_report import THRESHOLDS, chart_case_label, collect_inputs, replay_state, summarize
+from generate_matrix_report import THRESHOLDS, chart_case_label, collect_inputs, replay_state, summarize, traffic_repetition_groups
 from generate_report import METRICS, load_run, numeric, read_json, redact
 from report_presentation import status_value, report_reason_text, stress_chart_data
 from report_sections import SECTIONS
@@ -41,6 +41,9 @@ def number(value):
 
 
 METRIC_LABELS = {
+    'memory_java_heap_used_bytes': ('Java heap used', 'Java 堆已用内存', 'MiB', 1048576),
+    'memory_native_heap_allocated_bytes': ('Native heap allocated', 'Native 堆已分配内存', 'MiB', 1048576),
+    'memory_private_dirty_kb': ('Private dirty memory', '私有脏页内存', 'MiB', 1024),
     'uploaded_count': ('SDK uploaded events (Log + RUM, whole session)', 'SDK 上传事件数（Log + RUM，诊断全程）', 'count', 1),
     'actual_rate_per_second': ('Reported workload rate', '报告负载速率', 'samples/s', 1),
     'issued_rate_per_second': ('Issued workload', '发送负载', 'samples/s', 1),
@@ -175,9 +178,10 @@ def reason_text(reason, lang):
     return translations.get(reason, report_reason_text([reason], lang)) if lang == 'zh' else reason
 
 
-def build_analysis(paths, links=None, planned=None, thresholds=None, acceptance_profile=None):
+def build_analysis(paths, links=None, planned=None, thresholds=None, acceptance_profile=None, *, compatibility_paths=()):
     result = summarize(paths, links, thresholds, allowed_platforms=('android', 'ios', 'cocos'),
-                       acceptance_profile=acceptance_profile)
+                       acceptance_profile=acceptance_profile,
+                       compatibility_paths=compatibility_paths)
     result['generated_at_utc'] = datetime.now(timezone.utc).isoformat()
     result['report_generator'] = 'ft-perf-word-v1'
     result['source_files'] = []
@@ -585,10 +589,16 @@ def render_docx(analysis, output, lang='en'):
                 'sample_duration_p95_ms', 'sample_duration_p99_ms', 'http_duration_p95_ms', 'http_duration_p99_ms',
                 'sample_target_count', 'sample_attempted_count', 'sample_completed_count', 'sample_failed_count',
                 'sample_not_started_count', 'sample_backpressure_count', 'sample_inflight_peak', 'production_duration_ms', 'throughput_ratio', 'sdk_api_duration_p95_ms', 'sdk_api_duration_p99_ms', 'uploaded_count',
-                'cpu_process_pct_total', 'memory_phys_footprint_bytes', 'memory_resident_bytes', 'memory_pss_kb',
+                'cpu_process_pct_total', 'cpu_process_pct_single_core',
+                'cpu_process_pct_total_max', 'cpu_process_pct_single_core_max',
+                'memory_phys_footprint_bytes', 'memory_phys_footprint_bytes_max',
+                'memory_resident_bytes', 'memory_resident_bytes_max', 'memory_pss_kb', 'memory_pss_kb_max',
+                'thread_count', 'thread_count_max', 'fd_count', 'fd_count_max',
                 'render_fps', 'frame_time_p95_ms', 'frame_time_p99_ms', 'slow_frame_ratio']
         native = c.get('native_platform') or c['platform']
-        keys = [key for key in keys if not (native == 'ios' and key == 'memory_pss_kb') and not (native == 'android' and key in ('memory_phys_footprint_bytes', 'memory_resident_bytes'))]
+        keys = [key for key in keys if not (native == 'ios' and key.startswith('memory_pss_kb')) and not (native == 'android' and key.startswith(('memory_phys_footprint_bytes', 'memory_resident_bytes')))]
+        if native == 'android':
+            keys += [key + suffix for key in ('memory_java_heap_used_bytes', 'memory_native_heap_allocated_bytes', 'memory_private_dirty_kb') for suffix in ('', '_max')]
         headers = [tr(lang, 'Metric', '指标'), tr(lang, 'Unit', '单位'), tr(lang, 'Median', '中位数'), tr(lang, 'Range', '范围'), 'n']
         from report_details import UPLOAD_NOTE, uploaded_event_cells
         upload_evidence = [row.get('uploaded_events', {}) for row in analysis['runs'] if row['group_id'] == group['group_id']]
@@ -713,12 +723,18 @@ def render_docx(analysis, output, lang='en'):
     traffic_matrix = matrix_traffic_presentation(
         traffic_items, lang,
         analysis.get('traffic_case_order'), traffic_labels,
-        {row['run_id']: row['pair'] for row in analysis['runs']})
+        {row['run_id']: row['pair'] for row in analysis['runs']}, traffic_repetition_groups(groups))
     if traffic_matrix is not None:
         doc.add_heading(traffic_matrix['chart']['title'], 2)
         doc.add_paragraph(traffic_matrix['chart']['note'])
         add_table(doc, traffic_matrix['headers'], traffic_matrix['rows'], [4.0, 2.0, 2.4, 2.4, 2.2, 2.2, 2.2])
         capture('performance')
+        per_run_traffic = matrix_traffic_presentation(
+            traffic_items, lang, analysis.get('traffic_case_order'), traffic_labels,
+            {row['run_id']: row['pair'] for row in analysis['runs']})
+        doc.add_heading(tr(lang, 'Per-run traffic values', '逐轮流量数值'), 2)
+        add_table(doc, per_run_traffic['headers'], per_run_traffic['rows'], [4.0, 2.0, 2.4, 2.4, 2.2, 2.2, 2.2])
+        capture('evidence')
     for item in traffic_items:
         model = item['model']
         doc.add_heading(traffic_title(item, lang), 2)
@@ -763,6 +779,28 @@ def render_docx(analysis, output, lang='en'):
             if window['reasons']:
                 doc.add_paragraph(window['reasons'])
         capture('performance')
+    from compatibility_evidence import STATUSES, CASE_COLUMNS, SCOPE_NOTE, ENVIRONMENT_NOTE, MISSING_NOTE
+    doc.add_heading(tr(lang, 'Compatibility', '兼容性测试'), 2)
+    compatibility = analysis.get('compatibility', [])
+    doc.add_paragraph(reason_text(SCOPE_NOTE if compatibility else MISSING_NOTE, lang))
+    if compatibility:
+        doc.add_paragraph(reason_text(ENVIRONMENT_NOTE, lang))
+    for record in compatibility:
+        doc.add_heading(record['run_id'], 3)
+        doc.add_paragraph(reason_text(record['source'], lang) + ' · ' + reason_text(record['environment_relation'], lang))
+        doc.add_paragraph(tr(lang, 'Started UTC', '开始时间 UTC') + ': ' + text(record['started_at_utc']) +
+                          ' · ' + tr(lang, 'Execution', '执行') + ': ' + text(status_value(record['execution'], lang)))
+        add_table(doc, [reason_text(key.capitalize(), lang) for key in STATUSES],
+                  [[str(record['counts'][key]) for key in STATUSES]], [3.48] * len(STATUSES))
+        add_table(doc, [reason_text(label, lang) for _, label in CASE_COLUMNS],
+                  [[status_value(row.get(key), lang) if key == 'status' else text(row.get(key)) for key, _ in CASE_COLUMNS] for row in record['cases']], [3.5, 3.8, 1.8, 1.8, 6.5])
+        capture('specialized')
+        doc.add_heading(record['run_id'] + ' · ' + tr(lang, 'Compatibility evidence', '兼容性证据'), 3)
+        add_table(doc, [tr(lang, 'Case', '用例'), tr(lang, 'Observed values', '观测值')],
+                  [[text(row.get('case_id')), text(row.get('details'))] for row in record['cases']], [5, 12.4])
+        doc.add_paragraph(text({key: value for key, value in record.items() if key not in ('cases', 'counts')}))
+        capture('evidence')
+    capture('specialized')
     doc.add_heading(tr(lang, 'Tuning decisions and further validation', '调优决策与后续验证'), 2)
     if groups:
         doc.add_paragraph(tr(lang, 'No optimal load, game FPS or quality preset is recommended from these artifacts alone. Physical Release repetitions, compatibility and applicable acceptance evidence are required for formal conclusions. Exploratory Cocos runs may vary one game or Replay setting at a time with a matching baseline while acceptance remains pending.',
@@ -788,6 +826,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('run_dirs', nargs='*', type=Path)
     parser.add_argument('--matrix', action='append', type=Path, default=[])
+    parser.add_argument('--compatibility-run', nargs='+', action='extend', type=Path, default=[],
+                        help='Raw functional run directories to attach without changing performance statistics')
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--lang', choices=('en', 'zh'), default='en')
     parser.add_argument('--acceptance-profile', type=Path,
@@ -810,7 +850,7 @@ def main(argv=None):
         profile = json.loads(args.acceptance_profile.read_text())
         if not isinstance(profile, dict) or profile.get('schema_version') != 1:
             parser.error('Acceptance profile must be a schema_version 1 object')
-    analysis = build_analysis(paths, links, planned, thresholds, profile)
+    analysis = build_analysis(paths, links, planned, thresholds, profile, compatibility_paths=args.compatibility_run)
     if not analysis['runs']:
         print('No completed runs with usable measurements; no Word report generated')
         return 1

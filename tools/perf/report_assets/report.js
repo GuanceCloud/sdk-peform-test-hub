@@ -9,6 +9,16 @@
   const initialLocalizedContent = serverLocalized ? localizedContent.innerHTML : null;
   const initialLocalizedTitle = serverLocalized ? document.title : null;
   const eligible = "h1,h2,h3,h4,p,div,strong,summary,th,td,span,small,a,button,text,figcaption,title";
+  function revealEvidence() {
+    let id;
+    try { id = decodeURIComponent(location.hash.slice(1)); } catch (_) { return; }
+    const target = document.getElementById(id);
+    if (!target || !target.closest(".matrix-report")) return;
+    for (let node = target; node; node = node.parentElement) {
+      if (node.tagName === "DETAILS") node.open = true;
+    }
+    target.scrollIntoView({ block: "start" });
+  }
   function translate(value, lang) {
     if (lang === "en") return value;
     const trimmed = value.trim();
@@ -68,7 +78,13 @@
       el.setAttribute("tabindex", "0"); el.setAttribute("role", "region");
       el.setAttribute("aria-label", lang === "zh" ? "可横向滚动的数据表" : "Scrollable data table");
     });
+    if (location.hash) revealEvidence();
   }
+  window.addEventListener("hashchange", revealEvidence);
+  document.addEventListener("click", event => {
+    const link = event.target.closest(".matrix-report a[href^='#']");
+    if (link && link.hash === location.hash) revealEvidence();
+  });
   document.querySelectorAll("[data-lang]").forEach(button => button.addEventListener("click", () => setLanguage(button.dataset.lang)));
   setLanguage(document.documentElement.lang === "zh" ? "zh" : "en");
 })();

@@ -250,7 +250,7 @@ def status_value(value, lang='en'):
         'skipped': '已跳过', 'unsupported': '不支持', 'valid': '有效',
         'exploratory': '探索性', 'invalid': '无效', 'confirmed': '上传正常',
         'pending': '待确认', 'unknown': '未知', 'not_required': '不适用',
-        'pass': '通过', 'fail': '未通过', 'inconclusive': '结论未定',
+        'pass': '通过', 'passed': '已通过', 'fail': '未通过', 'inconclusive': '结论未定',
         'not_applicable': '不适用',
     }
     if lang not in ('en', 'zh'):
@@ -390,6 +390,9 @@ RESOURCE_CHARTS = [
     ('memory_phys_footprint_bytes', 'Physical footprint', ' MiB', 1 / 1048576),
     ('memory_resident_bytes', 'Resident memory (RSS)', ' MiB', 1 / 1048576),
     ('memory_pss_kb', 'Android PSS', ' MiB', 1 / 1024),
+    ('memory_java_heap_used_bytes', 'Java heap used', ' MiB', 1 / 1048576),
+    ('memory_native_heap_allocated_bytes', 'Native heap allocated', ' MiB', 1 / 1048576),
+    ('memory_private_dirty_kb', 'Private dirty memory', ' MiB', 1 / 1024),
     ('thread_count', 'Threads', '', 1),
     ('fd_count', 'File descriptors', '', 1),
     ('disk_sdk_database_bytes', 'SDK SQLite + sidecars', ' MiB', 1 / 1048576),
@@ -459,7 +462,6 @@ def comparison_timelines(runs):
 
     charts = []
     for key, title, unit, scale in RESOURCE_CHARTS + [
-            ('disk_run_dir_bytes', 'Run directory size', ' MiB', 1 / 1048576),
             ('disk_usable_bytes', 'Free disk space', ' MiB', 1 / 1048576)]:
         if key == 'memory_pss_kb' and 'android' not in native_platforms:
             continue
@@ -535,7 +537,7 @@ def stress_charts(labels, metrics, targets, scenarios=None):
 
 
 def resource_charts(labels, metrics, delta=False, paired_metrics=None,
-                    prepend_charts=None, cpu_wide=True, native_platform=None):
+                    prepend_charts=None, cpu_wide=True, native_platform=None, include_peaks=False):
     charts = list(prepend_charts or [])
     paired_metrics = paired_metrics or []
 
@@ -565,6 +567,13 @@ def resource_charts(labels, metrics, delta=False, paired_metrics=None,
                        'All-core and one-core percentages have different denominators. One-core CPU may exceed 100%. Compare baseline and SDK within the same series; Δ marks a paired percentage-point change.',
                        wide=cpu_wide))
 
+    if include_peaks and not delta:
+        charts.append(bars('Process CPU peaks by denominator', labels, [
+            {'label': name, 'color': color, 'values': [row.get(key + '_max') for row in metrics]}
+            for key, name, color in (('cpu_process_pct_total', 'All active cores', '#2563eb'),
+                                     ('cpu_process_pct_single_core', 'One core', '#7c3aed'))], '%',
+            'Per-run measured peaks, median across runs. CPU denominators remain separate.', wide=cpu_wide))
+
     for key, title, unit, scale in RESOURCE_CHARTS:
         if key in ('cpu_process_pct_total', 'cpu_process_pct_single_core'):
             continue  # Both denominators share the CPU chart above.
@@ -576,10 +585,14 @@ def resource_charts(labels, metrics, delta=False, paired_metrics=None,
             continue  # Cumulative counters belong in timelines, not mean traffic comparisons.
         metric_key = key + '_delta' if delta else key
         values = [row.get(metric_key) * scale if finite(row.get(metric_key)) else None for row in metrics]
+        series = [{'label': 'Paired median delta' if delta else 'Per-run mean · median across runs',
+                   'color': '#f97316' if delta else '#2563eb', 'values': values,
+                   'annotations': annotations(key + '_delta', unit, scale) if not delta else []}]
+        if include_peaks and not delta and any(finite(row.get(key + '_max')) for row in metrics):
+            series.append({'label': 'Per-run peak · median across runs', 'color': '#0d9488',
+                           'values': [row[key + '_max'] * scale if finite(row.get(key + '_max')) else None for row in metrics]})
         charts.append(bars(title + (' delta vs baseline' if delta else ''), labels,
-                      [{'label': 'Paired median delta' if delta else 'Per-run mean · median across runs',
-                        'color': '#f97316' if delta else '#2563eb', 'values': values,
-                        'annotations': annotations(key + '_delta', unit, scale) if not delta else []}],
+                      series,
                       ' pp' if delta and unit == '%' else unit))
     key = 'render_fps_relative_pct' if delta else 'render_fps'
     charts.append(bars('Render FPS change vs baseline' if delta else 'Render FPS', labels,

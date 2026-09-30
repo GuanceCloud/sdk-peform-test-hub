@@ -33,6 +33,9 @@ METRICS = {
     'memory_phys_footprint_bytes': ('Physical footprint', 'bytes'),
     'memory_resident_bytes': ('Resident memory', 'bytes'),
     'memory_pss_kb': ('Android PSS', 'KiB'),
+    'memory_java_heap_used_bytes': ('Java heap used', 'bytes'),
+    'memory_native_heap_allocated_bytes': ('Native heap allocated', 'bytes'),
+    'memory_private_dirty_kb': ('Private dirty memory', 'KiB'),
     'thread_count': ('Threads', 'count'),
     'fd_count': ('File descriptors', 'count'),
     'disk_sdk_database_bytes': ('SDK SQLite + sidecars', 'bytes'),
@@ -338,7 +341,8 @@ def generate(path, baseline_path=None, lang="en"):
     # repetitions. Compatibility and historical multi-scenario exports have a
     # different scope, so retain their recorded status interpretation.
     validity = None
-    if run.get('run_kind') != 'compatibility' and run.get('scenario') in ('baseline', 'sdk_light', 'sdk_medium'):
+    compatibility_only = run.get('run_kind') == 'compatibility' or run.get('mode') == 'compatibility'
+    if not compatibility_only and run.get('scenario') in ('baseline', 'sdk_light', 'sdk_medium'):
         validity = {'reasons': workload_validity_reasons(run, summary, data['stress'],
                                                         data['compatibility'])[2]}
     evidence = {'generator_version': GENERATOR_VERSION, 'identity': data['identity'], 'measurement_contract': contract(run),
@@ -375,7 +379,6 @@ def generate(path, baseline_path=None, lang="en"):
         if not isinstance(proxy, dict) or proxy.get('run_id') != run['run_id']:
             raise ValueError('External proxy evidence belongs to another run')
         evidence['external_proxy_traffic'] = proxy
-    compatibility_only = run.get('run_kind') == 'compatibility'
     title = 'SDK Compatibility Evidence' if compatibility_only else 'FT Perf Data Report'
     status = summary.get('status', 'missing')
     heading = f'<h1>{display(run.get("platform", "unknown")).upper()} {"SDK Compatibility Evidence" if compatibility_only else "SDK Performance Report"}</h1>'
@@ -500,7 +503,9 @@ def generate(path, baseline_path=None, lang="en"):
         groups['specialized'].append(replay_table([{'label': run.get('scenario'), **evidence['replay_statistics']}]))
     if traffic is not None:
         groups['performance' if not compatibility_only else 'correctness'].append(sdk_traffic_report(traffic, lang))
-    groups['specialized'] += ['<h3 id="compatibility">Compatibility</h3>', table(data['compatibility'], [('case_id', 'Case'), ('status', 'Status'), ('reason', 'Evidence / limitation'), ('details', 'Observed values')])]
+    from compatibility_evidence import compatibility_record, compatibility_html
+    evidence['compatibility'] = [compatibility_record(data, path)] if data['compatibility'] else []
+    groups['specialized'] += ['<h3 id="compatibility">Compatibility</h3>', compatibility_html(evidence['compatibility'])]
     groups['environment'] += [table([{'name': key, 'value': run.get(key)} for key in ('device', 'environment', 'creator_version', 'build_type', 'performance_eligible')], [('name', 'Field'), ('value', 'Recorded value')])]
     groups['environment'].append(table([{'sdk_versions': sdk_versions_text(run)}], [('sdk_versions', 'SDK versions')]))
     groups['cases'] += ['<h3>Requested and Effective Configuration</h3>', configuration_table(run)]

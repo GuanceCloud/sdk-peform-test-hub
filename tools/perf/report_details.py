@@ -213,7 +213,12 @@ PHASE_COLUMNS = [('run_id', 'Run'), ('phase', 'Phase'), ('metric', 'Metric'),
 def phase_resource_rows(runs):
     definitions = [('cpu_process_pct_total', 'Process CPU / all active cores', '%', 1),
                    ('memory_phys_footprint_bytes', 'Physical footprint', 'MiB', 1048576),
-                   ('memory_pss_kb', 'Android PSS', 'MiB', 1024)]
+                   ('memory_pss_kb', 'Android PSS', 'MiB', 1024),
+                   ('memory_java_heap_used_bytes', 'Java heap used', 'MiB', 1048576),
+                   ('memory_native_heap_allocated_bytes', 'Native heap allocated', 'MiB', 1048576),
+                   ('memory_private_dirty_kb', 'Private dirty memory', 'MiB', 1024),
+                   ('thread_count', 'Threads', 'count', 1),
+                   ('fd_count', 'File descriptors', 'count', 1)]
     result = []
     for run in runs:
         for phase, metrics in run.get('resource_phases', {}).items():

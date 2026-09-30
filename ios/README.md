@@ -199,6 +199,23 @@ or a live query of every internal recorder setting.
 
 ## SDK self-monitoring and shared framework collectors
 
+Native simulator runs launched by `ios/tools/run.py` also start one host-side
+`nettop` observer for the launched PID, covering TCP/UDP including loopback.
+`process-network/` in each exported run preserves CSV, timestamped cumulative
+counters and identity metadata. It measures application traffic independently of
+SDK diagnostics, including workload requests and HTTP headers. Closed connection
+counts are retained by the continuous subscription. The runner stops only its
+observer on failure; pending SDK uploads retain their application process.
+
+The shared HTML/Word traffic chart uses these process counters for totals and
+matched baseline differences. Sampling is 1 Hz: both phase boundaries use the
+next sample, with a maximum 1.5-second offset. Reports show actual observation
+durations and offsets; bytes are not interpolated or reconstructed from SDK
+bodies. OS counter update latency and sampled boundaries limit precision, and
+these are not link-layer wire-byte measurements. If macOS denies network-statistic
+access, the collector error is retained and process traffic is unavailable.
+Physical-device and historical exports keep their existing measurement scope.
+
 `GuanceSDK/Diagnostics` in version `1.6.8-alpha.8` supplies the public
 `FTDiagnostics` lifecycle and local export API. `PerfSDKDiagnostics` starts it on
 a worker before SDK initialization, records snapshots, then stops and exports it

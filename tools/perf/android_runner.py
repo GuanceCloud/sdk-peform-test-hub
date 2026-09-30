@@ -64,13 +64,95 @@ def intent_arguments(args, profile, launch_id, environment):
     return result
 
 
+def adb_operation(arguments, input_text):
+    """Describe only a known operation, never intent extras or user-provided paths."""
+    if input_text is not None:
+        return 'app control over shell stdin'
+    if tuple(arguments[:3]) == ('shell', 'pm', 'path'):
+        return 'test APK path query'
+    if tuple(arguments[:4]) == ('shell', 'cmd', 'package', 'resolve-activity'):
+        return 'test launch activity query'
+    prefix = tuple(arguments[:2])
+    if prefix == ('shell', 'getprop'):
+        return 'device property query'
+    if prefix == ('shell', 'pm') or prefix == ('shell', 'cmd'):
+        return 'installed APK query'
+    if prefix == ('shell', 'cat'):
+        return 'run evidence read'
+    return {'get-state': 'device connection check', 'reverse': 'workload port forwarding',
+            'install': 'APK installation', 'pull': 'run evidence collection',
+            'shell': 'device shell command'}.get(arguments[0] if arguments else '', 'operation')
+
+
+def adb_failure_reason(result):
+    """Classify known diagnostics without printing potentially credential-bearing output."""
+    output = ((result.stderr or '') + '\n' + (result.stdout or '')).lower()
+    if 'unauthorized' in output:
+        return 'Device is unauthorized; accept the USB debugging prompt on the selected device.'
+    if 'offline' in output:
+        return 'Device is offline; wait for it to reconnect and confirm its state with adb devices -l.'
+    if ('not found' in output and 'device' in output) or 'no devices/emulators found' in output:
+        return 'Selected device is unavailable; use an online serial from adb devices -l.'
+    if 'operation not permitted' in output or 'permission denied' in output:
+        return 'ADB access was denied; check host permissions and device access.'
+    if any(message in output for message in ('cannot connect to daemon', 'failed to start daemon',
+                                             'cannot connect to server', "server didn't ack")):
+        return 'Cannot connect to the ADB server; run adb devices -l in a terminal to check it.'
+    if 'error type 3' in output or ('activity class' in output and 'does not exist' in output):
+        return 'Test activity is unavailable; install the current com.ft.perftest APK.'
+    return 'Check the selected device and test APK; raw ADB output is withheld because it may contain launch credentials.'
+
+
 def adb(serial, *arguments, input_text=None, timeout=60, allow_failure=False):
-    result = subprocess.run(['adb', '-s', serial, *arguments], input=input_text, capture_output=True,
-                            text=True, timeout=timeout)
+    operation = adb_operation(arguments, input_text)
+    try:
+        result = subprocess.run(['adb', '-s', serial, *arguments], input=input_text, capture_output=True,
+                                text=True, timeout=timeout)
+    except FileNotFoundError:
+        raise RuntimeError('ADB executable not found; add Android platform-tools to PATH.') from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f'ADB {operation} timed out after {timeout} seconds; check the selected device connection.') from None
     if result.returncode and not allow_failure:
-        # Never echo command, stdout or stderr: launch output may contain extras.
-        raise RuntimeError('ADB operation failed; check the selected device and APK')
+        raise_adb_failure(result, operation)
     return result
+
+
+def raise_adb_failure(result, operation):
+    raise RuntimeError(f'ADB {operation} failed (exit {result.returncode}). {adb_failure_reason(result)}')
+
+
+def check_target(args):
+    virtual = adb(args.device, 'shell', 'getprop', 'ro.kernel.qemu').stdout.strip() == '1'
+    if virtual != (args.target == 'simulator'):
+        raise ValueError('--target does not match the selected Android device')
+
+
+def preflight(args):
+    """Read installed-host readiness without creating output or touching an active run."""
+    if adb(args.device, 'get-state').stdout.strip() != 'device':
+        raise RuntimeError('Selected Android device is not online; check adb devices -l.')
+    check_target(args)
+    if adb(args.device, 'shell', 'getprop', 'sys.boot_completed').stdout.strip() != '1':
+        raise RuntimeError('Android is still booting; wait for the home screen before running tests.')
+    package_query = adb(args.device, 'shell', 'pm', 'path', PACKAGE, allow_failure=True)
+    # Android's package manager returns exit 1 with no output for a missing
+    # package. Transport/service failures must still retain their own reason.
+    missing = (package_query.returncode in (0, 1) and
+               not package_query.stdout.strip() and not package_query.stderr.strip())
+    if missing:
+        raise RuntimeError('Test APK is not installed; install com.ft.perftest or supply --app <test.apk> when running the test.')
+    if package_query.returncode:
+        raise_adb_failure(package_query, 'test APK path query')
+    if not any(line.startswith('package:') for line in package_query.stdout.splitlines()):
+        raise RuntimeError('Test APK path query returned no package path; package-manager readiness is unverified.')
+    activity = adb(args.device, 'shell', 'cmd', 'package', 'resolve-activity', '--brief', PACKAGE).stdout
+    if not any(line.strip() in (PACKAGE + '/.MainActivity', PACKAGE + '/' + PACKAGE + '.MainActivity')
+               for line in activity.splitlines()):
+        raise RuntimeError('Test MainActivity is unavailable; rebuild/install the current performance host.')
+    return {'status': 'ready', 'device_id': args.device, 'target': args.target,
+            'boot_completed': True, 'installed_package': PACKAGE, 'launch_activity': PACKAGE + '/.MainActivity',
+            'configuration': 'validated; values withheld', 'test_started': False,
+            'scope': 'Local device and APK readiness only; SDK endpoint reachability and test results are not checked.'}
 
 
 @contextmanager
@@ -163,7 +245,7 @@ def run_case(args, profile, source_environment):
     command = intent_arguments(args, profile, identifier, source_environment)
     result = adb(args.device, 'shell', input_text='exec ' + shlex.join(command) + '\n')
     if 'Error:' in result.stdout or 'Error:' in result.stderr:
-        raise RuntimeError('App launch failed; rebuild/install the current performance host')
+        raise RuntimeError('App launch failed. ' + adb_failure_reason(result))
     work = profile['workload']
     deadline = time.monotonic() + work['duration_seconds'] + work['warmup_seconds'] + args.upload_drain['hard_seconds'] + 120
     remote = REMOTE + '/' + identifier
@@ -300,6 +382,8 @@ def main(argv=None):
         parser.error('Android history-backed fresh installation is not implemented; caches are preserved')
     if not args.device:
         parser.error('Android requires an explicit --device serial from adb devices')
+    if args.preflight and (args.app or args.mode == 'recover-uploads'):
+        parser.error('--preflight checks the installed APK; do not combine it with --app or upload recovery')
     try:
         validate_capability(args)
         if args.mode == 'recover-uploads':
@@ -309,9 +393,10 @@ def main(argv=None):
         validate_connection(profile, os.environ)
         if args.app and (not args.app.is_file() or args.app.suffix != '.apk'):
             parser.error('--app must be an existing APK')
-        virtual = adb(args.device, 'shell', 'getprop', 'ro.kernel.qemu').stdout.strip() == '1'
-        if virtual != (args.target == 'simulator'):
-            parser.error('--target does not match the selected Android device')
+        if args.preflight:
+            print(json.dumps(preflight(args), indent=2))
+            return 0
+        check_target(args)
         args.resolution = resolution
         with device_lock(args.device):
             if args.app:

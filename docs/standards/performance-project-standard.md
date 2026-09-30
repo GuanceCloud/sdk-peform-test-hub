@@ -432,8 +432,11 @@ SDK HTTP body traffic have different scopes and must remain separate series.
   before the unit. Rates add `/s`. Plot height and normalized values remain in
   raw bytes or B/s; mixed display units must never affect comparisons. Preserve
   `≥` for known partial values and N/A for missing observations. Never append the
-  semantic word `bytes` to an unscaled chart value. Adjacent tables retain exact
-  byte counts with a `B` unit.
+  semantic word `bytes` to an unscaled chart value. Matrix traffic evidence tables
+  use the same per-value B/KB/MB/GB conversion in HTML and Word, preserving signed
+  differences, partial markers, and N/A. HTML cells retain exact byte counts with
+  a `B` unit in hover text; normalized evidence retains the original numeric bytes.
+  Other detailed traffic tables retain exact byte counts with a `B` unit.
 - A matrix report places total network and SDK HTTP body traffic in one scenario
   comparison chart, with a single labeled left byte axis shared by every series.
   Total network means measured-phase TX + RX in the collector's actual scope:
@@ -453,12 +456,34 @@ SDK HTTP body traffic have different scopes and must remain separate series.
   zero or a difference between partial subtotals. Keep the same delta in the HTML
   evidence and Word table. Shared scales allow byte-magnitude comparisons, but
   total network and SDK scopes do not form an accounting equality.
+  On an iOS simulator, physical-interface counters belong to the host and
+  exclude loopback traffic. Label them as host background observations, preserve
+  the measured bytes, and omit their baseline-difference bar; the evidence table
+  must explain why the difference is unavailable. Do not call these observations
+  application total traffic or compare them as SDK overhead. Process-scoped
+  counters, when actually available, retain their own scope and pairing rules.
+  Simulator PID TCP/UDP collection may restore application totals including
+  loopback. Validate run/launch/PID identity, preserve raw counters, and use the
+  same collector in each pair. For periodically sampled counters, disclose
+  cadence, boundary-selection policy, actual observed duration and offsets;
+  never interpolate bytes or claim exact phase-aligned packet accounting.
+  Reject missing boundary coverage, counter resets and collector errors instead
+  of substituting background or HTTP-body totals. Boundary offset can include
+  upload-tail traffic and limits the precision of exploratory paired differences.
   Baseline SDK-channel observations remain in the evidence
   table, never as comparison bars. Keep distinct loads and Replay variants separate;
   never pool unmatched conditions. Preserve the relative manifest order and case
   identity of completed runs. Unexecuted and invalid runs remain in execution
   evidence but are not projected into report charts or tables. A partially observed
   value from a completed workload retains its known-subtotal marker.
+- Repeated matrix comparisons use the same configuration groups and case labels
+  for traffic and resource charts. Plot the median of per-run measured traffic
+  totals, not the sum of repetitions. Compute each eligible traffic delta against
+  its validated run-level baseline first, then take the median of those deltas;
+  do not subtract group medians. Preserve per-metric observed/expected counts,
+  min/max, partial markers and unavailable states in the shared evidence table.
+  Do not pool incompatible scopes, units or phases. Keep the individual completed
+  runs in manifest order in the evidence appendix, including all baseline channels.
 - The charts and Word overview table consume the same normalized case and metric
   projection. Numbers, phases, missingness and partial markers must agree for
   every displayed case. The Word table retains all cases and channels, including

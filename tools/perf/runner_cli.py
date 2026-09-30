@@ -18,6 +18,8 @@ def add_ios_arguments(parser):
 
 
 def add_android_arguments(parser):
+    parser.add_argument('--preflight', action='store_true',
+                        help='Read-only Android connection, boot and installed test APK check; no test launch')
     parser.add_argument('--recover-uploads', action='store_true',
                         help='Drain retained SDK storage on the selected device without generating measured workload')
 
