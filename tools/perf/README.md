@@ -1,5 +1,31 @@
 # Shared performance runner
 
+## Publishing reports to the OSS viewing site
+
+Use the maintained publisher for a generated, self-contained `matrix_report.html`
+or `report.html`. It reads the recorded SDK/platform version, refuses mixed-version
+matrices and obvious embedded credentials, and prints the exact object and URL
+before any write. Set `FT_PERF_REPORT_OSS_BUCKET`, `FT_PERF_REPORT_OSS_PREFIX`,
+and `FT_PERF_REPORT_BASE_URL` in an ignored `.env.local` copy of the root
+[environment template](../../.env.example), then source that file explicitly.
+The HTTPS base URL must end in the same path as the OSS prefix. The publisher
+requires a locally configured `ossutil` identity with `ListObjects` and
+`PutObject` access. Credentials are not stored in this repository.
+
+```sh
+python3 tools/perf/publish_report_oss.py perf-results/android/<run>/matrix_report.html
+python3 tools/perf/publish_report_oss.py perf-results/android/<run>/matrix_report.html --publish
+```
+
+Reports are retained at `<sdk>/<version>/<platform>/<run>/<content-sha>/report.html`
+(or `matrix_report.html`). The publisher rebuilds `index.html` and the exact
+trailing-slash object for the configured mobile viewing homepage.
+It verifies the versioned page and homepage over HTTPS. Repeating an unchanged
+publication skips the immutable report object; an improved report receives a new
+content revision. Inspect the HTML before publishing because report evidence is
+publicly reachable through this domain. Detailed run records and the first
+publication are kept in the local-only `docs/local/report-oss-publishing/` notes.
+
 Run from the repository root:
 
 ```sh
@@ -25,6 +51,9 @@ files. Environment files contain connection settings, while maintained project
 | `FT_PERF_RUM_APP_ID` | RUM application ID for the SDK/application being tested |
 | `FT_PERF_HTTP_URL` | Workload HTTP fixture endpoint, separate from SDK upload |
 | `FT_PERF_HTTP_WORKLOAD_ID` | Controlled workload fixture identity; supplying it does not verify the fixture |
+| `FT_PERF_REPORT_OSS_BUCKET` | OSS bucket used only by the report publisher |
+| `FT_PERF_REPORT_OSS_PREFIX` | Relative OSS object prefix ending in `/` |
+| `FT_PERF_REPORT_BASE_URL` | HTTPS viewing URL with the same path as the OSS prefix |
 
 Cocos SDK-enabled execution requires a complete connection and RUM app ID.
 Commands requiring an external workload fixture also require both HTTP variables;
