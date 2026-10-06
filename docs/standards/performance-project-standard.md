@@ -388,6 +388,22 @@ Use this section order in all reports. Retain sections with no data and explain 
 8. Evidence and reproduction: sanitized configuration, raw file references, commands,
    rule/model/report generator versions.
 
+Network presentation retains one combined chart for total application traffic
+(TX + RX), its validated baseline difference, and RUM/Log/Replay SDK HTTP body
+bytes, plus one chart for average/peak observed bandwidth. SDK body bytes and
+application totals have different scopes and must not be treated as an accounting
+equality. Show SDK channel bars only for SDK-enabled cases. Use the same
+recorded scope and phase window for traffic and bandwidth. Repeated bandwidth
+values are medians of per-run duration-weighted means and per-run sampled peaks,
+not pooled rates or the maximum across repetitions. Device/host interface totals
+must not substitute for missing application observations. Keep missing values,
+partial coverage, observation counts and ranges explicit in the summary evidence.
+Omit workload HTTP charts, separate SDK direction/channel detail, per-phase transport
+tables, proxy details and network counter timelines from rendered reports.
+Preserve those observations in raw artifacts and companion JSON for diagnostics;
+this presentation rule does not remove delivery/correctness evidence or change
+comparison eligibility and acceptance calculations.
+
 Standardize units, metric names, N/A semantics, precision, and status colors. Color
 must not be the only status indicator. English and Chinese report views share
 translation keys. Charts identify axis units, phases, series, and missing intervals;

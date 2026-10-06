@@ -369,14 +369,10 @@ def matrix_traffic_bar(spec):
 
 def sdk_traffic_charts(model, lang, include_uid=True):
     """Keep the default and historical HTML entry points on one chart projection."""
-    from sdk_traffic import traffic_totals_chart, traffic_display_charts, comparison_charts, uid_network_chart
-    groups = [group for group in model.get('scenario_totals', []) if group.get('case_id') is not None]
-    totals = traffic_totals_chart(model, lang)
-    specs = [*traffic_display_charts(totals, [group.get('scenario') for group in groups], lang),
-             *comparison_charts(model, lang)[1:]]
-    if include_uid:
-        specs.append(uid_network_chart(model, lang))
-    rendered = [sdk_traffic_bar(spec) for spec in specs if spec['labels']]
+    from sdk_traffic import matrix_traffic_presentation
+    view = matrix_traffic_presentation([{'run_id': 'single', 'model': model}], lang)
+    rendered = ([matrix_traffic_bar(view['network_chart']), sdk_traffic_bar(view['bandwidth_chart'])]
+                if view and view['network_chart']['labels'] else [])
     if not rendered:
         rendered = ['<p class="muted">' + ('N/A — 本次没有可展示的流量用例。' if lang == 'zh'
                                           else 'N/A — no traffic cases to chart.') + '</p>']
@@ -413,6 +409,8 @@ def timelines(data):
     for key, label, unit, scale in RESOURCE_CHARTS + [
             ('disk_run_dir_bytes', 'Run directory size', ' MiB', 1 / 1048576),
             ('disk_usable_bytes', 'Free disk space', ' MiB', 1 / 1048576)]:
+        if key.startswith('network_'):
+            continue
         clean = [{**row, key: row.get(key) if finite(row.get(key)) else None} for row in rows]
         traffic = unit in (' B', ' B/s')
         unit, factor = (unit, 1) if traffic else chart_unit(unit, [row[key] * scale for row in clean if row[key] is not None])
@@ -463,6 +461,8 @@ def comparison_timelines(runs):
     charts = []
     for key, title, unit, scale in RESOURCE_CHARTS + [
             ('disk_usable_bytes', 'Free disk space', ' MiB', 1 / 1048576)]:
+        if key.startswith('network_'):
+            continue
         if key == 'memory_pss_kb' and 'android' not in native_platforms:
             continue
         if key == 'memory_phys_footprint_bytes' and 'ios' not in native_platforms:

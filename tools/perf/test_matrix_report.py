@@ -354,8 +354,8 @@ class MatrixReportTests(unittest.TestCase):
         self.assertIn('no eligible baseline pairs', comparison)
         self.assertIn('Linked valid baseline not supplied', comparison)
         rendered = render(summary, paths, lang='zh')
-        self.assertIn('C3 sdk_medium · Workload HTTP TX/s: 4.10 KB/s', rendered)
-        self.assertIn('业务 HTTP 网络观测值', rendered)
+        self.assertNotIn('C3 sdk_medium · Workload HTTP TX/s: 4.10 KB/s', rendered)
+        self.assertNotIn('<h3>业务 HTTP 网络观测值</h3>', rendered)
         self.assertIn('未提供关联的有效基线', rendered)
         # A link alone must not bypass cache-isolation/fixture prerequisites.
         for row in summary['runs']:

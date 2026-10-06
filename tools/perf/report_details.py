@@ -157,9 +157,8 @@ def network_table(rows):
             title = 'SDK uploaded events'
         value, reason = uploaded_event_cells(row.get('uploaded_count'), row.get('uploaded_events'))
         displayed.append({**row, 'uploaded_value': value, 'uploaded_reason': reason})
-    return ('<p class="muted">Workload HTTP and SDK uploads have different scopes. Upload request counts are separate from event counts.</p>'
-            + grid(displayed, [('label', 'Scenario / load'), ('http_success_count', 'HTTP successes', 1),
-                ('http_failure_count', 'HTTP failures', 1), ('http_response_body_bytes', 'HTTP response body MiB', 1048576),
+    return (grid(displayed, [('label', 'Scenario / load'), ('http_success_count', 'HTTP successes', 1),
+                ('http_failure_count', 'HTTP failures', 1),
                 ('uploaded_value', title),
                 ('uploaded_reason', 'Upload count evidence')])
             + '<p class="muted">' + UPLOAD_NOTE + '</p>')

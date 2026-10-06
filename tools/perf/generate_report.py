@@ -336,7 +336,8 @@ def generate(path, baseline_path=None, lang="en"):
     from upload_settlement import read_recovery_attempts, settled_v4
     recovery_attempts = read_recovery_attempts(path)
     resources = summarize_resources(data['resource_samples']); frames = summarize_frames(data['frame_samples'])
-    pair = comparison(data, load_run(baseline_path)) if baseline_path else {'eligible': False, 'reasons': ['No paired baseline supplied'], 'deltas': {}}
+    baseline_data = load_run(baseline_path) if baseline_path else None
+    pair = comparison(data, baseline_data) if baseline_data else {'eligible': False, 'reasons': ['No paired baseline supplied'], 'deltas': {}}
     # A single-scenario performance run uses the same workload gate as matrix
     # repetitions. Compatibility and historical multi-scenario exports have a
     # different scope, so retain their recorded status interpretation.
@@ -470,7 +471,7 @@ def generate(path, baseline_path=None, lang="en"):
             table([{'timing': name, **stats} for row in complete for name, stats in duration_statistics(row, run.get('platform')).items()], [('timing', 'Timing'), ('scope', 'Scope'), ('count', 'Count'), ('quantile_method', 'Quantile method'), ('relative_error_bound', 'Relative error bound'), ('absolute_error_floor_ns', 'Absolute error floor ns'), ('availability_reason', 'Availability / provenance')]),
             ]
         groups['performance'] += ['<h3 id="resources">Resource Evidence</h3>', '<h4>Summary</h4>',
-            table([{'metric': f'{label} ({unit})', **resources[key]} for key, (label, unit) in METRICS.items()], [('metric', 'Metric'), ('avg', 'Weighted mean'), ('max', 'Peak'), ('sample_count', 'Samples'), ('coverage_ms', 'Coverage ms'), ('availability_reason', 'Availability')]),
+            table([{'metric': f'{label} ({unit})', **resources[key]} for key, (label, unit) in METRICS.items() if not key.startswith('network_')], [('metric', 'Metric'), ('avg', 'Weighted mean'), ('max', 'Peak'), ('sample_count', 'Samples'), ('coverage_ms', 'Coverage ms'), ('availability_reason', 'Availability')]),
             ]
         groups['comparisons'] += ['<h3>Estimated Overhead vs Baseline</h3>', f'<p>{display(pair.get("reasons") or "Comparable workload pair. CPU absolute deltas are percentage points.")}</p>']
         delta_charts = []
@@ -486,9 +487,9 @@ def generate(path, baseline_path=None, lang="en"):
             from ios_report_presentation import align_samples
             resource_timeline = timeline_grid(align_samples([(run.get('scenario'), run['run_id'], data['resource_samples'])]), run.get('native_platform'))
         groups['comparisons'] += [chart_grid(delta_charts, 'N/A — no eligible paired measurements.'),
-            table([{'metric': key, **value} for key, value in pair['deltas'].items()], [('metric', 'Metric'), ('absolute', 'Absolute delta'), ('relative_pct', 'Relative %')])]
+            table([{'metric': key, **value} for key, value in pair['deltas'].items() if not key.startswith('network_')], [('metric', 'Metric'), ('absolute', 'Absolute delta'), ('relative_pct', 'Relative %')])]
         groups['performance'] += ['<h3>Disk Evidence</h3>', disk_table(metrics),
-            '<h3>Network and Availability</h3>', network_table(metrics),
+            '<h3>Request and delivery status</h3>', network_table(metrics),
             '<h3>Time Series</h3>', '<p class="muted">Measured phase only. Legend values are the last sample, not the run average.</p>', resource_timeline,
             '<h3>Frame Timing</h3>', table([frames], [(key, key) for key in frames])]
         groups['specialized'] += ['<h3>Replay Evidence</h3>', table(data['replay_samples'], [(key, key) for key in ('phase', 'capture_target_fps', 'capture_attempt_count', 'image_saved_count', 'observed_saved_fps', 'observation_window_ms', 'image_payload_bytes', 'segment_payload_bytes', 'recorded_duration_ms', 'availability')]),
@@ -502,30 +503,28 @@ def generate(path, baseline_path=None, lang="en"):
         groups['specialized'].append(cocos_scene_table([{'label': run.get('scenario'), **evidence['cocos_scene_statistics']}]))
         groups['specialized'].append(replay_table([{'label': run.get('scenario'), **evidence['replay_statistics']}]))
     if traffic is not None:
-        groups['performance' if not compatibility_only else 'correctness'].append(sdk_traffic_report(traffic, lang))
+        if baseline_data and not compatibility_only:
+            from sdk_traffic import render_matrix_report
+            baseline_record = traffic_record(baseline_path, baseline_data['run'], baseline_data['stress'],
+                                            status_dimensions(baseline_data['run'], baseline_data['summary']))
+            records = ([baseline_record] if baseline_record else []) + [traffic]
+            groups['performance'].append(render_matrix_report(records, lang,
+                case_labels={record['run_id']: record.get('scenario') or record['run_id'] for record in records},
+                baseline_pairs={run['run_id']: pair}))
+        else:
+            groups['performance' if not compatibility_only else 'correctness'].append(sdk_traffic_report(traffic, lang))
     from compatibility_evidence import compatibility_record, compatibility_html
     evidence['compatibility'] = [compatibility_record(data, path)] if data['compatibility'] else []
     groups['specialized'] += ['<h3 id="compatibility">Compatibility</h3>', compatibility_html(evidence['compatibility'])]
     groups['environment'] += [table([{'name': key, 'value': run.get(key)} for key in ('device', 'environment', 'creator_version', 'build_type', 'performance_eligible')], [('name', 'Field'), ('value', 'Recorded value')])]
     groups['environment'].append(table([{'sdk_versions': sdk_versions_text(run)}], [('sdk_versions', 'SDK versions')]))
     groups['cases'] += ['<h3>Requested and Effective Configuration</h3>', configuration_table(run)]
-    if proxy is not None:
-        groups['correctness'] += ['<h3>External SDK proxy traffic</h3>',
-                     table([proxy], [('status', 'Observation'), ('acknowledgement_level', 'Evidence level'),
-                                     ('tagged_flow_count', 'Tagged flows'), ('successful_http_response_count', 'HTTP 2xx responses'),
-                                     ('failed_or_missing_response_count', 'Failed or missing responses'),
-                                     ('unattributed_flow_count', 'Unattributed flows'), ('mixed_run_flow_count', 'Mixed-run flows'),
-                                     ('other_run_flow_count', 'Other-run flows'),
-                                     ('whole_round_delivery_confirmed', 'Whole-round delivery confirmed'), ('scope', 'Coverage / limitation')]),
-                     table([{'channel': kind, **values} for kind, values in proxy.get('by_channel', {}).items()],
-                           [('channel', 'Channel'), ('flows', 'Flows'), ('tx_http_body_bytes', 'TX HTTP body bytes'),
-                            ('rx_http_body_bytes', 'RX HTTP body bytes')])]
     if compatibility_only:
         groups['summary'].append('<p class="notice">This is a functional compatibility run. Completed means the probe sequence finished, not acceptance passed. Pending transport, association and privacy evidence must be reviewed independently.</p>')
     else:
         groups['evidence'] += ['<h3 id="raw">Raw Tables</h3>', '<details><summary>Stress raw rows</summary>',
                      table(data['stress'], [(key, key) for key in ('scenario', 'phase', 'time_ms', 'value', 'sample_attempted_count', 'sample_completed_count', 'sample_failed_count', 'log_count', 'rum_action_count', 'rum_resource_count', 'rum_error_count', 'error_count', 'http_success_count', 'http_failure_count', 'sample_duration_p95_ns', 'sample_duration_p99_ns', 'sdk_api_duration_p95_ns', 'sdk_api_duration_p99_ns', 'http_duration_p95_ns', 'http_duration_p99_ns', 'api_call_scope', 'api_quantile_method')]), '</details>']
-    groups['evidence'] += ['<h3 id="json">Raw JSON</h3>', '<details><summary>Summary</summary><pre>' + display(evidence) + '</pre></details>',
+    groups['evidence'] += ['<h3 id="json">Raw JSON</h3>', '<p><a href="report_summary.json">Download complete report data</a></p>',
                  '<details><summary>Run</summary><pre>' + display(run) + '</pre></details>']
     rendered = document(title if compatibility_only else 'SDK Performance Report',
                         [heading, *assemble_sections(groups)], lang=lang)

@@ -18,7 +18,7 @@ from generate_matrix_report import THRESHOLDS, chart_case_label, collect_inputs,
 from generate_report import METRICS, load_run, numeric, read_json, redact
 from report_presentation import status_value, report_reason_text, stress_chart_data
 from report_sections import SECTIONS
-from sdk_traffic import presentation as sdk_traffic_presentation, traffic_title, matrix_traffic_presentation, evidence_presentation
+from sdk_traffic import matrix_traffic_presentation, evidence_presentation
 
 
 def tr(lang, en, zh):
@@ -621,12 +621,12 @@ def render_docx(analysis, output, lang='en'):
                     'replay_skip_approx_static_count', 'replay_skip_dedupe_count', 'replay_capture_outcome_balance', 'cocos_scene_update_mean_ms', 'cocos_scene_update_window_p99_max_ms',
                      'cocos_created_nodes', 'cocos_destroyed_nodes', 'cocos_transform_updates', 'cocos_active_nodes_peak', 'replay_saved_fps', 'replay_observed_saved_fps', 'replay_image_mib_per_min',
                      'replay_image_payload_bytes', 'replay_segment_payload_bytes', 'replay_generated_observed_mib_per_min',
-                     'replay_drain_image_payload_bytes', 'replay_drain_segment_payload_bytes', 'replay_upload_bytes']
+                     'replay_drain_image_payload_bytes', 'replay_drain_segment_payload_bytes']
             doc.add_heading(case_label + ' · ' + tr(lang, 'Cocos and Replay measurements', 'Cocos 与 Replay 指标'), 2)
             doc.add_paragraph(reason_text(REPLAY_CAPTURE_NOTE, lang))
             doc.add_paragraph(tr(lang,
-                'Replay image and segment bytes are generated payload, not upload traffic. Observed rates use the measured observation window; drain bytes are separate. The Cocos capture metric replay_upload_bytes remains N/A; separate SDK transport body-byte observations appear below when available.',
-                'Replay 图片与分段字节为生成的数据量，不等于上传流量。观察速率按测量阶段观察窗口计算，结束尾段字节单独统计。Cocos 采集指标 replay_upload_bytes 仍为 N/A；如有 SDK 传输正文字节观测，会在下文单独展示。'))
+                'Replay image and segment bytes are generated payload, not upload traffic. Observed rates use the measured observation window; drain bytes are separate. Transport diagnostics remain in the companion JSON.',
+                'Replay 图片与分段字节为生成的数据量，不等于上传流量。观察速率按测量阶段观察窗口计算，结束尾段字节单独统计。传输诊断保留在配套 JSON 中。'))
             add_table(doc, headers, [metric_row(key, group['metrics'].get(key, {}), lang) for key in keys], [6.1, 2, 2.7, 5.3, 1.3])
             capture('specialized')
         doc.add_heading(case_label + ' · ' + tr(lang, 'SDK-off baseline differences', 'SDK 关闭基线差异'), 2)
@@ -638,7 +638,8 @@ def render_docx(analysis, output, lang='en'):
                 f'strict pairs with verified execution, measurement and whole-round delivery: {group.get("strict_paired_repetitions", 0)}.',
                 f'负载匹配的分析配对：{group["paired_repetitions"]}；独立基线：{group["independent_baselines"]}；'
                 f'已验证执行、测量与整轮上传的严格配对：{group.get("strict_paired_repetitions", 0)}。'))
-            delta_keys = [key for key in group['paired_deltas'] if key.endswith('_delta') or key == 'render_fps_relative_pct']
+            delta_keys = [key for key in group['paired_deltas'] if not key.startswith('network_')
+                          and (key.endswith('_delta') or key == 'render_fps_relative_pct')]
             delta_keys = [key for key in delta_keys if not (native == 'ios' and key == 'memory_pss_kb_delta') and not (native == 'android' and key in ('memory_phys_footprint_bytes_delta', 'memory_resident_bytes_delta'))]
             if delta_keys:
                 add_table(doc, headers, [metric_row(key, group['paired_deltas'][key], lang) for key in delta_keys], [6.1, 2, 2.7, 5.3, 1.3])
@@ -654,7 +655,8 @@ def render_docx(analysis, output, lang='en'):
                 f'strict pairs with verified execution, measurement and whole-round delivery: {group.get("strict_replay_paired_repetitions", 0)}.',
                 f'Replay 分析配对：{group["replay_paired_repetitions"]}；独立无 Replay 对照：{group["independent_replay_controls"]}；'
                 f'已验证执行、测量与整轮上传的严格配对：{group.get("strict_replay_paired_repetitions", 0)}。'))
-            replay_keys = [key for key in group['replay_paired_deltas'] if key.endswith('_delta') or key == 'render_fps_relative_pct']
+            replay_keys = [key for key in group['replay_paired_deltas'] if not key.startswith('network_')
+                           and (key.endswith('_delta') or key == 'render_fps_relative_pct')]
             replay_keys = [key for key in replay_keys if not (native == 'ios' and key == 'memory_pss_kb_delta') and not (native == 'android' and key in ('memory_phys_footprint_bytes_delta', 'memory_resident_bytes_delta'))]
             if replay_keys:
                 add_table(doc, headers, [metric_row(key, group['replay_paired_deltas'][key], lang) for key in replay_keys], [6.1, 2, 2.7, 5.3, 1.3])
@@ -678,42 +680,14 @@ def render_docx(analysis, output, lang='en'):
         doc.add_paragraph(tr(lang, 'SDK internal logs and server ingestion are not verified by this report. Only completed workloads with usable measurements contribute to comparisons.',
                                  '本报告未核验 SDK 内部日志和服务端入库。仅已完成负载且测量可用的运行参与对比。'))
         capture('correctness')
-    for proxy in analysis.get('external_proxy_traffic', []):
-        doc.add_heading(tr(lang, 'External SDK proxy traffic: ', '外部 SDK 代理流量：') +
-                        text(proxy.get('run_id')), 2)
-        doc.add_paragraph(tr(lang,
-            'Observed HTTP body bytes from tagged forwarding-proxy flows only. An HTTP response is not an ingest receipt or whole-round delivery confirmation.',
-            '仅统计转发代理中可归属到本轮的 HTTP body 字节。HTTP 响应不是入库回执，也不确认整轮上传完成。'))
-        doc.add_paragraph(tr(lang, 'Capture status / acknowledgement: ', '捕获状态／确认级别：') +
-                          text(proxy.get('status')) + ' / ' + text(proxy.get('acknowledgement_level')))
-        if proxy.get('scope'):
-            doc.add_paragraph(tr(lang, 'Observation scope: ', '观测范围：') + text(proxy['scope']))
-        channels = proxy.get('by_channel') if isinstance(proxy.get('by_channel'), dict) else {}
-        rows = []
-        for channel, item in sorted(channels.items()):
-            if not isinstance(item, dict):
-                continue
-            tx = item.get('tx_http_body_bytes') if item.get('tx_coverage_complete') is True else None
-            rx = item.get('rx_http_body_bytes') if item.get('rx_coverage_complete') is True else None
-            rows.append([channel, text(item.get('flows')), text(tx), text(rx)])
-        if rows:
-            add_table(doc, [tr(lang, 'Channel', '通道'), tr(lang, 'Flows', '请求数'),
-                            tr(lang, 'TX body bytes', '发送 body 字节'),
-                            tr(lang, 'RX body bytes', '接收 body 字节')],
-                      rows, [4, 3, 5.2, 5.2])
-        else:
-            doc.add_paragraph(tr(lang, 'N/A — no attributable SDK channel bytes.',
-                                     'N/A — 没有可归属到 SDK 通道的字节数。'))
-        doc.add_paragraph(tr(lang, 'Tagged / mixed / unattributed flows: ',
-                                  '已归属／混合／无法归属请求：') + ' / '.join(
-            text(proxy.get(key)) for key in
-            ('tagged_flow_count', 'mixed_run_flow_count', 'unattributed_flow_count')))
-        doc.add_paragraph(tr(lang, 'Successful HTTP responses / failed or missing responses: ',
-                                  '成功 HTTP 响应／失败或无响应：') + ' / '.join(
-            text(proxy.get(key)) for key in
-            ('successful_http_response_count', 'failed_or_missing_response_count')))
-        capture('performance')
     traffic_items = analysis.get('sdk_traffic', analysis.get('android_sdk_traffic', []))
+    for item in traffic_items:
+        notes = evidence_presentation({'upload_settlement': item.get('upload_settlement')}, lang)['notes']
+        if notes:
+            doc.add_heading(text(item['run_id']), 3)
+            for note in notes:
+                doc.add_paragraph(text(note))
+            capture('correctness')
     traffic_labels = {}
     for index, group in enumerate(groups, 1):
         base_label = chart_case_label(index, group['conditions'])
@@ -725,60 +699,20 @@ def render_docx(analysis, output, lang='en'):
         analysis.get('traffic_case_order'), traffic_labels,
         {row['run_id']: row['pair'] for row in analysis['runs']}, traffic_repetition_groups(groups))
     if traffic_matrix is not None:
-        doc.add_heading(traffic_matrix['chart']['title'], 2)
-        doc.add_paragraph(traffic_matrix['chart']['note'])
-        add_table(doc, traffic_matrix['headers'], traffic_matrix['rows'], [4.0, 2.0, 2.4, 2.4, 2.2, 2.2, 2.2])
+        doc.add_heading(traffic_matrix['network_chart']['title'], 2)
+        doc.add_paragraph(traffic_matrix['network_chart']['note'])
+        doc.add_paragraph(traffic_matrix['bandwidth_chart']['note'])
+        add_table(doc, traffic_matrix['network_headers'], traffic_matrix['network_rows'], [3.2] + [2.0] * 7)
         capture('performance')
         per_run_traffic = matrix_traffic_presentation(
             traffic_items, lang, analysis.get('traffic_case_order'), traffic_labels,
             {row['run_id']: row['pair'] for row in analysis['runs']})
         doc.add_heading(tr(lang, 'Per-run traffic values', '逐轮流量数值'), 2)
-        add_table(doc, per_run_traffic['headers'], per_run_traffic['rows'], [4.0, 2.0, 2.4, 2.4, 2.2, 2.2, 2.2])
+        add_table(doc, per_run_traffic['network_headers'], per_run_traffic['network_rows'], [3.2] + [2.0] * 7)
+        for item in traffic_items:
+            if item.get('model') is None and item.get('unavailable_reason'):
+                doc.add_paragraph(text(item['run_id']) + ': ' + text(item['unavailable_reason']))
         capture('evidence')
-    for item in traffic_items:
-        model = item['model']
-        doc.add_heading(traffic_title(item, lang), 2)
-        dimensions = item['status_dimensions']
-        doc.add_paragraph(' · '.join(tr(lang, en, zh) + ': ' + status_value(dimensions[key], lang)
-                                     for key, en, zh in (('execution', 'Execution', '执行'),
-                                                         ('measurement', 'Measurement', '测量'),
-                                                         ('delivery', 'Delivery', '上传'),
-                                                         ('verdict', 'Verdict', '结论'))))
-        evidence = evidence_presentation(item, lang)
-        if evidence['notes']:
-            doc.add_heading(evidence['title'], 3)
-            for note in evidence['notes']:
-                doc.add_paragraph(text(note))
-        if model is None:
-            doc.add_paragraph(text(item['unavailable_reason']))
-            capture('performance')
-            continue
-        view = sdk_traffic_presentation(model, lang)
-        doc.add_paragraph(view['note'])
-        observed = any(window['aggregate']['observed_total_bytes'] is not None or
-                       any(row['completed_attempts'] is not None for row in window['rows'])
-                       for window in model['windows']) or any(
-            metric['value'] is not None for group in model['scenario_totals']
-            for metric in group['metrics'].values())
-        if not observed:
-            doc.add_paragraph(tr(lang,
-                'N/A — no usable SDK diagnostic or UID traffic observation. The unavailable model remains in the companion JSON.',
-                'N/A — 没有可用的 SDK 诊断或 UID 流量观测；不可用模型保留在配套 JSON 中。'))
-            capture('performance')
-            continue
-        comparison = view['comparison']
-        doc.add_heading(comparison['title'], 3)
-        doc.add_paragraph(comparison['note'])
-        add_table(doc, comparison['headers'], comparison['rows'], [4.2, 3.3, 3.3, 3.3, 3.3])
-        for raw_window, window in zip(item['model']['windows'], view['windows']):
-            doc.add_heading(window['label'], 3)
-            doc.add_paragraph(window['overview'])
-            doc.add_paragraph(window['status'])
-            if raw_window['aggregate']['status'] != 'unavailable':
-                add_table(doc, view['headers'], window['rows'], [2.1, 4.5, 4.5, 2.8, 3.5])
-            if window['reasons']:
-                doc.add_paragraph(window['reasons'])
-        capture('performance')
     from compatibility_evidence import STATUSES, CASE_COLUMNS, SCOPE_NOTE, ENVIRONMENT_NOTE, MISSING_NOTE
     doc.add_heading(tr(lang, 'Compatibility', '兼容性测试'), 2)
     compatibility = analysis.get('compatibility', [])

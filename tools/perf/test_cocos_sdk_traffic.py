@@ -114,7 +114,7 @@ class CocosSdkTrafficTests(unittest.TestCase):
                         self.assertEqual(totals['metrics']['log']['status'], 'partial')
                         self.assertIsNone(measured['rows'][0]['rx']['value'])
                     self.assertEqual(bool(matrix['excluded']), variant == 'invalid')
-                    label = 'Cocos / ' + ('Android' if native == 'android' else 'iOS') + ' SDK transport traffic'
+                    label = 'Total network and SDK HTTP body traffic'
                     self.assertIn(label, (path / 'report.html').read_text())
                     if variant == 'invalid':
                         with self.assertRaisesRegex(ValueError, 'No completed runs'):
@@ -193,7 +193,7 @@ class CocosSdkTrafficTests(unittest.TestCase):
             output = self.fixtures.root / ('settlement-' + lang + '.docx')
             render_docx(word, output, lang=lang)
             paragraphs = '\n'.join(p.text for p in Document(output).paragraphs)
-            for note in evidence_presentation(word['sdk_traffic'][0], lang)['notes']:
+            for note in evidence_presentation({'upload_settlement': word['sdk_traffic'][0].get('upload_settlement')}, lang)['notes']:
                 self.assertIn(note, html)
                 self.assertIn(note, paragraphs)
             self.assertIn('120.021 s', paragraphs)
@@ -223,12 +223,11 @@ class CocosSdkTrafficTests(unittest.TestCase):
         render_docx(analysis, output)
         doc = Document(output)
         paragraphs = '\n'.join(p.text for p in doc.paragraphs)
-        for label in ('Cocos / Android SDK transport traffic: cocos-android',
-                      'Cocos / iOS SDK transport traffic: cocos-ios',
-                      'GuanceSDK/Diagnostics FTDiagnostics 1.6.8-alpha.8',
-                      '≥ 840.00 B', '≥ 280.00 B'):
+        for label in ('Total network and SDK HTTP body traffic',):
             self.assertIn(label, html)
             self.assertIn(label, paragraphs)
+        self.assertNotIn('≥ 840.00 B', html)
+        self.assertNotIn('≥ 280.00 B', paragraphs)
         self.assertEqual([p.text for p in doc.paragraphs if p.style.name == 'Heading 1'],
                          [en for _, en, _ in SECTIONS])
         self.assertEqual([html.index('<h2>' + en + '</h2>') for _, en, _ in SECTIONS],

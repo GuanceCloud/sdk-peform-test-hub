@@ -593,5 +593,12 @@
   "Native heap allocated time series": "Native 堆已分配内存时间序列",
   "Private dirty memory time series": "私有脏页内存时间序列",
   "Orange Δ labels show paired median differences in per-run means against the linked baseline. Peak differences remain in data evidence; missing pairs have no Δ label.": "橙色 Δ 标注均值相对关联基线的配对差值中位数。峰值差值可在数据证据中核对；缺少配对时不显示 Δ。",
-  "Per-run traffic values": "逐轮流量数值"
+  "Per-run traffic values": "逐轮流量数值",
+  "Network bandwidth comparison": "网络带宽对比",
+  "Average bandwidth": "平均带宽",
+  "Peak bandwidth": "峰值带宽",
+  "Δ vs baseline": "相对基线增量",
+  "Total traffic and bandwidth values": "总流量与带宽数值",
+  "Request and delivery status": "请求与上传状态",
+  "Download complete report data": "下载完整报告数据"
 }

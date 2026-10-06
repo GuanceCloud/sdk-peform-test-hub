@@ -53,8 +53,8 @@ class IOSNetworkReportTests(unittest.TestCase):
         self.assertNotIn('GuanceSDK/', environment)
         positions = [html.index(f'id="section-{name}"') for name, _, _ in SECTIONS]
         self.assertEqual(positions, sorted(positions))
-        self.assertIn('123 bytes', html)
-        self.assertIn('部分 HTTP 正文观测', html)
+        self.assertNotIn('123 bytes', html)
+        self.assertNotIn('外部代理观测', html)
         self.assertIn('合成数据预览', html)
         self.assertIn('待确认', html)
         model = json.loads((report.parent / 'network_summary.json').read_text())
@@ -81,7 +81,7 @@ class IOSNetworkReportTests(unittest.TestCase):
         self.assertEqual(model['sdk_upload_availability'], 'capture_without_attributed_flows')
         self.assertEqual(model['proxy_observations'][0]['unknown_flows'], 3)
         self.assertIsNone(model['rows'][0]['sdk_upload_bytes'])
-        self.assertIn('unattributed_only', report.read_text())
+        self.assertNotIn('unattributed_only', report.read_text())
 
     def test_english_variant_uses_the_same_sections_and_values(self):
         chinese = self.generate()
@@ -90,7 +90,7 @@ class IOSNetworkReportTests(unittest.TestCase):
         html = english.read_text()
         self.assertIn('<html lang="en">', html)
         self.assertIn('Synthetic preview; not performance acceptance.', html)
-        self.assertIn('Whole-round SDK upload bytes', html)
+        self.assertNotIn('SDK HTTP body bytes (TX + RX; recorded window)', html)
         self.assertNotIn('class="language-switch"', html)
         self.assertEqual(html.count('class="report-section"'), len(SECTIONS))
         self.assertEqual(chinese_model, json.loads((english.parent / 'network_summary.json').read_text()))

@@ -24,7 +24,7 @@ from cocos_report_presentation import scenario_panels as cocos_panels, panel_spe
 
 from report_details import cocos_scene_statistics, cocos_scene_table
 from replay_evidence import replay_statistics, replay_table
-from sdk_traffic import traffic_record, render_report as sdk_traffic_report, render_matrix_report as sdk_traffic_matrix_report
+from sdk_traffic import traffic_record, render_matrix_report as sdk_traffic_matrix_report, evidence_presentation
 from measurement_contract import (GENERATOR_VERSION, contract, duration_statistics,
                                   duration_metrics, report_identity, status_dimensions, workload_validity_reasons)
 
@@ -869,13 +869,9 @@ def render(summary, paths=(), lang="en"):
     traffic_table = sdk_traffic_matrix_report(completed_traffic,
                                               lang, summary.get('traffic_case_order'), part='table',
                                               case_labels=traffic_labels, baseline_pairs=traffic_pairs)
-    traffic_details = ''.join(sdk_traffic_report(item, lang, include_charts=False)
-                              for item in completed_traffic)
-    groups['evidence'].append(evidence_details('evidence-traffic', 'Traffic values and transport evidence',
+    groups['evidence'].append(evidence_details('evidence-traffic', 'Total traffic and bandwidth values',
         traffic_summary + '<details><summary>Per-run traffic values</summary>'
-        + traffic_table.replace('id="sdk-traffic-matrix-evidence"', 'id="sdk-traffic-matrix-per-run"') + '</details>'
-        + ('<details><summary>Per-run SDK transport evidence</summary>' + traffic_details + '</details>'
-                         if traffic_details else '')))
+        + traffic_table.replace('id="sdk-traffic-matrix-evidence"', 'id="sdk-traffic-matrix-per-run"') + '</details>'))
     groups['evidence'].append(evidence_details('evidence-phases', 'Resource costs by phase',
         '<p class="muted">' + PHASE_NOTE + '</p>' + table(phase_resource_rows(summary['runs']), PHASE_COLUMNS)))
     # Provenance supplements plotted rates without interrupting the chart sequence.
@@ -931,8 +927,7 @@ def render(summary, paths=(), lang="en"):
             cpu_wide=False, native_platform=native_platform, include_peaks=True))
     if traffic_chart and not comparison_panels:
         sections.append(chart_grid([traffic_chart]))
-    sections.append(ios_network_observations(summary['groups']))
-    sections.append('<div class="evidence-links">' + evidence_link('evidence-traffic', 'Traffic values and transport evidence')
+    sections.append('<div class="evidence-links">' + evidence_link('evidence-traffic', 'Total traffic and bandwidth values')
                     + evidence_link('evidence-phases', 'Resource costs by phase') + '</div>')
     groups['performance'].append(report_block('resources', 'Scenario Comparison', ''.join(sections), evidence_id='evidence-metrics'))
     groups['performance'].append(report_block('stress', 'Throughput and Duration', ''.join(workload_charts), evidence_id='evidence-metrics'))
@@ -955,9 +950,6 @@ def render(summary, paths=(), lang="en"):
     sections.append(table(pairing_rows, [('case', 'Case'), ('baselines', 'Linked baseline runs'),
                                          ('pairs', 'Analytical workload pairs'), ('strict_pairs', 'Strict delivery pairs')]))
     sections.append(evidence_link('evidence-metrics', 'Exact values, ranges and paired differences'))
-    network_comparison = ios_network_comparison(summary, evidence)
-    if network_comparison:
-        sections.append(evidence_details('matched-network', 'Matched Workload Network', network_comparison))
     baseline_group_ids = {group['group_id'] for group in summary['groups']
                           if group['conditions'].get('scenario') == 'baseline'}
     rejected = [{'run_id': row['run_id'], 'reason': '; '.join(row['pair']['reasons'])}
@@ -980,6 +972,11 @@ def render(summary, paths=(), lang="en"):
                              labels=[f'{identifier} {name}' if identifier else None
                                      for name, identifier in zip(SCENARIOS, panel['identifiers'])]) + '</div>']
     sections = groups['correctness']
+    for item in completed_traffic:
+        notes = evidence_presentation({'upload_settlement': item.get('upload_settlement')}, lang)['notes']
+        if notes:
+            sections.append('<h4>' + display(traffic_labels.get(item['run_id'], item['run_id'])) + '</h4>')
+            sections.extend('<p class="data-note">' + display(note) + '</p>' for note in notes)
     sections += ['<h3>Per-run status dimensions</h3>',
                  '<p class="data-note">' + UPLOAD_ACCEPTANCE_NOTE + '</p>', table([
         {'run_id': row['run_id'], 'workflow_status': row.get('workflow_status'),
@@ -996,7 +993,7 @@ def render(summary, paths=(), lang="en"):
                     ('sample_completed_count', 'Completed', 1), ('sample_failed_count', 'Failed', 1),
                     ('sample_not_started_count', 'Not started', 1), ('sample_inflight_count', 'In flight', 1)]),
                  evidence_link('evidence-throughput', 'Per-run throughput provenance'),
-                 '<h3>Network and Availability</h3>', network_table(overview_rows)]
+                 '<h3>Request and delivery status</h3>', network_table(overview_rows)]
     sections = ['<p class="muted">Measured phase only. Each case starts at its own first measured sample (0 s); runs are independent, and curves never join across runs. Legend values are the last sample, not the run average.</p>']
     for labels, selected, heading in comparison_panels:
         repetitions = max((len(group['run_ids']) for group in selected if group), default=0)
@@ -1051,9 +1048,10 @@ def render(summary, paths=(), lang="en"):
                      f'<p>Status: {display(group["status"])} · runs: {group["valid_repetitions"]} · analytical pairs: {group["paired_repetitions"]} · strict pairs: {group.get("strict_paired_repetitions", 0)} · independent baselines: {group["independent_baselines"]}</p>',
                      f'<p>{display("; ".join(group["concerns"]))}</p>',
                      '<details><summary>Exact configuration and environment</summary><pre>' + display(c) + '</pre></details>',
-                     table([{'metric': key, **value} for key, value in group['metrics'].items()], [('metric', 'Per-run metric'), ('median', 'Median'), ('min', 'Minimum'), ('max', 'Maximum'), ('count', 'Valid runs')]),
+                     table([{'metric': key, **value} for key, value in group['metrics'].items()
+                            if not key.startswith('network_') and key not in ('http_response_body_bytes', 'replay_upload_bytes')], [('metric', 'Per-run metric'), ('median', 'Median'), ('min', 'Minimum'), ('max', 'Maximum'), ('count', 'Valid runs')]),
                      '<h3>Matched baseline deltas</h3>',
-                     table([{'metric': key, **value} for key, value in group['paired_deltas'].items()], [('metric', 'Metric (CPU absolute = pp)'), ('median', 'Median'), ('min', 'Minimum'), ('max', 'Maximum'), ('count', 'Pairs')]),
+                     table([{'metric': key, **value} for key, value in group['paired_deltas'].items() if not key.startswith('network_')], [('metric', 'Metric (CPU absolute = pp)'), ('median', 'Median'), ('min', 'Minimum'), ('max', 'Maximum'), ('count', 'Pairs')]),
                      table(group['review_flags'], [('metric', 'Review metric'), ('median', 'Median'), ('threshold', 'Review line'), ('reason', 'Reason')]),
                      '<details><summary>Run identities</summary><pre>' + display(group['run_ids']) + '</pre></details>']
         if c['platform'] == 'cocos':
@@ -1090,9 +1088,7 @@ def render(summary, paths=(), lang="en"):
                               compatibility_html(compatibility)]
     sections += ['<h3 id="raw">Raw Tables</h3>', '<details><summary>Stress raw rows</summary>',
                  stress_evidence_table(stress), '</details>',
-                 '<h3 id="json">Raw JSON</h3>', '<details><summary>Matrix summary</summary><pre>'
-                 + display({key: value for key, value in summary.items() if key not in ('pending', 'excluded')})
-                 + '</pre></details>',
+                 '<h3 id="json">Raw JSON</h3>', '<p><a href="matrix_summary.json">Download complete report data</a></p>',
                  '<details><summary>Run configuration and environment</summary><pre>' + display([data['run'] for data in evidence.values()]) + '</pre></details>']
     navigation = '<nav class="report-nav" aria-label="Report sections">' + ''.join(
         f'<a href="#section-{key}"><span class="nav-number">{index:02}</span><span>{display(en)}</span></a>'

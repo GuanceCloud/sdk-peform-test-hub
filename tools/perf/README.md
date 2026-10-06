@@ -690,8 +690,16 @@ single-run, matrix HTML and Word entry points consume the same `sdk_traffic`
 records, including Cocos hosts. iOS GuanceSDK `1.6.8-alpha.8` Diagnostics uses the
 same schema-1 counters and phase-window envelope as Android FTDiagnostics;
 `collector_source` and `collector_version` retain the actual collector provenance.
-The matrix HTML compares total network traffic across completed cases and shows
-SDK-channel bars for completed SDK cases on the same byte axis; the evidence table retains only runs
+The matrix HTML compares total application traffic, validated baseline differences,
+and RUM/Log/Replay SDK HTTP body bytes in one chart, with a separate average/peak
+observed bandwidth chart across completed cases. SDK body bytes retain a distinct
+scope from application totals; SDK-off cases omit SDK channel bars. Network presentation
+omits workload HTTP, separate SDK direction/channel detail, proxy tables, phase breakdowns and counter
+timelines. Diagnostic observations remain in raw artifacts and companion JSON.
+HTML and Word reuse `network_summary_presentation`; bandwidth repeats use medians
+of per-run duration-weighted means and per-run sampled peaks, with independent
+counts and ranges. Device/host interface observations cannot fill missing app
+traffic or bandwidth. The evidence table retains only runs
 with usable completed-workload measurements. The Word report uses the same case
 projection in an overview table. Interrupted or unexecuted cases remain in the
 execution manifest; if no run qualifies, no comparison report is generated. Workload labels
@@ -728,14 +736,15 @@ written to `report_summary.json`; the historical renderer writes
 `report_measurement.json`. Both HTML paths and the shared/legacy Word paths preserve the traffic model's
 scope notes and availability rules. This counts
 completed SDK HTTP body observations, separately from UID/device/workload bytes;
-window averages are not bandwidth peaks. The default HTML includes the same
-baseline/light/medium total-traffic chart as the historical layout: four adjacent
-total-network, RUM, Log and Replay bars per case, with TX + RX totals, N/A gaps and partial
-subtotal markers. It also retains the SDK average-rate and scenario total-network
-average/peak charts. Both HTML entry points reuse the shared chart projection;
-`--legacy-layout` is not required to display traffic charts. UID rates use
-measured samples and the shared duration-weighted statistics, preserving case
-identity and repetitions. `measurement_contract.uid_rates` supplies both deltas
+window averages are not bandwidth peaks. Default Android HTML and the shared
+Word entry point now show the combined app/SDK traffic overview and average/peak bandwidth.
+The specialized iOS network HTML uses this same compact projection. UID rates
+use recorded samples and shared duration-weighted statistics, preserving case
+identity and repetitions. The explicit historical Android layout and native iOS
+in-app renderer have not completed this presentation migration; use shared HTML
+or Word regeneration for the compact network comparison. Native iOS app-total
+availability still depends on exported process observations; workload or device
+bytes cannot replace them. These gaps do not imply SDK capability limitations. `measurement_contract.uid_rates` supplies both deltas
 and rates for cumulative UID exports, using only contiguous counter intervals.
 Explicit missing values, counter resets, missing directions and gaps remain N/A.
 See [Android traffic coverage](../../android/README.md#sdk-transport-traffic)

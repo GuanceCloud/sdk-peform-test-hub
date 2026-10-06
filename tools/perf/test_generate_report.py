@@ -130,7 +130,7 @@ class ReportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_run(root)
 
-    def test_ios_proxy_observation_is_visible_without_confirming_delivery(self):
+    def test_ios_proxy_observation_is_retained_without_confirming_delivery(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / 'run.json').write_text(json.dumps({'run_id': 'proxy-run', 'platform': 'ios'}))
@@ -142,8 +142,10 @@ class ReportTests(unittest.TestCase):
                 'by_channel': {'rum': {'flows': 1, 'tx_http_body_bytes': 123, 'rx_http_body_bytes': 4}}}))
             generate(root)
             text = (root / 'report.html').read_text()
-            self.assertIn('External SDK proxy traffic', text)
-            self.assertIn('observed_partial', text)
+            visible = text.split('<script', 1)[0]
+            self.assertNotIn('External SDK proxy traffic', visible)
+            self.assertNotIn('observed_partial', visible)
+            self.assertIn('href="report_summary.json"', visible)
             self.assertIn('queue emptiness does not prove server ingestion', text)
             self.assertFalse(json.loads((root / 'report_summary.json').read_text())['external_proxy_traffic']['whole_round_delivery_confirmed'])
 
@@ -166,7 +168,7 @@ class ReportTests(unittest.TestCase):
                     'measurement': 'log', 'producer': 0, 'index': 1}]}) + '\n')
             generate(root, lang='zh')
             visible = (root / 'report.html').read_text().split('<script', 1)[0]
-            for title in ('上传边界', '外部 SDK 代理流量'):
+            for title in ('上传边界',):
                 self.assertIn(f'<h3>{title}</h3>', visible)
             self.assertNotIn('SDK 传输回执', visible)
             self.assertNotIn('sdk_transport', json.loads((root / 'report_summary.json').read_text()))
@@ -202,11 +204,12 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(report['sdk_traffic'], expected)
             self.assertEqual(report['duration_statistics'][0]['case_id'], 'sdk_light.r1')
             self.assertEqual(report['duration_statistics'][0]['repetition'], 1)
-            self.assertIn('SDK traffic over the full test', html)
+            self.assertIn('Total network and SDK HTTP body traffic', html)
+            self.assertIn('Network bandwidth comparison', html)
             self.assertIn('Android PSS', html)
             self.assertIn('2,097,152 bytes (2 MiB)', html)
-            self.assertIn('≥ 140.00 B', html)
-            self.assertIn('Direction and channel details', html)
+            self.assertNotIn('≥ 140.00 B', html)
+            self.assertNotIn('Direction and channel details', html)
             self.assertEqual(report['status_dimensions']['delivery'], 'pending')
 
     def test_android_shared_cli_uses_per_case_targets_and_portable_throughput(self):

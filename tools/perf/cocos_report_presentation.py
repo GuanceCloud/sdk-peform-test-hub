@@ -227,4 +227,5 @@ def timeline_grid(rows, native):
         spec['unit'] = unit
         for series in spec['series']:
             series['scale'] *= factor
-    return chart_grid([chart(spec, rows, timeline=True) for spec in specs])
+    return chart_grid([chart(spec, rows, timeline=True) for spec in specs
+                       if not any(item['key'].startswith('network_') for item in spec['series'])])

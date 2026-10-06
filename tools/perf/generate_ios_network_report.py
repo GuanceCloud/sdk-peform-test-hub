@@ -5,12 +5,12 @@ import hashlib
 import json
 from pathlib import Path
 
-from generate_matrix_report import summarize
+from generate_matrix_report import summarize, traffic_repetition_groups
 from generate_report import load_run, table
-from ios_report_presentation import chart
 from measurement_contract import status_dimensions
-from report_presentation import chart_grid, document, status_value, sdk_versions_text
+from report_presentation import document, status_value, sdk_versions_text
 from report_sections import assemble_sections
+from sdk_traffic import render_matrix_report
 
 
 def localized(lang, en, zh):
@@ -79,6 +79,9 @@ def generate(matrix_path, output, lang='zh'):
             if file.exists():
                 source_hashes[f'{path.name}/{name}'] = hashlib.sha256(file.read_bytes()).hexdigest()
     proxy_rows = proxy_observations(paths, source_hashes)
+    traffic_records = summary.get('sdk_traffic', [])
+    traffic_groups = traffic_repetition_groups(summary['groups']) if traffic_records else []
+    traffic_pairs = {row['run_id']: row.get('pair', {}) for row in summary.get('runs', [])}
     rows, pairs = [], []
     for group in summary['groups']:
         condition, metrics = group['conditions'], group['metrics']
@@ -134,10 +137,6 @@ def generate(matrix_path, output, lang='zh'):
         status_dimensions(item['run'], item['summary']) for item in data}
     result['report_status'] = summary.get('report_status')
     t = lambda en, zh: localized(lang, en, zh)
-    display_proxy_rows = [{**row,
-                           'tx_coverage': t('Complete', '完整') if row['tx_coverage'] == 'complete' else t('Incomplete', '不完整'),
-                           'rx_coverage': t('Complete', '完整') if row['rx_coverage'] == 'complete' else t('Incomplete', '不完整')}
-                          for row in proxy_rows]
     groups = {
         'summary': [
             '<h1>' + t('iOS Network Comparison · Recomputed', 'iOS 网络对比 · 修正版') + '</h1>',
@@ -147,10 +146,8 @@ def generate(matrix_path, output, lang='zh'):
             '<p>' + t('Recomputed from matrix raw data; original records are preserved. This report does not evaluate performance acceptance.',
                       '由矩阵原始数据重新计算，保留原始记录。此报告未评估性能验收。') + '</p>',
             '<div class="data-note">' + t(
-                'Only matched-load business HTTP traffic is compared. Host interface counters are excluded from SDK overhead. '
-                'mitmproxy shows partial HTTP body observations for attributable requests, not a whole-round SDK upload total.',
-                '仅比较同负载的业务 HTTP 请求流量；宿主网络接口计数不用于 SDK 开销对比。'
-                'mitmproxy 结果仅是可归属请求的部分 HTTP 正文观测，不是 SDK 整轮上传总量。') + '</div>',
+                'Network comparison shows application total traffic, SDK HTTP bodies and bandwidth. Detailed transport observations remain in network_summary.json.',
+                '网络对比展示应用总流量、SDK HTTP 正文与带宽；传输细项保留在 network_summary.json。') + '</div>',
         ],
         'environment': [table(environment_rows, [
             ('run_id', 'Run ID'), ('device', t('Device', '设备')), ('build', t('Build', '构建')),
@@ -158,46 +155,10 @@ def generate(matrix_path, output, lang='zh'):
         'cases': [table(source_rows, [
             ('run_id', 'Run ID'), ('scenario', t('Scenario', '场景')),
             ('baseline', t('Linked baseline', '配对基线')), ('fixture', t('Workload fixture', '负载标识'))])],
-        'performance': [
-            '<p>' + t('TX/RX rates are duration-weighted measured-phase means per run, then medians across runs. '
-                       'Request counts and response-body bytes are per-run medians. Upload drain is excluded from these rates.',
-                       '发送/接收速率：每轮采集阶段时长加权均值，再取重复轮次中位数。请求数与响应正文大小也是每轮的中位数。上传排空阶段不混入这些速率。') + '</p>',
-            table(rows, [('scenario', t('Scenario', '场景')), ('rate', t('Requests/s', '请求/秒')),
-                         ('runs', t('Valid runs', '有效轮次')),
-                         ('http_requests', t('Successful requests/run', '每轮成功请求')),
-                         ('response_body_bytes', t('Response body/run', '每轮响应正文')),
-                         ('tx_kib_s', t('Business TX KiB/s', '业务 TX KiB/s')),
-                         ('rx_kib_s', t('Business RX KiB/s', '业务 RX KiB/s'))]),
-        ],
-        'comparisons': [
-            table(pairs, [('scenario', t('Scenario', '场景')), ('rate', t('Matched requests/s', '相同请求/秒')),
-                          ('pairs', t('Analytical pairs', '分析配对')),
-                          ('independent_baselines', t('Independent baselines', '独立基线')),
-                          ('business_tx_delta_kib_s', t('Business TX delta KiB/s', '业务 TX 增量 KiB/s'))]),
-            '<p>' + t('The business-request TX delta is not Log, RUM or Replay upload traffic. '
-                       'Without whole-round delivery evidence it cannot establish strict SDK network overhead.',
-                       '业务请求 TX 差值不等于 Log、RUM、Replay 的上传流量；缺少整轮送达证据，不能给出严格 SDK 流量开销结论。') + '</p>',
-        ],
-        'specialized': [
-            '<h3>' + t('External proxy observations', '外部代理观测') + '</h3>',
-            table(display_proxy_rows, [('run_id', 'Run ID'), ('channel', t('Endpoint', '端点类型')),
-                                       ('flows', t('Attributed requests', '可归属请求')),
-                                       ('tx_http_body_bytes', t('TX HTTP body bytes', 'TX HTTP 正文字节')),
-                                       ('rx_http_body_bytes', t('RX HTTP body bytes', 'RX HTTP 正文字节')),
-                                       ('tx_coverage', t('TX coverage', 'TX 覆盖')),
-                                       ('rx_coverage', t('RX coverage', 'RX 覆盖')),
-                                       ('unknown_flows', t('Unattributed', '无法归属')),
-                                       ('mixed_flows', t('Mixed attribution', '混合归属'))])
-            if proxy_rows else '<p class="muted">' + t('N/A — source runs have no mitmproxy observations.',
-                                                        'N/A — 源运行没有 mitmproxy 观测。') + '</p>',
-            '<p>' + t('Proxy observations omit HTTP headers, TLS/TCP overhead and bypassed traffic. '
-                       'Automatic events and Replay may be unattributed. An HTTP response is not a backend ingestion receipt.',
-                       '代理观测不含 HTTP 头部、TLS/TCP 开销或绕过代理的流量；自动事件与 Replay 可能无法归属。HTTP 响应也不是后端入库回执。') + '</p>',
-            '<h3>' + t('Scope of the original Device Network chart', '原 Device Network 图的范围') + '</h3>',
-            '<p>' + t('en*/pdp_ip* interface counters include unrelated host traffic and exclude loopback business requests. '
-                       'They cannot be subtracted from a baseline to derive SDK traffic.',
-                       'en*/pdp_ip* 接口总计数混入宿主进程流量，且排除了本地业务请求使用的回环接口；不能与基线相减得到 SDK 流量。') + '</p>',
-        ],
+        'performance': [render_matrix_report(traffic_records, lang, baseline_pairs=traffic_pairs,
+                                             repetition_groups=traffic_groups)],
+        'comparisons': [],
+        'specialized': [],
         'correctness': [
             table(source_rows, [('run_id', 'Run ID'), ('execution', t('Execution', '执行')),
                                 ('measurement', t('Measurement', '测量')),
@@ -205,9 +166,6 @@ def generate(matrix_path, output, lang='zh'):
             '<p>' + t(f'SDK HTTP 400 count: {http400}. A transiently empty queue does not prove whole-round delivery. '
                        'N/A means unavailable, not zero traffic.',
                        f'SDK HTTP 400 记录数：{http400}。队列暂时为空不能证明整轮数据已送达。N/A 表示没有数据，不表示零流量。') + '</p>',
-            table(rows, [('scenario', t('Scenario', '场景')), ('rate', t('Requests/s', '请求/秒')),
-                         ('sdk_upload_bytes', t('Whole-round SDK upload bytes', 'SDK 整轮上传字节')),
-                         ('combined_app_network_bytes', t('Business + SDK total bytes', '业务＋SDK 总字节'))]),
         ],
         'evidence': [
             '<p>' + t('The report retains per-run statuses, links and input SHA-256 hashes, including imported proxy evidence. '
@@ -218,17 +176,6 @@ def generate(matrix_path, output, lang='zh'):
                                                        '下载重算结果与来源文件 SHA-256') + '</a></p>',
         ],
     }
-    charts = []
-    for rate in sorted({row['rate'] for row in rows}):
-        selected = [row for row in rows if row['rate'] == rate]
-        charts.append(chart({'title': t(f'Matched load {rate} requests/s · business traffic',
-                                                       f'同负载 {rate} 次/秒 · 业务请求流量'), 'unit': ' B/s',
-                                            'series': [{'key': 'tx', 'label': t('Business TX', '业务请求 TX'), 'scale': 1, 'color': '#b45309'},
-                                                       {'key': 'rx', 'label': t('Business RX', '业务请求 RX'), 'scale': 1, 'color': '#0f766e'}],
-                                            'note': t('Independent URLSession request metrics; excludes SDK upload requests.',
-                                                      '独立请求的 URLSession 指标；不含 SDK 自身上传请求。')}, selected))
-    if charts:
-        groups['performance'].append(chart_grid(charts))
     output.mkdir(parents=True, exist_ok=True)
     (output / 'network_summary.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
     report = output / 'network_report.html'

@@ -12,6 +12,7 @@ from measurement_contract import report_identity, uid_rates
 from report_presentation import traffic_byte_label
 
 CHANNELS = ('log', 'rum', 'replay', 'other')
+LIFECYCLE_PHASE = 'measured_and_drain'
 
 
 def number(value):
@@ -610,8 +611,16 @@ def aggregate_traffic_repetitions(rows, deltas, groups):
                      ('coverage_ms', 'boundary_offsets_ms', 'observed_start_ms', 'observed_end_ms')}}
                     for row, _ in members if row['metrics'].get(key, {}).get('status') == 'complete']
         delta_stats = statistics['delta']
+        rates = {}
+        for key in ('avg', 'max'):
+            values = [row.get('network_rate', {}).get(key) for row, _ in members]
+            stats = repeated_metrics({key: [value for value in values if number(value) and value >= 0]
+                                      if metric_inputs['uid'][2] else []})[key]
+            rates[key] = stats['median']
+            rates[key + '_statistics'] = stats
         result.append({'label': group['label'], 'case_id': group['group_id'], 'scenario': group['scenario'],
                        'run_ids': identifiers, 'state': 'repeated', 'metrics': metrics,
+                       'network_rate': rates,
                        'expected_repetitions': len(identifiers), 'delta_statistics': delta_stats})
         grouped_deltas.append(delta_stats['median'])
         consumed.update(identifiers)
@@ -663,6 +672,7 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
                          'case_id': case_id, 'scenario': scenario, 'run_id': record['run_id'], 'state': 'observed',
                          'upload_status': (record.get('upload_settlement') or {}).get('status'),
                          'matrix_order': case_order.get(record['run_id'], record.get('matrix_order')),
+                         'network_rate': group.get('network_rate', group.get('uid_rate', {})),
                          'metrics': {**(group.get('metrics') or {}), 'uid': total_metric(group.get('metrics') or {})}})
     if not rows:
         return None
@@ -801,9 +811,122 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
         sampled_note = process_sampling_note(lang)
         chart['note'] += ' ' + sampled_note
         display_chart['note'] += ' ' + sampled_note
-    return {'chart': chart, 'display_chart': display_chart, 'cases': rows,
+    apply_traffic_span(chart, rows, lang)
+    apply_traffic_span(display_chart, rows, lang)
+    view = {'chart': chart, 'display_chart': display_chart, 'cases': rows,
             'headers': [tr('Case', '用例'), tr('State', '状态'), network_label, delta_label, 'RUM', 'Log', 'Replay'],
             'rows': table_rows(), 'exact_rows': table_rows(exact=True)}
+    view.update(network_summary_presentation(rows, deltas, lang))
+    return view
+
+
+def apply_traffic_span(chart, groups, lang):
+    """Label the actual projected window without changing numeric observations."""
+    if any(total_metric(group['metrics']).get('phase') == LIFECYCLE_PHASE for group in groups):
+        replacements = (('measured-phase', 'measurement-through-drain'),
+                        ('Measured-phase', 'Measurement-through-drain'),
+                        ('per-run measured totals', 'per-run measurement-through-drain totals'),
+                        ('正式测量阶段', '正式测量与上传排空阶段'),
+                        ('各轮正式测量总量', '各轮测量与排空总量'))
+        for old, new in replacements:
+            chart['note'] = chart.get('note', '').replace(old, new)
+        chart['note'] = ('统计窗口：正式测量开始至上传排空结束，不含预热。' if lang == 'zh' else
+                         'Traffic window: measurement start through upload-drain end, excluding warmup. ') + chart.get('note', '')
+    return chart
+
+
+
+def network_summary_presentation(rows, deltas, lang):
+    """Share the combined traffic overview and bandwidth across report formats."""
+    def tr(en, zh):
+        return zh if lang == 'zh' else en
+
+    deltas = [delta if row['metrics']['uid'].get('scope') in ('process', 'application_uid') else None
+              for row, delta in zip(rows, deltas)]
+    totals, averages, peaks, partial, cells, exact_cells = [], [], [], [], [], []
+    scopes = []
+    for row, delta in zip(rows, deltas):
+        metric = row['metrics']['uid']
+        usable_scope = metric.get('scope') in ('process', 'application_uid')
+        scopes.append(traffic_scope_label(metric, lang) if usable_scope else
+                      tr('App traffic unavailable', '应用流量不可用'))
+        value = metric.get('value') if usable_scope else None
+        rate = row.get('network_rate', {}) if usable_scope else {}
+        total_statistics = metric.get('statistics') if usable_scope else None
+        totals.append(value)
+        averages.append(rate.get('avg'))
+        peaks.append(rate.get('max'))
+        partial.append(metric.get('status') == 'partial' and number(value))
+
+        def cell(value, stats=None, *, rate=False, prefix='', exact=False):
+            format_value = (lambda value: f'{value:,} B' + ('/s' if rate else '')) if exact else (lambda value: traffic_byte_label(value, rate))
+            result = prefix + format_value(value) if number(value) else 'N/A'
+            if stats is not None:
+                result += f"; n={stats['count']}/{row.get('expected_repetitions', stats['count'])}"
+                if stats['count']:
+                    result += '; ' + format_value(stats['min']) + ' … ' + format_value(stats['max'])
+            return result
+
+        cells.append([row['label'].replace('\n', ' / '),
+                      cell(value, total_statistics, prefix='≥ ' if partial[-1] else ''),
+                      cell(delta, row.get('delta_statistics'), prefix='+' if number(delta) and delta >= 0 else ''),
+                      cell(rate.get('avg'), rate.get('avg_statistics'), rate=True),
+                      cell(rate.get('max'), rate.get('max_statistics'), rate=True)])
+        exact_cells.append([row['label'].replace('\n', ' / '),
+                            cell(value, total_statistics, prefix='≥ ' if partial[-1] else '', exact=True),
+                            cell(delta, row.get('delta_statistics'), prefix='+' if number(delta) and delta >= 0 else '', exact=True),
+                            cell(rate.get('avg'), rate.get('avg_statistics'), rate=True, exact=True),
+                            cell(rate.get('max'), rate.get('max_statistics'), rate=True, exact=True)])
+        for key in ('rum', 'log', 'replay'):
+            channel = row['metrics'].get(key, {})
+            if str(row['scenario']).startswith('sdk_'):
+                prefix = '≥ ' if channel.get('status') == 'partial' else ''
+                cells[-1].append(cell(channel.get('value'), channel.get('statistics'), prefix=prefix))
+                exact_cells[-1].append(cell(channel.get('value'), channel.get('statistics'), prefix=prefix, exact=True))
+            else:
+                cells[-1].append(tr('Not applicable', '不适用'))
+                exact_cells[-1].append(tr('Not applicable', '不适用'))
+    scope_note = tr('Scope: ', '统计范围：') + ' / '.join(dict.fromkeys(scopes)) + tr(
+        '. TX + RX; warmup excluded. N/A means unavailable; ≥ marks partial totals.',
+        '。发送 + 接收，不含预热；N/A 表示不可用，≥ 表示部分总量。')
+    repeated_note = tr(' Repeated runs show per-run medians; Δ is calculated from valid pairs before aggregation.',
+                       ' 多轮展示各轮中位数；Δ 先按有效配对计算，再取中位数。') if any(row['state'] == 'repeated' for row in rows) else ''
+    channel_note = tr(
+        ' RUM/Log/Replay are SDK HTTP body bytes, a different scope from total application traffic; these are not an accounting equality. SDK channels are shown only for SDK cases.',
+        ' RUM / Log / Replay 为 SDK HTTP 正文，与应用总流量口径不同，两者不能按等式核对；SDK 通道仅展示 SDK 用例。')
+    total_chart = {'title': tr('Total network and SDK HTTP body traffic', '总网络流量与 SDK HTTP 正文流量'),
+                   'labels': [row['label'] for row in rows], 'unit': 'bytes',
+                   'axis_label': tr('Traffic · shared left axis', '流量 · 统一左轴'),
+                   'note': scope_note + repeated_note + channel_note,
+                   'series': [{'label': tr('Total network', '总网络流量'), 'color': '#64748b',
+                               'values': totals, 'partial': partial},
+                              {'label': tr('Total network Δ vs baseline', '总网络流量基线差值'), 'color': '#ea580c',
+                               'values': deltas, 'signed': True,
+                               'not_applicable': [not str(row['scenario']).startswith('sdk_') for row in rows]}]}
+    for key, label, color in (('rum', 'RUM', '#0891b2'), ('log', 'Log', '#059669'), ('replay', 'Replay', '#7c3aed')):
+        omitted = [not str(row['scenario']).startswith('sdk_') for row in rows]
+        total_chart['series'].append({
+            'label': label, 'color': color,
+            'values': [None if omitted[index] else row['metrics'].get(key, {}).get('value')
+                       for index, row in enumerate(rows)],
+            'partial': [not omitted[index] and row['metrics'].get(key, {}).get('status') == 'partial'
+                        for index, row in enumerate(rows)],
+            'not_applicable': omitted})
+    apply_traffic_span(total_chart, rows, lang)
+    bandwidth_chart = {'title': tr('Network bandwidth comparison', '网络带宽对比'),
+                       'labels': [label + (' *' if incomplete else '')
+                                  for label, incomplete in zip(total_chart['labels'], partial)], 'unit': 'B/s',
+                       'note': scope_note + repeated_note + tr(
+                           ' Means are duration-weighted; peaks are sampled interval rates. * marks partial coverage.',
+                           ' 平均带宽按观测时长加权，峰值为采样区间速率；* 表示覆盖不完整。'),
+                       'series': [{'label': tr('Average bandwidth', '平均带宽'), 'color': '#0891b2', 'values': averages},
+                                  {'label': tr('Peak bandwidth', '峰值带宽'), 'color': '#be123c', 'values': peaks}]}
+    apply_traffic_span(bandwidth_chart, rows, lang)
+    return {'network_chart': total_chart, 'bandwidth_chart': bandwidth_chart,
+            'network_headers': [tr('Case', '用例'), tr('Total network', '总网络流量'),
+                                tr('Δ vs baseline', '相对基线增量'), tr('Average bandwidth', '平均带宽'),
+                                tr('Peak bandwidth', '峰值带宽'), 'RUM', 'Log', 'Replay'],
+            'network_rows': cells, 'network_exact_rows': exact_cells}
 
 
 def uid_network_chart(model, lang):
@@ -961,21 +1084,24 @@ def traffic_title(record, lang):
 def render_matrix_report(records, lang, case_order=None, *, part='all', case_labels=None, baseline_pairs=None,
                          repetition_groups=None):
     """Show completed matrix cases together before their individual evidence."""
-    from report_presentation import matrix_traffic_bar
+    from report_presentation import matrix_traffic_bar, sdk_traffic_bar
     view = matrix_traffic_presentation(records, lang, case_order, case_labels, baseline_pairs, repetition_groups)
     if view is None:
         return ''
     if part not in ('all', 'chart', 'table'):
         raise ValueError('part must be all, chart, or table')
-    chart = view['chart']
-    chart_html = matrix_traffic_bar(view['display_chart'])
+    chart = view['network_chart']
+    chart_html = matrix_traffic_bar(chart) + sdk_traffic_bar(view['bandwidth_chart'])
     table_html = ('<div class="scroll"><table><thead><tr>'
-            + ''.join('<th>' + escape(header) + '</th>' for header in view['headers'])
+            + ''.join('<th>' + escape(header) + '</th>' for header in view['network_headers'])
             + '</tr></thead><tbody>'
             + ''.join('<tr>' + ''.join('<td title="' + escape(exact, quote=True) + '">' + escape(cell) + '</td>'
                                       for cell, exact in zip(row, exact_row)) + '</tr>'
-                      for row, exact_row in zip(view['rows'], view['exact_rows']))
+                      for row, exact_row in zip(view['network_rows'], view['network_exact_rows']))
             + '</tbody></table></div>')
+    table_html += ''.join('<p class="data-note">' + escape(record['run_id']) + ': '
+                          + escape(record['unavailable_reason']) + '</p>' for record in records
+                          if record.get('model') is None and record.get('unavailable_reason'))
     if part == 'chart':
         return chart_html.replace('<div class="chart-card">',
                                   '<div id="sdk-traffic-matrix" class="chart-card">', 1)
@@ -990,23 +1116,5 @@ def render_matrix_report(records, lang, case_order=None, *, part='all', case_lab
 
 def render_report(record, lang, *, include_charts=True):
     """Present the same optional traffic evidence in single and matrix HTML."""
-    from report_presentation import sdk_traffic_charts, status_cards
-    output = ['<h3 id="sdk-traffic-' + escape(record['run_id'], quote=True) + '">'
-              + escape(traffic_title(record, lang)) + '</h3>',
-              status_cards(record['status_dimensions'], lang)]
-    evidence = evidence_presentation(record, lang)
-    if evidence['notes']:
-        output += ['<h4>' + escape(evidence['title']) + '</h4>',
-                   *('<p class="data-note">' + escape(note) + '</p>' for note in evidence['notes'])]
-    model = record['model']
-    if model is None:
-        return ''.join(output) + '<p class="data-note">' + escape(record['unavailable_reason']) + '</p>'
-    view = presentation(model, lang)['comparison']
-    if include_charts:
-        output += [render_overview(model, lang), sdk_traffic_charts(model, lang)]
-    output += ['<h3>' + escape(view['title']) + '</h3>',
-               '<p class="data-note">' + escape(view['note']) + '</p>',
-               '<div class="scroll"><table><thead><tr>' + ''.join('<th>' + escape(cell) + '</th>' for cell in view['headers']) + '</tr></thead><tbody>',
-               ''.join('<tr>' + ''.join('<td>' + escape(cell) + '</td>' for cell in row) + '</tr>' for row in view['rows']),
-               '</tbody></table></div>', render_html(model, lang)]
-    return ''.join(output)
+    return ('<div id="sdk-traffic-' + escape(record['run_id'], quote=True) + '">'
+            + render_matrix_report([record], lang, part='all' if include_charts else 'table') + '</div>')

@@ -44,12 +44,12 @@ class WordReportTests(unittest.TestCase):
                       for table in Document(output).tables]
             header = 'Total network' if lang == 'en' else '总网络流量'
             traffic_tables = [table for table in tables if header in table[0]
-                              and ('Total network Δ vs baseline' if lang == 'en' else '总网络流量基线差值') in table[0]]
+                              and ('Δ vs baseline' if lang == 'en' else '相对基线增量') in table[0]]
             self.assertEqual([len(table) for table in traffic_tables], [3, 7])
             grouped = traffic_tables[0]
             self.assertEqual(grouped[1][0], 'C1 baseline')
             self.assertEqual(grouped[2][0], 'C2 sdk_light')
-            self.assertIn('+200.00 B; n=3/3', grouped[2][3])
+            self.assertIn('+200.00 B; n=3/3', grouped[2][2])
             html = render(analysis, lang=lang)
             chart = html.split('id="sdk-traffic-matrix"', 1)[1].split('</svg>', 1)[0]
             self.assertIn('C1 baseline', chart)
@@ -298,19 +298,18 @@ class WordReportTests(unittest.TestCase):
         self.assertEqual([p.text for p in document.paragraphs if p.style.name == 'Heading 1'],
                          [en for _, en, _ in SECTIONS])
         paragraphs = '\n'.join(p.text for p in document.paragraphs)
-        self.assertIn('Android SDK transport traffic: pending-android', paragraphs)
+        self.assertIn('Total network and SDK HTTP body traffic', paragraphs)
         self.assertIn('C1 baseline · Device and versions', paragraphs)
         self.assertIn('C1 baseline · Case and configuration', paragraphs)
-        self.assertIn('≥ 140.00 B', paragraphs)
+        self.assertNotIn('140.00 B', paragraphs)
         self.assertIn('Delivery status is reported separately from workload completion', paragraphs)
-        self.assertIn('Delivery: pending', paragraphs)
         table_text = '\n'.join(cell.text for table in document.tables for row in table.rows for cell in row.cells)
         self.assertIn('Android PSS', table_text)
         self.assertIn('2.000', table_text)
         chinese = self.root / 'pending-android-zh.docx'
         render_docx(analysis, chinese, 'zh')
         chinese_text = '\n'.join(p.text for p in Document(chinese).paragraphs)
-        self.assertIn('Android SDK 传输流量：pending-android', chinese_text)
+        self.assertIn('总网络流量与 SDK HTTP 正文流量', chinese_text)
         self.assertIn('整轮入库', chinese_text)
 
         # A stopped workload with pending delivery remains excluded and readable.
@@ -374,13 +373,9 @@ class WordReportTests(unittest.TestCase):
         render_docx(analysis, output, 'en')
         document = Document(output)
         paragraphs = '\n'.join(paragraph.text for paragraph in document.paragraphs)
-        self.assertIn('External SDK proxy traffic: pending-ios', paragraphs)
-        self.assertIn('HTTP response is not an ingest receipt', paragraphs)
-        self.assertIn('Tagged HTTP body bytes only; headers are unavailable.', paragraphs)
-        self.assertIn('Successful HTTP responses / failed or missing responses: 1 / 0', paragraphs)
-        table_text = '\n'.join(cell.text for table in document.tables for row in table.rows for cell in row.cells)
-        self.assertIn('123', table_text)
-        self.assertIn('0', table_text)
+        self.assertNotIn('External SDK proxy traffic', paragraphs)
+        self.assertIn('Total network and SDK HTTP body traffic', paragraphs)
+        self.assertEqual(analysis['external_proxy_traffic'][0]['by_channel']['rum']['tx_http_body_bytes'], 123)
         proxy['run_id'] = 'another-run'
         (path / 'sdk_proxy_traffic.json').write_text(json.dumps(proxy))
         with self.assertRaisesRegex(ValueError, 'another run'):

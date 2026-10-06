@@ -83,8 +83,7 @@ COLUMNS = [('label', 'Scenario / load'),
            ('replay_segment_payload_bytes', 'Replay segment bytes', 1),
            ('replay_generated_observed_mib_per_min', 'Generated payload MiB/min (observed)', 1),
            ('replay_drain_image_payload_bytes', 'Drain image bytes', 1),
-           ('replay_drain_segment_payload_bytes', 'Drain segment bytes', 1),
-           ('replay_upload_bytes', 'Replay upload bytes', 1)]
+           ('replay_drain_segment_payload_bytes', 'Drain segment bytes', 1)]
 
 
 def replay_table(rows):

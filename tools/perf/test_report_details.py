@@ -48,6 +48,24 @@ def write_fixture(root, identifier, scenario='baseline', rate=20, cpu_offset=0):
 
 
 class ReportDetailTests(unittest.TestCase):
+    def test_resource_timelines_omit_network_detail_and_preserve_raw_samples(self):
+        from report_presentation import comparison_timelines, timelines
+        rows = [{'phase': 'measured', 'elapsed_ms': end, 'sample_interval_ms': 1000,
+                 'network_workload_rx_bytes_per_sec': value,
+                 'network_workload_tx_bytes_per_sec': 0,
+                 'network_total_rx_bytes_per_sec': value,
+                 'network_total_tx_bytes_per_sec': 0,
+                 'network_process_rx_bytes': 1000}
+                for end, value in ((1000, 1000), (2000, None), (3000, 0))]
+        data = {'run': {'platform': 'ios'}, 'resource_samples': rows, 'frame_samples': []}
+        original = copy.deepcopy(data)
+        for rendered in (timelines(data), comparison_timelines([('C1 baseline', data)])):
+            self.assertNotIn('Workload HTTP RX', rendered)
+            self.assertNotIn('Device physical interfaces', rendered)
+            self.assertNotIn('Process RX counter', rendered)
+        self.assertEqual(data, original)
+
+
     def test_cpu_denominators_share_one_wide_chart_with_separate_deltas(self):
         from report_presentation import resource_charts
         chart = resource_charts(['C1', 'C2'], [

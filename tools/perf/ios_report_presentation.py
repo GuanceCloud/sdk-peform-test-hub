@@ -103,6 +103,8 @@ def chart(spec, rows, timeline=False):
 def grid(section, rows):
     charts = []
     for spec in CHARTS[section]:
+        if any(item['key'].startswith('network_') for item in spec['series']):
+            continue
         selected = ([row for row in rows if row.get('scenario', row.get('chart_id')) != 'baseline']
                     if spec.get('sdk_only') else rows)
         if selected:

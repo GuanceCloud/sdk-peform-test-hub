@@ -27,6 +27,35 @@ def snapshot(tx=120, rx=20, attempts=2, samples=2):
 
 
 class SdkTrafficTests(unittest.TestCase):
+    def test_network_bandwidth_uses_per_run_medians_and_retains_missing_observations(self):
+        records, pairs, groups = self.repeated_traffic_fixture()
+        for record, avg, peak in zip(records, (10, 30, 20, 80, 100, 50), (20, 90, 40, 200, 150, 120)):
+            record['model']['scenario_totals'][0]['network_rate'] = {'avg': avg, 'max': peak}
+        original = copy.deepcopy(records)
+        view = matrix_traffic_presentation(records, 'en', baseline_pairs=pairs, repetition_groups=groups)
+        self.assertEqual(view['bandwidth_chart']['series'][0]['values'], [20, 50])
+        self.assertEqual(view['bandwidth_chart']['series'][1]['values'], [40, 120])
+        self.assertEqual(view['network_chart']['series'][1]['values'], [None, 200])
+        self.assertEqual([series['label'] for series in view['network_chart']['series']],
+                         ['Total network', 'Total network Δ vs baseline', 'RUM', 'Log', 'Replay'])
+        self.assertEqual(view['network_chart']['series'][2]['not_applicable'], [True, False])
+        self.assertEqual(view['network_headers'][-3:], ['RUM', 'Log', 'Replay'])
+        self.assertIn('n=3/3', view['network_rows'][1][3])
+        self.assertEqual(records, original)
+        records[1]['model']['scenario_totals'][0]['network_rate']['avg'] = None
+        view = matrix_traffic_presentation(records, 'en', repetition_groups=groups)
+        self.assertEqual(view['bandwidth_chart']['series'][0]['values'], [20, 65])
+        self.assertIn('n=2/3', view['network_rows'][1][3])
+        for record in records:
+            record['model']['scenario_totals'][0]['network_rate'] = {'avg': 0, 'max': 0}
+        view = matrix_traffic_presentation(records, 'en', repetition_groups=groups)
+        self.assertEqual(view['bandwidth_chart']['series'][0]['values'], [0, 0])
+        records[1]['model']['scenario_totals'][0]['metrics']['network_total'] = {
+            **records[1]['model']['scenario_totals'][0]['metrics']['uid'], 'scope': 'host_physical_interfaces'}
+        view = matrix_traffic_presentation(records, 'en', repetition_groups=groups)
+        self.assertIsNone(view['bandwidth_chart']['series'][0]['values'][1])
+        self.assertIsNone(view['network_chart']['series'][1]['values'][1])
+
     def repeated_traffic_fixture(self):
         records, pairs = [], {}
         for repetition, (baseline, sdk) in enumerate(((100, 400), (1000, 1100), (2000, 2200)), 1):
@@ -230,6 +259,7 @@ class SdkTrafficTests(unittest.TestCase):
                 def identity(run):
                     run.update(platform='ios' if framework == 'native' else 'cocos',
                                native_platform='ios', framework=framework)
+                    run['device']['simulator'] = False  # Physical-interface scope is the assertion under test.
                 path = fixture.run_fixture(framework, changes=identity)
                 samples = [dict(run_id=framework, scenario='baseline', phase='measured',
                                 sample_interval_ms=dt, cpu_process_pct_total=10,
@@ -248,8 +278,8 @@ class SdkTrafficTests(unittest.TestCase):
                     with ZipFile(output) as archive:
                         word = ''.join(ET.fromstring(archive.read('word/document.xml')).itertext())
                     for rendered in ((path / 'report.html').read_text(), (fixture.root / 'matrix/matrix_report.html').read_text(), word):
-                        self.assertIn('185.00 B', rendered)
-                        self.assertIn('设备总流量' if lang == 'zh' else 'Device total', rendered)
+                        self.assertNotIn('185.00 B', rendered)
+                        self.assertIn('应用流量不可用' if lang == 'zh' else 'App traffic unavailable', rendered)
                     analysis = json.loads(output.with_suffix('.analysis.json').read_text())
                     metric = analysis['sdk_traffic'][0]['model']['scenario_totals'][0]['metrics']['network_total']
                     self.assertEqual((metric['value'], metric['scope']), (185, 'device_physical_interfaces'))
@@ -313,25 +343,13 @@ class SdkTrafficTests(unittest.TestCase):
                         model = json.loads((root / 'report_summary.json').read_text())['sdk_traffic']
                         rendered = (root / 'report.html').read_text()
                         groups = [g for g in model['scenario_totals'] if g.get('case_id') is not None]
-                        specs = traffic_display_charts(traffic_totals_chart(model, lang),
-                                                       [g['scenario'] for g in groups], lang)
-                        cards = []
-                        for chart_spec in specs:
-                            match = re.search(r'<div class="chart-card">\s*<h4>' + re.escape(chart_spec['title'])
-                                              + r'</h4>.*?</svg>.*?<div class="legend">.*?</div>', rendered, re.S)
-                            self.assertIsNotNone(match)
-                            cards.append(match.group())
-                        uid, sdk = cards
-                        self.assertEqual(re.findall(r'</i>([^<]+)</span>', uid), ['总网络流量' if lang == 'zh' else 'Total network'])
-                        self.assertEqual(re.findall(r'</i>([^<]+)</span>', sdk), ['RUM', 'Log', 'Replay'])
-                        for label in ('baseline [r1]', 'light [r1]', 'medium [r1]'):
-                            self.assertIn(label, uid)
-                        self.assertNotIn('>baseline [r1]</text>', sdk)
-                        self.assertIn('light [r1]', sdk)
-                        self.assertIn('medium [r1]', sdk)
-                        self.assertIn('≥ ', sdk)
-                        self.assertIn('场景总网络流速' if lang == 'zh' else 'Scenario Total Network Rates', rendered)
-                        self.assertIn('各测试场景 SDK 平均流速' if lang == 'zh' else 'Average SDK traffic rate by test scenario', rendered)
+                        for title in (('总网络流量与 SDK HTTP 正文流量', '网络带宽对比') if lang == 'zh' else
+                                      ('Total network and SDK HTTP body traffic', 'Network bandwidth comparison')):
+                            self.assertIn(title, rendered)
+                        for channel in ('RUM', 'Log', 'Replay'):
+                            self.assertIn(channel, rendered)
+                        self.assertIn('250.00 B/s', rendered)
+                        self.assertIn('900.00 B/s', rendered)
                         self.assertEqual([g['uid_rate']['avg'] for g in model['scenario_totals']], [250, 500, 750])
                         self.assertEqual([g['uid_rate']['max'] for g in model['scenario_totals']], [300, 600, 900])
 
@@ -561,8 +579,8 @@ class SdkTrafficTests(unittest.TestCase):
             record = traffic_record(root, run, stress, {'execution': 'completed'})
             for lang in ('en', 'zh'):
                 rendered = render_report(record, lang)
-                self.assertIn('<h3 id="sdk-traffic-synthetic-traffic">', rendered)
-                self.assertIn('light-replay-r1 · synthetic-traffic', rendered)
+                self.assertIn('id="sdk-traffic-synthetic-traffic"', rendered)
+                self.assertIn('light-replay-r1', rendered)
 
     def test_matrix_traffic_shows_completed_cases_only(self):
         records = []
@@ -596,7 +614,8 @@ class SdkTrafficTests(unittest.TestCase):
                          [True, False, False, True, False])
         html = render_matrix_report(records, 'en')
         self.assertEqual(html.count('<svg '), 1)
-        self.assertIn('Traffic · shared left axis', html)
+        self.assertIn('Total network and SDK HTTP body traffic', html)
+        self.assertIn('Network bandwidth comparison', html)
         self.assertNotIn('right axis', html)
         self.assertNotIn('medium-replay-r1', html)
         self.assertIn('230.00 B', html)
@@ -722,13 +741,14 @@ class SdkTrafficTests(unittest.TestCase):
                 svgs = [part.split('</svg>', 1)[0] for part in html.split('<svg ')[1:]]
                 self.assertEqual(len(svgs), 1)
                 self.assertIn('1.35 MB', svgs[0])
-                self.assertIn('≥ 232.80 KB', svgs[0])
+                self.assertIn('≥ 232.80 KB', html)
+                self.assertIn('Network bandwidth comparison', html)
                 self.assertNotIn('baseline-r1 · Replay:', svgs[0])
                 self.assertTrue(all('bytes' not in svg for svg in svgs))
                 self.assertEqual(view['rows'][1][-1], '≥ 232.80 KB')
                 self.assertEqual(view['rows'][-1][-1], 'N/A')
                 self.assertNotIn('medium-replay-r1', html)
-                self.assertIn('title="≥ 232,804 B">≥ 232.80 KB</td>', html)
+                self.assertIn('<th>Replay</th>', html)
 
     def test_traffic_chart_uses_per_value_units_and_spaced_labels(self):
         from report_presentation import sdk_traffic_bar
