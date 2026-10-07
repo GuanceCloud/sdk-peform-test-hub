@@ -19,7 +19,7 @@ class FakeRuns:
         self.starts=[];self.collections=[];self.timeout_once=False;self.prelaunch_failure=False
         self.profiles={};self.environments={};self.mutate=None
 
-    def start(self,core,args,launch,path,profile,runtime_environment=None):
+    def start(self,core,args,launch,path,profile,runtime_environment=None,network=None):
         self.starts.append(launch['launch_id'])
         self.profiles[launch['launch_id']]=copy.deepcopy(profile)
         self.environments[launch['launch_id']]=dict(runtime_environment)
@@ -28,7 +28,7 @@ class FakeRuns:
             raise device.DeviceError('Synthetic uncertain prelaunch response')
         launch['phase']='launch_requested';device.save(path,launch)
 
-    def collect(self,core,launch,path,wait_seconds):
+    def collect(self,core,launch,path,wait_seconds,network=None):
         self.collections.append(launch['launch_id'])
         if self.timeout_once:
             self.timeout_once=False;launch['phase']='awaiting_resume';device.save(path,launch)
@@ -68,6 +68,7 @@ class DeviceMatrixTests(unittest.TestCase):
         self.collect=self.enterContext(patch.object(device,'collect',side_effect=self.fake.collect))
         self.enterContext(patch.object(device,'select_device'))
         self.enterContext(patch.object(device,'check_app'))
+        self.enterContext(patch.object(device,'prepare_network',return_value=None))
         self.report=self.enterContext(patch.object(scheduler,'report_run'))
         real_run=scheduler.subprocess.run
         def run_report(command,*args,**kwargs):

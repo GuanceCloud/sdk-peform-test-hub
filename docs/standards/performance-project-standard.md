@@ -556,6 +556,14 @@ interchangeable or an accounting equality.
   their actual scope in diagnostic JSON. On iOS simulators these host-interface
   counters exclude loopback. Available PID TCP/UDP counters may include loopback
   after run/launch/PID identity validation; both cases use the same collector.
+- Physical native iOS may use RVI/PKTAP IP packet lengths with verified
+  run/launch/PID attribution. Record the IP byte layer, physical tap interfaces,
+  coverage, parse failures and kernel drops; exclude loopback/VPN duplicate taps
+  and do not claim delegated or unattributed traffic. IP headers, transport/TLS
+  overhead, ACKs and observed retransmissions are included, while link/radio
+  overhead is not. Use complete fixed one-second buckets for observed peaks.
+  Render these totals in the same application-traffic area as simulator counters,
+  disclose their different byte layers and never pair across collectors.
 - Disclose cadence, observed duration, boundary offsets, sample counts and
   coverage. Counter resets, missing directions, internal gaps and collector errors
   remain unavailable/partial. A historical export ending before drain end retains

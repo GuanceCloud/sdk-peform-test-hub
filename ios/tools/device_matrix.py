@@ -220,8 +220,12 @@ def execute(core,path,matrix,profiles,app,identifier,wait_seconds=None,allow_new
                 if baseline_id:environment['FT_PERF_BASELINE_RUN_ID']=baseline_id
                 args=argparse.Namespace(device=identifier,app=app,fresh_install=True,compatibility=False,network_probe=False,
                                         scenario=case['scenario'],baseline_rate=case['rate'])
-                device.start(core,args,launch,attempt,profile,runtime_environment=environment)
-                device.collect(core,launch,attempt,wait_seconds or device.collection_budget(profile['workload']))
+                network=device.prepare_network(core,args,launch,attempt)
+                try:
+                    device.start(core,args,launch,attempt,profile,runtime_environment=environment,network=network)
+                    device.collect(core,launch,attempt,wait_seconds or device.collection_budget(profile['workload']),network=network)
+                finally:
+                    if network is not None:network.stop()
             directory,run_id,hashes=verify_result(case,profile,launch,attempt,baseline_id)
             if run_id in run_ids:raise device.DeviceError('A run was reused for more than one matrix case')
             run_ids.add(run_id)
@@ -232,7 +236,7 @@ def execute(core,path,matrix,profiles,app,identifier,wait_seconds=None,allow_new
             report_run(directory,baseline[0] if baseline else None)
             completed[case['matrix_case_id']]=(directory,run_id)
             print(f'{index+1}/{len(matrix["cases"])} collected: {case["matrix_case_id"]}',flush=True)
-        except (device.DeviceError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,KeyboardInterrupt):
+        except (RuntimeError,OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,KeyboardInterrupt):
             matrix['status']='needs_attention'
             # Preserve pending when preflight failed before creating a checkpoint.
             if attempt.exists() and case.get('status')!='completed':case['status']='needs_attention'

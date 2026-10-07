@@ -29,9 +29,9 @@ class FakeDevice:
         if direction=='from' and str(source).endswith(LAUNCH+'.json'):Path(destination).write_text(json.dumps(self.status));return {}
         if str(source)=='Library/Application Support/ft-perf':
             if self.fail_backup:raise runner.DeviceError('Synthetic backup failure')
-            Path(destination).mkdir();return {}
+            Path(destination).mkdir(exist_ok=True);return {}
         if str(source).endswith(RUN):
-            destination=Path(destination);destination.mkdir()
+            destination=Path(destination);destination.mkdir(exist_ok=True)
             (destination/'run.json').write_text(json.dumps({'run_id':RUN,'platform':'ios','device':{'simulator':False},'build_type':'release'}))
             (destination/'summary.json').write_text(json.dumps({'run_id':RUN,'status':'completed'}))
             (destination/'launch.json').write_text(json.dumps({'launch_id':LAUNCH,'run_id':RUN}))
@@ -64,6 +64,22 @@ class DeviceRunnerTests(unittest.TestCase):
             args=argparse.Namespace(device=DEVICE,app=Path('/test.app'),fresh_install=True,compatibility=False,network_probe=False,scenario='baseline',baseline_rate=20)
             with self.assertRaises(runner.DeviceError):runner.start(core,args,manifest,path,{})
             self.assertFalse(any('uninstall' in c[0] or 'launch' in c[0] for c in core.calls))
+
+    def test_empty_history_copy_prepares_destination_without_clearing_storage(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(runner, 'check_app'):
+            path = Path(temporary) / 'launch.json'
+            core = FakeDevice()
+            transfer = core.transfer
+            def require_directory(direction, device, source, destination):
+                if source == 'Library/Application Support/ft-perf':
+                    self.assertTrue(Path(destination).is_dir())
+                return transfer(direction, device, source, destination)
+            core.transfer = require_directory
+            args = argparse.Namespace(device=DEVICE, app=Path('/test.app'), fresh_install=False,
+                compatibility=False, network_probe=False, scenario='baseline', baseline_rate=3)
+            runner.start(core, args, self.manifest(), path, {})
+            self.assertTrue(any(c[0][:3] == ('device', 'process', 'launch') for c in core.calls))
+            self.assertFalse(any('uninstall' in c[0] for c in core.calls))
 
     def test_active_history_is_not_removed(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -131,13 +147,43 @@ class DeviceRunnerTests(unittest.TestCase):
         with self.assertRaises(runner.DeviceError):runner.validate_resume(value)
         with self.assertRaises(runner.DeviceError):runner.reject_unknown_fields({'connection':{'token':'SECRET'}},{'connection':{'mode':'offline'}})
 
+    def test_rvi_binds_launched_pid_and_exports_before_report(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as temporary,patch.object(runner,'check_app'):
+            path=Path(temporary)/'launch.json';manifest=self.manifest();core=FakeDevice();network=Mock();network.pid=42
+            original=core.call
+            def call(*args,env=None):
+                if args[:3]==('device','process','launch'):return {'process':{'processIdentifier':42}}
+                return original(*args,env=env)
+            core.call=call
+            args=argparse.Namespace(device=DEVICE,app=Path('/test.app'),fresh_install=False,
+                compatibility=False,network_probe=False,scenario='baseline',baseline_rate=3)
+            runner.start(core,args,manifest,path,{},network=network)
+            network.bind.assert_called_once_with(42)
+            core.status['status']='completed'
+            def report(*args,**kwargs):
+                network.export.assert_called_once()
+                return argparse.Namespace(returncode=0)
+            with patch.object(runner.subprocess,'run',side_effect=report):
+                runner.collect(core,manifest,path,1,poll_seconds=0,network=network)
+
+    def test_resume_exports_saved_capture_without_starting_new_capture(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path=Path(temporary)/'launch.json';manifest=self.manifest();manifest['network_capture_directory']=str(Path(temporary)/'capture')
+            core=FakeDevice(status={'launch_id':LAUNCH,'run_id':RUN,'status':'completed'})
+            with patch('rvi_network.export_capture') as export,patch('rvi_network.RviNetworkCollector') as constructor,patch.object(runner.subprocess,'run',return_value=argparse.Namespace(returncode=0)):
+                runner.collect(core,manifest,path,1,poll_seconds=0)
+                export.assert_called_once();constructor.assert_not_called()
+
     def test_recollect_ignores_only_host_reports_and_rejects_symlink_evidence(self):
         with tempfile.TemporaryDirectory() as temporary:
             source=Path(temporary)/'source';FakeDevice().transfer('from',DEVICE,'Library/Application Support/ft-perf/'+RUN,source)
             destination=Path(temporary)/'runs'/RUN;runner.import_run(source,destination,RUN,LAUNCH)
             (destination/'report.html').write_text('generated report')
             (destination/'report_summary.json').write_text('{"generated":true}')
+            sidecar=destination/'rvi-network';sidecar.mkdir();(sidecar/'metadata.json').write_text('{"host":true}')
             runner.import_run(source,destination,RUN,LAUNCH)
+            self.assertTrue((sidecar/'metadata.json').exists())
             nested=destination/'native';nested.mkdir();(nested/'report.html').write_text('native artifact')
             with self.assertRaises(runner.DeviceError):runner.import_run(source,destination,RUN,LAUNCH)
             (source/'foreign.json').symlink_to(destination/'summary.json')

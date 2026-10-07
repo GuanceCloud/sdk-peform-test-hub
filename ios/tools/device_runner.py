@@ -127,13 +127,13 @@ def validate_resume(manifest):
 
 
 def raw_hashes(directory):
-    """Fingerprint native evidence, excluding only root-level host reports."""
+    """Fingerprint native exports; host reports/RVI sidecars have separate provenance."""
     result={}
     for path in sorted(directory.rglob('*')):
         if path.is_symlink():raise DeviceError('Run evidence must not contain symbolic links')
         if not path.is_file():continue
         relative=path.relative_to(directory).as_posix()
-        if relative in ('report.html','report_summary.json'):continue
+        if relative in ('report.html','report_summary.json') or relative.startswith('rvi-network/'):continue
         digest=hashlib.sha256()
         with path.open('rb') as source:
             for block in iter(lambda:source.read(1024*1024),b''):digest.update(block)
@@ -159,7 +159,7 @@ def import_run(source,destination,run_id,launch_id):
     return run,summary
 
 
-def collect(core,manifest,path,wait_seconds,poll_seconds=3):
+def collect(core,manifest,path,wait_seconds,poll_seconds=3,network=None):
     identifier=manifest['launch_id'];device=manifest['device_id'];deadline=time.monotonic()+wait_seconds
     last_status=None
     with tempfile.TemporaryDirectory(prefix='ft-perf-device-pull-') as temporary:
@@ -181,11 +181,17 @@ def collect(core,manifest,path,wait_seconds,poll_seconds=3):
             raise DeviceError('Observation timed out; the app was not restarted or terminated. Resume using this launch.json')
         manifest['phase']='collecting';save(path,manifest)
         directory=temporary/'download'
+        directory.mkdir()
         core.transfer('from',device,'Library/Application Support/ft-perf/'+last_status['run_id'],directory)
         destination=path.parent/'runs'/last_status['run_id']
         run,summary=import_run(directory,destination,last_status['run_id'],identifier)
         if summary['status']!=last_status['status']:
             raise DeviceError('Downloaded summary and launch status disagree; artifacts were retained')
+        if network is not None:
+            network.export(destination,run)
+        elif manifest.get('network_capture_directory'):
+            from rvi_network import export_capture
+            export_capture(Path(manifest['network_capture_directory']),destination,run)
         report=destination/'report.html'
         if manifest.get('mode')=='comparison':
             if run.get('kind')!='comparison':raise DeviceError('Expected the original comparison run')
@@ -201,7 +207,7 @@ def collect(core,manifest,path,wait_seconds,poll_seconds=3):
         save(path,manifest);return manifest
 
 
-def start(core,args,manifest,path,profile,runtime_environment=None):
+def start(core,args,manifest,path,profile,runtime_environment=None,network=None):
     device=args.device
     select_device(core.call('list','devices'),device);check_app(args.app)
     process_boundary = None
@@ -212,6 +218,7 @@ def start(core,args,manifest,path,profile,runtime_environment=None):
             raise DeviceError('Unsupported filtered app inventory; refusing to replace process')
         if apps:
             history=path.parent/'history-before-launch'
+            history.mkdir(parents=True,exist_ok=True)
             core.transfer('from',device,'Library/Application Support/ft-perf',history)
             from upload_boundary import prepare_history
             try:process_boundary = prepare_history(args, history)
@@ -222,6 +229,7 @@ def start(core,args,manifest,path,profile,runtime_environment=None):
         if not isinstance(apps,list) or any(a.get('bundleIdentifier')!=BUNDLE for a in apps):raise DeviceError('Unsupported filtered app inventory; refusing to uninstall')
         if apps:
             backup=path.parent/'history-before-reinstall'
+            backup.mkdir(parents=True,exist_ok=True)
             core.transfer('from',device,'Library/Application Support/ft-perf',backup)
             verify_history_backup(backup)
             manifest['phase']='history_backed_up';save(path,manifest)
@@ -241,15 +249,30 @@ def start(core,args,manifest,path,profile,runtime_environment=None):
         runtime_environment['FT_PERF_PROCESS_BOUNDARY'] = json.dumps(process_boundary)
         manifest['process_boundary'] = process_boundary
         save(path, manifest)
-    core.call('device','process','launch','--device',device,'--terminate-existing',BUNDLE,
+    launched=core.call('device','process','launch','--device',device,'--terminate-existing',BUNDLE,
               '--config-document',filename,'--scenario',args.scenario,'--baseline-rate',str(args.baseline_rate),'--autostart',*mode,
               env=launch_environment(os.environ if runtime_environment is None else runtime_environment,manifest['launch_id'],args.fresh_install))
+    if network is not None:
+        network.bind((launched.get('process') or {}).get('processIdentifier'))
+        manifest['network_capture_pid']=network.pid
     manifest['phase']='launched';save(path,manifest)
+
+
+def prepare_network(core,args,manifest,path):
+    capture=os.environ.get('FT_PERF_IOS_NETWORK_CAPTURE','rvi')
+    if capture not in ('rvi','off'):raise DeviceError('FT_PERF_IOS_NETWORK_CAPTURE must be rvi or off')
+    if manifest['mode']!='performance' or capture=='off':return None
+    from rvi_network import RviNetworkCollector,device_identity
+    device=select_device(core.call('list','devices'),args.device)
+    network=RviNetworkCollector(path.parent/'network-capture',device_identity(device),manifest['launch_id'],BUNDLE)
+    manifest['network_capture_directory']=str(network.directory);save(path,manifest)
+    network.start()
+    return network
 
 
 def execute(args, profile=None):
     """Launch or recover using arguments validated by the shared entry."""
-    core=CoreDevice();path=None;manifest=None
+    core=CoreDevice();path=None;manifest=None;network=None
     try:
         if args.resume:
             path=args.resume.resolve();manifest=json.loads(path.read_text());validate_resume(manifest)
@@ -266,14 +289,17 @@ def execute(args, profile=None):
                       'scenario':args.scenario,'mode':'compatibility' if args.compatibility else 'network_probe' if args.network_probe else 'performance',
                       'fresh_install':args.fresh_install,'profile_sha256':hashlib.sha256(json.dumps(profile,sort_keys=True).encode()).hexdigest(),
                       'acceptance_status':'pending'};save(path,manifest)
-            start(core,args,manifest,path,profile)
+            network=prepare_network(core,args,manifest,path)
+            start(core,args,manifest,path,profile,network=network)
             wait=args.wait_seconds or (75 if args.compatibility or args.network_probe else collection_budget(profile['workload'], policy=getattr(args, 'upload_drain', None)))
-            result=collect(core,manifest,path,wait)
+            result=collect(core,manifest,path,wait,network=network)
         print(json.dumps({'status':result['native_status'],'run_dir':result['run_dir'],'report':result['report'],'launch_manifest':str(path),'acceptance_status':'pending'},indent=2))
         return 0 if result['native_status']=='completed' else 1
-    except (DeviceError,OSError,ValueError,KeyError,subprocess.SubprocessError,KeyboardInterrupt) as error:
-        message=str(error) if isinstance(error,DeviceError) else 'Device workflow interrupted or invalid input; inspect configuration and resume the saved launch if one was attempted'
+    except (RuntimeError,OSError,ValueError,KeyError,subprocess.SubprocessError,KeyboardInterrupt) as error:
+        message=str(error) if isinstance(error,RuntimeError) else 'Device workflow interrupted or invalid input; inspect configuration and resume the saved launch if one was attempted'
         if manifest is not None:
             manifest['last_error']=message;save(path,manifest)
         print(json.dumps({'status':'needs_attention','reason':message,'launch_manifest':str(path) if path else None}),file=sys.stderr)
         return 1
+    finally:
+        if network is not None:network.stop()

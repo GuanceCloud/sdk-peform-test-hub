@@ -120,6 +120,34 @@ available and a shared RX/TX scale. These aligned measured phases show environme
 traffic changes; run boundaries remain separate and do not represent continuous
 wall-clock time. Per-run interface charts remain available in the network details.
 
+Physical native performance runs now default to RVI + Apple tcpdump (`-k NPDI`)
+instead of using proxy HTTP bodies as an application total. Connect the selected
+iPhone over USB, unlock/trust it, and run `sudo -v` followed by the normal test
+command in the **same terminal**. The runner uses noninteractive sudo only for
+tcpdump; do not run the entire test/build as root. No phone HTTP proxy or CA
+certificate is required. Disable the previously configured Wi-Fi proxy for a
+direct-network comparison; keep the same routing for all paired cases.
+
+Capture starts before launch and stops after native completion/drain. The runner
+binds the devicectl launch PID to native run/launch identity and exports
+`rvi-network/{metadata.json,packets.jsonl,capture.log}` beside the native evidence.
+Only packet sizes/process metadata are retained, without packet payload files.
+Totals sum attributed IP packet lengths on `en*`/`pdp_ip*`, including IP/transport/
+TLS overhead, ACKs and observed retransmissions; they exclude link/radio overhead,
+loopback/VPN duplicate taps and delegated/unattributed packets. They are not
+Wi-Fi wire totals. Average bandwidth uses the native observation window; peak
+bandwidth uses complete fixed one-second buckets. Missing coverage, parse failures
+or kernel drops produce partial/unavailable observations and block traffic deltas.
+Simulator nettop remains unchanged and uses a different byte layer. Both use the
+same shared report chart area; pairing across collectors is rejected.
+
+`FT_PERF_IOS_NETWORK_CAPTURE=off` explicitly skips physical capture for diagnostics
+with unavailable application traffic. Authentication failures stop before app
+installation/launch. On interruption, capture evidence is retained and only
+runner-created RVI interfaces are removed; `--resume` attaches original evidence
+without starting a new retrospective capture. Existing mitmproxy observations
+remain SDK HTTP body diagnostics and are not converted to IP packet totals.
+
 **View results** opens the comparison report (CPU, footprint, callback FPS,
 throughput and matched baseline deltas). Completed repeats use medians; failed
 and incomplete cases remain visible but are excluded from aggregate values.
@@ -586,6 +614,9 @@ normally first. Single performance runs and functional probes preserve caches
 unless `--fresh-install` is supplied. Existing performance history must have a
 settled upload boundary before the runner replaces its process. Every launch starts a new process,
 so a baseline does not inherit installed SDK hooks from the preceding process.
+The device runner creates local directory destinations before copying history
+or run exports, including empty first-install history. A failed device copy still
+blocks continuation; an empty local directory alone is not settlement evidence.
 `--compatibility` and `--network-probe` select the existing functional probes.
 
 Each attempt writes `perf-results/ios-device/<launch_id>/launch.json` before

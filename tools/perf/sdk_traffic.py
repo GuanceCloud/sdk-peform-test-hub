@@ -240,12 +240,18 @@ def load_sdk_traffic(run_dir, stress):
             model, stress, samples, resources, run.get('run_id'), traffic_phase=LIFECYCLE_PHASE)
     if model['identity']['platform'] == 'ios':
         from process_network_evidence import load_process_network, process_network_window
-        process_network = load_process_network(run_dir, run)
+        if (run.get('device') or {}).get('simulator') is False:
+            from rvi_network_evidence import load_rvi_network,rvi_network_window
+            process_network = load_rvi_network(run_dir,run)
+            window = rvi_network_window
+        else:
+            process_network = load_process_network(run_dir, run)
+            window = process_network_window
         if process_network is not None:
             for field, phase in (('scenario_totals', 'measured'), ('lifecycle_scenario_totals', LIFECYCLE_PHASE)):
                 for group in model.get(field, []):
                     if group.get('case_id') is not None:
-                        metric, rate = process_network_window(process_network, stress, group['case_id'], run.get('run_id'), traffic_phase=phase)
+                        metric, rate = window(process_network, stress, group['case_id'], run.get('run_id'), traffic_phase=phase)
                         # Never substitute host background or HTTP bodies for PID bytes.
                         group['metrics']['network_background'] = group['metrics']['network_total']
                         group['metrics']['network_total'], group['network_rate'] = metric, rate
@@ -627,11 +633,13 @@ def total_metric(metrics):
 
 
 def traffic_scope_note(lang):
-    return ('网络流量按实际采集范围展示：Android 为应用 UID；iOS 真机为设备物理网卡（包含其他应用），有进程计数时使用进程范围。iOS 模拟器的物理网卡属于宿主机，不包含 127.0.0.1 / 回环请求；仅保留背景观测，不计算应用流量基线差值。真机的设备差值也不代表 SDK 独立开销。'
-            if lang == 'zh' else 'Network traffic uses the recorded scope: Android application UID; physical iOS device interfaces (including other apps), or process counters when available. iOS simulator physical interfaces belong to the host and exclude 127.0.0.1 / loopback requests; retain them as background observations without application traffic baseline deltas. Physical-device differences are not isolated SDK overhead either.')
+    return ('应用流量使用 Android UID、iOS 模拟器 PID 计数或 iOS 真机 RVI/PID 包观测。设备/宿主机物理网卡包含其他应用，仅保留背景证据，不能替代应用流量或计算应用基线差值。不同采集器的字节口径不同；差值仅使用完整、同口径且有效配对的数据。'
+            if lang == 'zh' else 'Application traffic uses Android UID counters, iOS simulator PID counters or physical iOS RVI/PID packet observations. Device/host interfaces include other applications; retain them as background evidence, never application totals or application deltas. Collectors use different byte layers; differences require complete, compatible and eligible pairs.')
 
 
 def traffic_scope_label(metric, lang):
+    if metric.get('collector') == 'ios_rvi_pktap_v1':
+        return ('App IP packet traffic (RVI)', '应用 IP 包流量（RVI）')[lang == 'zh']
     labels = {'application_uid': ('Application total (UID)', '应用总流量（UID）'),
               'process': ('Process total (all interfaces)', '进程总流量（含回环）'),
               'host_physical_interfaces': ('Host physical interfaces (excludes loopback)', '宿主机物理网卡（不含回环）'),
@@ -750,6 +758,7 @@ def aggregate_traffic_repetitions(rows, deltas, groups):
             phases = {metric.get('phase', 'measured') for metric in metrics}
             compatible = (len(scopes) == 1 and None not in scopes and len(phases) == 1
                           and len({metric.get('collector') for metric in metrics}) == 1
+                          and len({metric.get('byte_layer') for metric in metrics}) == 1
                           and all(metric.get('unit', 'bytes') == 'bytes'
                                   and metric.get('phase', 'measured') in ('measured', LIFECYCLE_PHASE) for metric in metrics))
             observed = [metric for metric in metrics if number(metric.get('value'))
@@ -772,12 +781,14 @@ def aggregate_traffic_repetitions(rows, deltas, groups):
                             'partial_repetitions': partial,
                             'availability_reason': '; '.join(reasons) if observed and partial else None if observed else '; '.join(reasons) or (
                                 'No compatible observed totals' if compatible else 'Missing or incompatible traffic scope, unit or phase')}
-            if any(metric.get('collector') == 'macos_nettop_pid_v1' for metric in observed):
-                metrics[key]['collector'] = 'macos_nettop_pid_v1'
+            if observed and observed[0].get('collector'):
+                metrics[key]['collector'] = observed[0]['collector']
+                metrics[key]['byte_layer'] = observed[0].get('byte_layer')
                 metrics[key]['window_observations'] = [
                     {'run_id': row['run_id'], **{field: row['metrics'][key].get(field) for field in
-                     ('coverage_ms', 'boundary_offsets_ms', 'observed_start_ms', 'observed_end_ms', 'missing_tail_ms')}}
-                    for row, _ in members if row['metrics'].get(key, {}).get('status') in ('complete', 'partial')]
+                     ('coverage_ms', 'boundary_offsets_ms', 'observed_start_ms', 'observed_end_ms', 'missing_tail_ms', 'kernel_dropped_packets')}}
+                    for row, _ in members if row['metrics'].get(key, {}).get('status') in ('complete', 'partial')
+                    and number(row['metrics'][key].get('coverage_ms'))]
         delta_stats = statistics['delta']
         rates = {}
         for key in ('avg', 'max'):
@@ -869,6 +880,7 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
                     and current.get('phase', 'measured') == reference.get('phase', 'measured')
                     and current.get('phase', 'measured') in ('measured', LIFECYCLE_PHASE)
                     and current.get('collector') == reference.get('collector')
+                    and current.get('byte_layer') == reference.get('byte_layer')
                     and number(current.get('value')) and number(reference.get('value'))):
                 delta = current['value'] - reference['value']
         deltas.append(delta)
@@ -915,7 +927,7 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
         windows = metric.get('window_observations', [metric] if metric.get('boundary_offsets_ms') else [])
         timing = '; '.join(tr('observed ', '观测 ') + f"{window['coverage_ms'] / 1000:.3f} s"
                            + tr(', boundary offsets ', '，起止偏移 ')
-                           + '/'.join(f'{offset:.1f}' for offset in window['boundary_offsets_ms']) + ' ms'
+                           + '/'.join(f'{offset:.1f}' for offset in (window.get('boundary_offsets_ms') or [])) + ' ms'
                            + (tr(', missing drain tail ', '，缺少排空尾部 ') + f"{window['missing_tail_ms']:.1f} ms"
                               if number(window.get('missing_tail_ms')) and window['missing_tail_ms'] > 0 else '')
                            for window in windows)
@@ -1050,6 +1062,10 @@ def network_summary_presentation(rows, deltas, lang):
     scope_note = tr('Scope: ', '统计范围：') + ' / '.join(dict.fromkeys(scopes)) + tr(
         '. TX + RX; warmup excluded. N/A means unavailable; ≥ marks partial totals.',
         '。发送 + 接收，不含预热；N/A 表示不可用，≥ 表示部分总量。')
+    if any(row['metrics']['uid'].get('collector') == 'ios_rvi_pktap_v1' for row in rows):
+        scope_note += tr(
+            ' RVI counts IP packet lengths attributed to the launched App PID on physical interfaces: IP/TCP/UDP/TLS overhead, ACKs and observed retransmissions are included; link/radio overhead and delegated or unattributed traffic are excluded. Peaks use complete, fixed 1-second windows. This byte layer differs from simulator nettop counters; do not compare across collectors.',
+            ' RVI 按启动 App 的 PID 统计物理网卡 IP 包长度，含 IP/TCP/UDP/TLS 开销、ACK 和已观测重传；不含链路/无线开销及委托进程或无法归属的流量。峰值使用完整固定 1 秒窗口。此字节口径与模拟器 nettop 不同，不跨采集器比较。')
     repeated_note = tr(' Repeated runs show per-run medians; Δ is calculated from valid pairs before aggregation.',
                        ' 多轮展示各轮中位数；Δ 先按有效配对计算，再取中位数。') if any(row['state'] == 'repeated' for row in rows) else ''
     channel_note = tr(

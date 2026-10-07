@@ -61,6 +61,22 @@ a retained report; saved reports and raw evidence are not modified.
 
 ## Diagnostic network timeline semantics
 
+Physical native iOS performance runs default to `FT_PERF_IOS_NETWORK_CAPTURE=rvi`
+(explicit `off` disables collection). `ios/tools/rvi_network.py` owns USB RVI and
+Apple PKTAP capture; authenticate with `sudo -v` in the caller's terminal first.
+`rvi_network_evidence.py` validates launch/run/PID/bundle identity, native phase
+digests, metadata and coverage, then sums attributed physical-interface IP packet
+lengths. Payloads are not saved. Its `ios_rvi_pktap_v1` process observations feed
+the same HTML/Word total, paired delta and bandwidth projection as simulator
+nettop. IP packet totals include transport/TLS/ACK/retransmission overhead but
+exclude link/radio and delegated/unattributed traffic; do not compare byte layers
+across collectors. Peaks use complete nonoverlapping 1000 ms windows, including
+observed zero windows. Drops, parse failures and missing phase coverage remain
+partial and ineligible for deltas. Host evidence lives in `rvi-network/` and has
+its own native-artifact binding; reimporting identical native data preserves it.
+Run `python3 -m unittest test_rvi_network test_process_network test_ios_device_runner`
+from `tools/perf` to validate these paths offline.
+
 Retained diagnostic or historical network-rate timelines use the same
 duration-weighted measured means as resource summaries. Current shared rendered
 reports use application totals and bandwidth instead of network detail timelines. A short terminal interval with no completed workload request
