@@ -677,3 +677,74 @@ workload and closed producers, preserves disk caches, and labels the next run as
 possibly affected by carryover. Active measured work cannot be forced. Rebuild the
 APK for the native boundary check and new `upload_pending` completion status.
 See the [shared policy and limitations](../tools/perf/README.md#starting-after-unfinished-uploads).
+
+### Aligned native observations
+
+`resource_samples.jsonl` adds process RSS (`memory_resident_bytes`) from
+`/proc/self/status` VmRSS. This inexpensive kernel counter is approximate and
+includes shared resident mappings. Existing PSS, Private Dirty and Java/native
+heap metrics remain distinct; PSS acceptance limits are unchanged. RSS read
+failures remain null with provenance.
+
+SDK database occupancy (`disk_sdk_database_bytes`) reads logical file sizes for
+the pinned SDK's `FTDBConfig.DATABASE_NAME` plus WAL, SHM and journal. It neither
+opens the SDK database nor changes its records. Replay files, FileDataStore
+payload files, unrelated databases and memory queues are excluded. A readable
+parent establishes zero for absent files; inaccessible metadata remains null.
+These are non-atomic file observations, not storage I/O or total SDK cache size.
+
+SDK event-cache occupancy (`disk_sdk_event_cache_bytes`) adds logical sizes of the
+pinned SDK's `files/ft_data_store` tree and the SQLite component above. The
+FileDataStore tree includes upload-ready records, RUM view/action aggregates,
+historical state, lock/size/migration metadata and temporary store files. The
+read-only `FTFileStorePaths(File).getRootDir()` resolves the SDK-owned root without
+initializing a store or creating directories. `disk_sdk_file_datastore_bytes` and
+`sdk_event_cache_files` retain the component sizes and storage types. Both storage
+locations count retained history even when the configured active backend differs;
+this is occupancy, not pending record count, cumulative writes or new allocation.
+Replay storage, host run outputs and in-memory queues are excluded. Scans reject
+symbolic paths and unreadable entries and stop at 20,000 entries or 100 ms;
+incomplete scans produce null with a reason, never a partial total labeled complete.
+Files concurrently unlinked by the uploader count as absent only when a fresh,
+readable parent listing confirms removal; `confirmed_absent_entries` records this.
+Unreadable parents and dangling symbolic links still make the total unavailable.
+Measurements are non-atomic and the scan duration is recorded. Historical exports
+without cache observations remain N/A rather than copying their SQLite-only value.
+
+`frame_samples.jsonl` records foreground Choreographer callback intervals, display
+refresh evidence and a 25 ms slow-interval threshold. FPS uses the summed valid
+foreground callback intervals, matching the iOS CADisplayLink definition. Phase
+and foreground transitions reset the previous callback. Shared report calculation
+supplies FPS, nearest-rank P95/P99 and slow-frame ratio. Choreographer follows
+actual display cadence; iOS requests 60 callbacks/s. These are callback
+observations, not presented frames or Replay recording FPS.
+
+Workload OkHttp clients attach `WorkloadHTTPMetrics`; independent SDK upload
+clients are excluded. Completed exchanges, including redirects, record encoded
+request/response body bytes before transparent gzip decoding. Body rates use
+`network_workload_{rx,tx}_body_bytes_per_sec` and their combined counterpart.
+Header byte counts are unavailable, so header-plus-body fields remain null.
+Calls retain their originating scenario/phase. Rates count completed metric
+receipts; pending calls are recorded separately and their bytes are excluded.
+Missing or failed completion observations invalidate the corresponding interval. True no-body/no-transfer observations
+remain zero. These are diagnostic companion-model fields rather than wire bytes
+or additional primary network charts.
+
+Application traffic remains UID-scoped, covering same-UID processes. Measured
+and measured-plus-drain windows follow the shared report adapter; warmup is
+excluded. Counter resets invalidate rates. Device counters remain separate
+environment evidence and never substitute for unavailable application traffic.
+
+Compatibility mode adds common public Log, RUM view/action/resource/error, Trace
+header and Replay module probes with contract version 1. Disabled APIs skip;
+exceptions fail; enabled Trace requires a nonempty header map. The resource API
+probe uses synthetic content without a network request; automatic HTTP/resource
+and WebView cases remain separate. Module presence and API return do not imply
+recording or ingestion. The shared report core records common probe identities,
+pass criteria, evidence scope and independent unknown delivery status.
+
+The pinned SDK's resource-listener middleware does not forward `callFailed`.
+The host uses a stateless Call-keyed observer and explicit Callback/execute
+completion boundaries. This prevents failure observations remaining permanently
+in flight and avoids listener aliasing across concurrent calls, without changing
+SDK code or counting a completion twice.

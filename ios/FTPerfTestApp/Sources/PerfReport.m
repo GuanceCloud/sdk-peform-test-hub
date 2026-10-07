@@ -1,5 +1,7 @@
 #import "PerfReport.h"
 #import "PerfReportSections.h"
+#import "PerfReportPresentation.h"
+#import "PerfReportCore.h"
 #import <math.h>
 
 static BOOL Numeric(id value) {
@@ -46,7 +48,7 @@ static NSString *Table(NSArray *rows, NSArray *columns) {
         for (NSArray *column in columns) {
             id value = row[column[0]];
             NSString *text = column.count > 2 ? Number(value,[column[2] doubleValue]) : ([value isKindOfClass:NSDictionary.class] || [value isKindOfClass:NSArray.class] ? JSON(value) : Escape(value));
-            if ([column[0] hasSuffix:@"_bytes"] && Numeric(value)) text = [NSString stringWithFormat:@"%@ bytes (%@ MiB)",Escape(value),Number(value,1048576)];
+            if ([column[0] hasSuffix:@"_bytes"] && Numeric(value)) text = [NSString stringWithFormat:@"%@ bytes (%@)",Escape(value),[column[0] hasPrefix:@"disk_"] || [column[0] hasPrefix:@"network_"] || [column[0] hasPrefix:@"http_"] ? PerfReportTrafficValue([value doubleValue],NO) : [NSString stringWithFormat:@"%@ MiB",Number(value,1048576)]];
             [html appendFormat:@"<td>%@</td>",text];
         }
         [html appendString:@"</tr>"];
@@ -56,17 +58,50 @@ static NSString *Table(NSArray *rows, NSArray *columns) {
 // Match Android's SVG geometry, palette, legends and chart notes. Segments use
 // an aligned measured clock; paths always break at native run boundaries.
 static NSString *Axis(double value, NSString *unit) {
-    if ([unit isEqual:@" B/s"]) return fabs(value)>=1024 ? [NSString stringWithFormat:@"%.2f KiB/s",value/1024] : [NSString stringWithFormat:@"%.2f B/s",value];
+    if ([unit isEqual:@" B/s"] || [unit isEqual:@" B"]) return PerfReportTrafficValue(value,[unit isEqual:@" B/s"]);
+    if ([@[@" KB",@" MB",@" GB",@" TB",@" PB",@" EB",@" KiB",@" GiB",@" TiB",@" PiB",@" EiB"] containsObject:unit] || (0 < fabs(value) && fabs(value) < .1))
+        return [NSString stringWithFormat:0 < fabs(value) && fabs(value) < .01 ? @"%.3g%@" : @"%.2f%@",value,unit];
     return [NSString stringWithFormat:[unit isEqual:@" MiB"] ? @"%.1f%@" : @"%.0f%@",value,unit];
 }
 static NSString *Chart(NSDictionary *spec, NSArray *rows, BOOL timeline) {
+    BOOL cpu = timeline, legacy = NO;
+    NSMutableArray *cpuKeys = [NSMutableArray new];
+    for (NSDictionary *item in spec[@"series"]) {
+        if (![@[@"cpu_process_pct_total",@"cpu_process_pct_single_core"] containsObject:item[@"key"]]) cpu = NO;
+        [cpuKeys addObject:item[@"key"]];
+    }
+    if (cpu) {
+        rows = PerfReportCPUWindows(rows, cpuKeys, &legacy);
+        if (legacy) { NSMutableDictionary *copy = spec.mutableCopy;
+            copy[@"note"] = [spec[@"note"] stringByAppendingString:@" Legacy interval samples: recorded window timing unavailable."]; spec = copy; }
+    }
     NSString *title=spec[@"title"], *unit=spec[@"unit"];
     NSArray *series=spec[@"series"];
+    BOOL rate = timeline && [unit isEqual:@" B/s"];
+    NSDictionary *rateMetrics = nil;
+    if (rate) {
+        NSMutableSet *identities = [NSMutableSet new]; NSMutableArray *keys = [NSMutableArray new];
+        for (NSDictionary *row in rows) [identities addObject:row[@"segment_id"] ?: row[@"run_id"] ?: row[@"scenario"] ?: @"single"];
+        for (NSDictionary *item in series) [keys addObject:item[@"key"]];
+        if (identities.count <= 1) rateMetrics = [PerfReportCore weightedMetrics:rows keys:keys error:nil];
+        NSMutableDictionary *copy = spec.mutableCopy;
+        copy[@"note"] = [spec[@"note"] stringByAppendingString:@" Rate legends show per-run duration-weighted measured means; multi-run series use labels only. Zero-transfer intervals remain zero, and missing observations remain gaps."];
+        spec = copy;
+    }
+    if ([unit isEqual:@"storage_bytes"] || [unit isEqual:@" MiB"]) {
+        NSMutableArray *values = [NSMutableArray new];
+        for (NSDictionary *row in rows) if (!timeline || Numeric(row[@"elapsed_ms"]))
+            for (NSDictionary *item in series) if (Numeric(row[item[@"key"]])) [values addObject:@([row[item[@"key"]] doubleValue]*[item[@"scale"] doubleValue])];
+        double factor = 1; unit = PerfReportChartUnit(unit,values,&factor);
+        NSMutableArray *displaySeries = [NSMutableArray new];
+        for (NSDictionary *item in series) { NSMutableDictionary *copy = item.mutableCopy; copy[@"scale"] = @([item[@"scale"] doubleValue]*factor); [displaySeries addObject:copy]; }
+        series = displaySeries;
+    }
     double low=0, high=0, maxTime=1;
     for (NSDictionary *row in rows) {
         if (timeline && !Numeric(row[@"elapsed_ms"])) continue;
         if (timeline) maxTime=MAX(maxTime,[row[@"segment_end_ms"] doubleValue]);
-        for (NSDictionary *item in series) if (Numeric(row[item[@"key"]])) {
+        for (NSDictionary *item in series) if (Numeric(row[item[@"key"]]) && (!rate || [row[item[@"key"]] doubleValue]>=0)) {
             double value=[row[item[@"key"]] doubleValue]*[item[@"scale"] doubleValue]; low=MIN(low,value); high=MAX(high,value);
         }
     }
@@ -99,7 +134,7 @@ static NSString *Chart(NSDictionary *spec, NSArray *rows, BOOL timeline) {
         NSDictionary *item=series[s]; NSMutableString *points=[NSMutableString new]; NSString *previous=nil;
         for (NSUInteger i=0;i<rows.count;i++) {
             NSDictionary *row=rows[i];
-            BOOL valid=Numeric(row[item[@"key"]]) && (!timeline || Numeric(row[@"elapsed_ms"]));
+            BOOL valid=Numeric(row[item[@"key"]]) && (!timeline || Numeric(row[@"elapsed_ms"])) && (!rate || [row[item[@"key"]] doubleValue]>=0);
             BOOL boundary=timeline && previous && ![previous isEqual:row[@"segment_id"]];
             if (timeline && (!valid || boundary) && points.length) { [html appendFormat:@"<polyline points='%@' fill='none' stroke='%@' stroke-width='2.3'/>",points,item[@"color"]]; [points setString:@""]; }
             previous=row[@"segment_id"];
@@ -108,7 +143,8 @@ static NSString *Chart(NSDictionary *spec, NSArray *rows, BOOL timeline) {
             double value=[row[item[@"key"]] doubleValue]*[item[@"scale"] doubleValue], y=ypos(value);
             if (timeline) {
                 [points appendFormat:@"%.1f,%.1f ",x,y];
-                [html appendFormat:@"<circle cx='%.1f' cy='%.1f' r='1.5' fill='%@'><title>%.2f%@</title></circle>",x,y,item[@"color"],value,Escape(unit)];
+                NSString *tooltip = [unit isEqual:@" B/s"] || [unit isEqual:@" B"] ? Axis(value,unit) : [NSString stringWithFormat:@"%.2f%@",value,unit];
+                [html appendFormat:@"<circle cx='%.1f' cy='%.1f' r='1.5' fill='%@'><title>%@</title></circle>",x,y,item[@"color"],Escape(tooltip)];
             } else {
                 [html appendFormat:@"<rect x='%.1f' y='%.1f' width='%.1f' height='%.1f' rx='2' fill='%@'><title>%@: %.2f%@</title></rect>",x,MIN(y,ypos(0)),barWidth,MAX(1,fabs(y-ypos(0))),item[@"color"],Escape(row[@"chart_id"]),value,Escape(unit)];
                 if (showValues) [html appendFormat:@"<text x='%.1f' y='%.1f' text-anchor='middle' font-size='11' fill='#3c4043'>%.2f</text>",x+barWidth/2,value >= 0 ? y-7 : y+15,value];
@@ -124,9 +160,13 @@ static NSString *Chart(NSDictionary *spec, NSArray *rows, BOOL timeline) {
     }
     [html appendString:@"</svg><div class='legend'>"];
     for (NSDictionary *item in series) {
-        id last=nil; for (NSDictionary *row in rows) if (Numeric(row[item[@"key"]])) last=row[item[@"key"]];
-        NSString *value=last ? (timeline ? [@" " stringByAppendingString:Axis([last doubleValue]*[item[@"scale"] doubleValue],unit)] : @"") : @" N/A";
-        [html appendFormat:@"<span><i style='background:%@'></i>%@<strong>%@</strong></span>",item[@"color"],Escape(item[@"label"]),Escape(value)];
+        id last=nil; for (NSDictionary *row in rows) if (Numeric(row[item[@"key"]]) && (!rate || [row[item[@"key"]] doubleValue]>=0)) last=row[item[@"key"]];
+        NSString *value=last ? (timeline && !(cpu || rate) ? [@" " stringByAppendingString:Axis([last doubleValue]*[item[@"scale"] doubleValue],unit)] : @"") : @" N/A";
+        if (rate && rateMetrics) {
+            id mean = rateMetrics[item[@"key"]][@"avg"];
+            value = Numeric(mean) ? [@" " stringByAppendingString:Axis([mean doubleValue]*[item[@"scale"] doubleValue],unit)] : @" N/A";
+        }
+        [html appendFormat:@"<span><i style='background:%@'></i>%@%@<strong>%@</strong></span>",item[@"color"],Escape(item[@"label"]),rateMetrics ? @"<small>Measured mean</small>" : @"",Escape(value)];
     }
     [html appendFormat:@"</div><p class='chart-note'>%@</p></div>",Escape(spec[@"note"])]; return html;
 }
@@ -144,6 +184,11 @@ static NSArray *ReadRows(NSURL *directory, NSDictionary *entry, NSString *name) 
     for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
         id row=[NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
         if ([row isKindOfClass:NSDictionary.class]) [rows addObject:row];
+    }
+    if ([name isEqual:@"resource_samples.jsonl"]) {
+        NSDictionary *metadata = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:[run URLByAppendingPathComponent:@"run.json"]] ?: [NSData data] options:0 error:nil];
+        if ([metadata[@"platform"] isEqual:@"ios"] && [metadata[@"measurement_contract"][@"version"] integerValue] == 1)
+            return PerfReportWindowTiming(rows, metadata[@"requested_config"][@"measurement"][@"sample_interval_ms"]);
     }
     return rows;
 }
@@ -218,6 +263,9 @@ static NSArray *ReadRows(NSURL *directory, NSDictionary *entry, NSString *name) 
     }
     NSMutableArray *scenarios=[NSMutableArray new];
     for (NSString *name in @[@"baseline",@"sdk_light",@"sdk_medium"]) {
+        BOOL recorded=NO;
+        for (NSDictionary *group in groups) if ([group[@"scenario"] isEqual:name]) { recorded=YES; break; }
+        if (!recorded) continue;
         NSMutableDictionary *selected=[NSMutableDictionary new];
         for (NSDictionary *group in groups) if ([group[@"scenario"] isEqual:name] && (![name isEqual:@"baseline"] || [group[@"tier"] isEqual:@"light"])) {
             [selected addEntriesFromDictionary:group]; selected[@"source_chart_id"]=group[@"chart_id"]; break;
@@ -235,9 +283,8 @@ static NSArray *ReadRows(NSURL *directory, NSDictionary *entry, NSString *name) 
     [html appendString:Card(@"Configurations",@(groups.count),@"Chart IDs map to the configurations below")];
     [html appendString:Card(@"Exploratory baseline pairs",@(pairs),@"Same-process deltas; not accepted overhead")];
     [html appendString:Card(@"Run status",result[@"status"],@"Completion does not establish performance acceptance")];
-    [html appendString:Card(@"Report verdict",result[@"report_status"][@"verdict"],
-                            [result[@"report_status"][@"reasons"] componentsJoinedByString:@" | "] ?: @"No report-level threshold evaluation")];
     [html appendString:@"</div>"];
+    [html appendString:PerfReportAssessment(result[@"report_status"] ?: @{}, @"#section-evidence")];
     html=environmentSection;
     [html appendString:Table(@[run ?: @{}],@[@[@"platform",@"Platform"],@[@"framework",@"Framework"],@[@"device_model",@"Device"],@[@"os_version",@"OS"],@[@"build_type",@"Build"],@[@"sdk_version",@"SDK"]])];
     html=casesSection;
@@ -245,7 +292,7 @@ static NSArray *ReadRows(NSURL *directory, NSDictionary *entry, NSString *name) 
     [html appendString:Table(groups,@[@[@"chart_id",@"Chart ID"],@[@"scenario",@"Mode"],@[@"tier",@"Load tier"],@[@"rate",@"Target sample/s"],@[@"completed_runs",@"Completed runs"]])];
     [html appendFormat:@"<details><summary>Requested configuration</summary><pre>%@</pre></details>",JSON(result[@"configuration"])];
     [html appendString:Table(result[@"cases"],@[@[@"case_id",@"Case"],@[@"scenario",@"Scenario"],@[@"rate",@"Target sample/s"],@[@"status",@"Recorded status"]])];
-    [html appendString:@"<p class='muted'>All main charts compare baseline → sdk_light → sdk_medium. Baseline uses the light-load SDK-off runs; the medium-load SDK-off control remains in the detail tables and matched-pair deltas.</p>"];
+    [html appendString:@"<p class='muted'>Main charts show recorded scenarios in comparison order. Baseline uses light-load SDK-off runs when available; other baseline loads remain in the detail tables and matched-pair deltas.</p>"];
     html=performanceSection;
     [html appendString:@"<h3>Stress Evidence</h3>"];
     [html appendString:ChartGrid(charts[@"stress"],scenarios,NO)];
@@ -254,11 +301,13 @@ static NSArray *ReadRows(NSURL *directory, NSDictionary *entry, NSString *name) 
     [html appendString:ChartGrid(charts[@"resources"],scenarios,NO)];
     html=comparisonsSection;
     [html appendString:@"<h3>Estimated Overhead vs Baseline</h3><p class='muted'>Exploratory same-process deltas only. Each SDK run is matched to its recorded SDK-off case at the same load. CPU uses all active cores. Fresh-install performance eligibility is not established.</p>"];
-    [html appendString:ChartGrid(charts[@"overhead"],[scenarios subarrayWithRange:NSMakeRange(1,2)],NO)];
+    NSMutableArray *sdkScenarios=[NSMutableArray new];
+    for (NSDictionary *scenario in scenarios) if (![scenario[@"chart_id"] isEqual:@"baseline"]) [sdkScenarios addObject:scenario];
+    [html appendString:ChartGrid(charts[@"overhead"],sdkScenarios,NO)];
     [html appendString:@"<h3>Comparison summary</h3>"];
     [html appendString:Table(groups,@[@[@"chart_id",@"Chart ID"],@[@"cpu_total_pct",@"CPU mean % / all cores",@1],@[@"cpu_total_pct_peak",@"CPU peak % / all cores",@1],@[@"cpu_pct",@"CPU mean % / one core",@1],@[@"delta_cpu_pct",@"CPU delta pp",@1],@[@"footprint_bytes",@"Footprint mean"],@[@"footprint_peak_bytes",@"Footprint peak"],@[@"delta_footprint_bytes",@"Footprint delta"],@[@"fps",@"Callback FPS",@1],@[@"delta_fps",@"FPS delta",@1],@[@"actual_rate",@"Actual sample/s",@1]])];
     html=performanceSection;
-    [html appendString:@"<h3>Time Series</h3><p class='muted'>Aligned measured phases, one panel per repetition: baseline → sdk_light → sdk_medium. Warmup, cooldown and gaps are omitted; the x-axis is not wall-clock time. Each segment preserves a run's samples and no line connects separate runs. Missing counters stay N/A.</p>"];
+    [html appendString:@"<h3>Time Series</h3><p class='muted'>Aligned measured phases, one panel per repetition, follow the recorded scenario order. Warmup, cooldown and gaps are omitted; the x-axis is not wall-clock time. Each segment preserves a run's samples and no line connects separate runs. Missing counters stay N/A.</p>"];
     NSMutableArray *compatibility=[NSMutableArray new]; NSMutableSet *repeats=[NSMutableSet new];
     for (NSDictionary *entry in result[@"cases"]) {
         [repeats addObject:Numeric(entry[@"repetition"]) ? entry[@"repetition"] : @1];
@@ -294,7 +343,9 @@ static NSArray *ReadRows(NSURL *directory, NSDictionary *entry, NSString *name) 
     html=correctnessSection;
     [html appendString:Table(result[@"cases"],@[@[@"case_id",@"Case"],@[@"workload_status",@"Execution"],@[@"measurement_status",@"Measurement"],@[@"delivery_status",@"Delivery"],@[@"verdict",@"Verdict"]])];
     [html appendString:@"<h3>Compatibility</h3>"];
-    [html appendString:Table(compatibility,@[@[@"source_case",@"Source case"],@[@"case_id",@"Case"],@[@"status",@"Status"],@[@"reason",@"Evidence / limitation"],@[@"details",@"Observed values"]])];
+    NSDictionary *commonCompatibility = [PerfReportCore compatibilityCases:compatibility error:nil];
+    if (commonCompatibility) compatibility = [commonCompatibility[@"cases"] mutableCopy];
+    [html appendString:Table(compatibility,@[@[@"source_case",@"Source case"],@[@"case_id",@"Case"],@[@"status",@"Status"],@[@"common_case_id",@"Common probe"],@[@"evidence_scope",@"Evidence scope"],@[@"pass_criterion",@"Pass criterion"],@[@"delivery_status",@"Delivery status"],@[@"reason",@"Evidence / limitation"],@[@"details",@"Observed values"]])];
     html=evidenceSection;
     [html appendString:@"<h3>All cases</h3>"];
     [html appendString:Table(result[@"cases"],@[@[@"case_id",@"Case"],@[@"status",@"Status"],@[@"samples",@"Samples"],@[@"http_failures",@"HTTP failures"],@[@"api_p95_ns",@"API P95 ns"],@[@"api_p99_ns",@"API P99 ns"],@[@"run_id",@"Run ID"]])];
@@ -303,6 +354,6 @@ static NSArray *ReadRows(NSURL *directory, NSDictionary *entry, NSString *name) 
         @"cases":casesSection,@"performance":performanceSection,@"comparisons":comparisonsSection,
         @"specialized":specializedSection,@"correctness":correctnessSection,@"evidence":evidenceSection} error:nil];
     if (!sections) return nil;
-    return [NSString stringWithFormat:@"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>FT Perf Data Report</title><style>%@</style></head><body><main>%@</main></body></html>",style,sections];
+    return PerfReportDocument(sections, @"en", nil);
 }
 @end

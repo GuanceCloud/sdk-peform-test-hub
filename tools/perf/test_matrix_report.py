@@ -308,8 +308,29 @@ class MatrixReportTests(unittest.TestCase):
         self.assertEqual([row['footprint_peak_bytes']/1048576 for row in rows], [15, 37, 45])
         self.assertIn('C3 sdk_light: 37.00%', text)
         self.assertIn('C3 sdk_light: 37.00 MiB', text)
-        self.assertEqual(text.count('<svg'), 3)  # Network has its own matched-load section.
+        self.assertEqual(text.count('<svg'), 4)  # CPU, memory, handles and SDK event cache.
+        self.assertIn('SDK event cache occupancy</h4>', text)
+        self.assertNotIn('Scenario Workload HTTP Network</h4>', text)
         self.assertEqual(len(summary['groups']), 4)
+
+    def test_ios_light_only_comparison_omits_medium_chart_slot(self):
+        paths = []
+        for name, scenario in [('base', 'baseline'), ('light', 'sdk_light')]:
+            def edit(run):
+                run.update(platform='ios', scenario=scenario)
+            paths.append(self.run_fixture(name, baseline='base' if name == 'light' else None,
+                                          changes=edit))
+        summary = summarize(paths)
+        panels = ios_scenario_panels(summary['groups'])
+        self.assertEqual(len(panels), 1)
+        overview, selected = panels[0]
+        self.assertEqual([item['scenario'] for item in overview], ['baseline', 'sdk_light'])
+        self.assertEqual(len(selected), 2)
+        rendered = render(summary, paths)
+        self.assertIn('C1 baseline', rendered)
+        self.assertIn('C2 sdk_light', rendered)
+        self.assertNotIn('>sdk_medium</text>', rendered)
+        self.assertNotIn('baseline → sdk_light → sdk_medium', rendered.split('<script', 1)[0])
 
     def test_ios_scenario_charts_do_not_pool_devices_or_invent_missing_peaks(self):
         paths = []
@@ -322,7 +343,7 @@ class MatrixReportTests(unittest.TestCase):
         panels = ios_scenario_panels(summary['groups'])
         self.assertEqual(len(panels), 2)
         text = ios_scenario_charts(summary['groups'])
-        self.assertEqual(text.count('<svg'), 6)
+        self.assertEqual(text.count('<svg'), 8)  # Four resource charts per independent device.
         self.assertNotIn('<title>', text)  # No unavailable measurement became a bar.
         for _, selected in panels:
             self.assertTrue(all(row.get('cpu_total_pct_peak') is None for row in scenario_rows(selected)))
@@ -422,8 +443,9 @@ class MatrixReportTests(unittest.TestCase):
         self.assertIn('C4 sdk_medium · Workload HTTP TX/s: 8.19 KB/s', medium_chart)
         self.assertNotIn('C1 baseline · Workload HTTP TX/s: 1.02 KB/s', medium_chart)
         self.assertNotIn('999999999', text)
-        self.assertIn('N/A（不是零）', text)
-        self.assertIn('未采集 SDK 请求字节数', text)
+        self.assertIn('N/A 表示无有效观测，不代表零', text)
+        self.assertIn('SDK HTTP 正文和总网络流量按原始采集结果展示', text)
+        self.assertNotIn('未采集 SDK 请求字节数', text)
 
     def test_render_quality_capture_fps_and_sampling_interval_split_groups(self):
         def edit_game(run):
@@ -680,7 +702,8 @@ class MatrixReportTests(unittest.TestCase):
         self.assertEqual(len(cpu_calls), 1)
         self.assertEqual(cpu_calls[0].args[1], [])
         series = cpu_calls[0].args[2]
-        self.assertEqual([item['label'] for item in series], ['C1 baseline', 'C2 sdk_light'])
+        self.assertEqual([item['label'] for item in series],
+                         ['C1 baseline · legacy interval samples', 'C2 sdk_light · legacy interval samples'])
         self.assertEqual([{row['run_id'] for row in item['rows']} for item in series],
                          [{'first'}, {'second'}])
         self.assertEqual([item['rows'][0]['elapsed_ms'] for item in series], [0, 0])

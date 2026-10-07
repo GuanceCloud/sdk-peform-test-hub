@@ -10,13 +10,15 @@ import hashlib
 from measurement_contract import report_identity
 from report_presentation import sdk_versions_text
 
-STATUSES = ('passed', 'failed', 'unsupported', 'skipped', 'unknown')
+STATUSES = ('passed', 'failed', 'unsupported', 'skipped', 'observed', 'pending', 'unknown')
 SCOPE_NOTE = ('Compatibility cases describe the recorded probes only. Module presence and API returns do not prove end-to-end delivery. '
               'Supplemental runs do not enter performance statistics or change performance acceptance.')
 ENVIRONMENT_NOTE = ('Environment matching compares recorded OS, device model, build and SDK versions; it does not verify the same physical device or identical runtime configuration.')
 MISSING_NOTE = 'Not run / no compatibility evidence supplied. Attach a functional run with --compatibility-run.'
 CASE_COLUMNS = [('case_id', 'Case'), ('name', 'Probe'), ('status', 'Status'),
-                ('duration_ms', 'Duration ms'), ('reason', 'Evidence / limitation')]
+                ('duration_ms', 'Duration ms'), ('reason', 'Evidence / limitation'),
+                ('common_case_id', 'Common probe'), ('evidence_scope', 'Evidence scope'),
+                ('pass_criterion', 'Pass criterion'), ('delivery_status', 'Delivery status')]
 
 
 def environment_signature(run):
@@ -49,7 +51,8 @@ def environment_relation(run, references):
 def compatibility_record(data, path=None, references=(), source='Embedded functional evidence'):
     from generate_report import numeric, redact
     run = data['run']
-    cases = redact(data['compatibility'])
+    from portable_report_core import compatibility_cases
+    cases = compatibility_cases(redact(data['compatibility']))['cases']
     counts = Counter(row.get('status') if row.get('status') in STATUSES else 'unknown' for row in cases)
     relation, matches = environment_relation(run, references)
     started = run.get('start_time_ms')

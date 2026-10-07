@@ -3,6 +3,10 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @interface PerfReportCore : NSObject
++ (NSDictionary *)compatibilityCases:(NSArray<NSDictionary *> *)rows error:(NSError **)error;
++ (nullable NSDictionary<NSString *, NSDictionary *> *)cpuTimeline:(NSArray<NSDictionary *> *)rows
+                                                             keys:(NSArray<NSString *> *)keys
+                                                            error:(NSError * _Nullable * _Nullable)error;
 + (nullable NSDictionary *)uploadedEvents:(NSDictionary *)input error:(NSError * _Nullable * _Nullable)error;
 + (nullable NSDictionary<NSString *, NSDictionary *> *)weightedMetrics:(NSArray<NSDictionary *> *)rows
                                                              keys:(NSArray<NSString *> *)keys
@@ -23,6 +27,8 @@ NS_ASSUME_NONNULL_BEGIN
                                                                    error:(NSError * _Nullable * _Nullable)error;
 + (nullable NSDictionary *)reportStatus:(NSDictionary *)input
                                    error:(NSError * _Nullable * _Nullable)error;
++ (nullable NSDictionary *)reportAssessment:(NSDictionary *)status
+                                       error:(NSError * _Nullable * _Nullable)error;
 + (nullable NSDictionary *)evaluateAcceptance:(NSDictionary *)input
                                          error:(NSError * _Nullable * _Nullable)error;
 + (nullable NSDictionary<NSString *, NSDictionary *> *)contractPairReasons:(NSDictionary<NSString *, NSDictionary *> *)pairs

@@ -10,6 +10,21 @@ EVENT_FIELDS = GAME_FIELDS + ('log_count', 'rum_action_count', 'rum_resource_cou
                 'sample_target_count', 'sample_attempted_count', 'sample_completed_count', 'sample_failed_count', 'sample_not_started_count', 'sample_backpressure_count', 'sample_inflight_count', 'sample_inflight_peak', 'max_inflight_samples', 'issued_rate_per_second', 'completed_rate_per_second', 'production_duration_ms', 'inflight_tail_duration_ms')
 
 
+def event_cache_evidence(rows):
+    measured = sorted((r for r in rows if r.get('phase') == 'measured' and finite(r.get('elapsed_ms'))),
+                      key=lambda r: r['elapsed_ms'])
+    def boundary(row):
+        return {'elapsed_ms': row.get('elapsed_ms'),
+                'files': row.get('sdk_event_cache_files'),
+                'availability': row.get('metric_availability', {}).get('disk_sdk_event_cache_bytes')}
+    return {'metric': 'disk_sdk_event_cache_bytes', 'phase': 'measured',
+            'storage_types': sorted({kind for row in measured
+                for kind in (row.get('sdk_event_cache_files') or {}).get('storage_types', [])}),
+            'first_measured_snapshot': boundary(measured[0]) if measured else None,
+            'last_measured_snapshot': boundary(measured[-1]) if measured else None,
+            'snapshot_atomic': False}
+
+
 def observation_summary(rows):
     # Endpoints belong to the first/last measured samples, not the first/last
     # available value. Missing boundary observations must remain missing.
@@ -50,6 +65,9 @@ def stat(value, scale=1, digits=2):
             return 'N/A'
         return (mid + '<small class="range">' + stat(value.get('min'), scale, digits) + '–'
                 + stat(value.get('max'), scale, digits) + f" · n={value.get('count', 0)}</small>")
+    if scale == 'storage_bytes':
+        from report_presentation import traffic_byte_label
+        return traffic_byte_label(value)
     return f'{value / scale:,.{digits}f}' if finite(value) else 'N/A'
 
 
@@ -120,9 +138,9 @@ def events_table(rows):
 
 def disk_table(rows):
     return '<p class="muted">First/last measured observations. Run directory growth is not SDK cache size or bytes written.</p>' + grid(rows, [
-        ('label', 'Scenario / load'), ('disk_run_dir_bytes_start', 'Run directory start MiB', 1048576),
-        ('disk_run_dir_bytes_end', 'Run directory end MiB', 1048576), ('disk_run_dir_bytes_growth', 'Run directory growth MiB', 1048576),
-        ('disk_usable_bytes_min', 'Minimum free disk MiB', 1048576), ('disk_sample_count', 'Disk samples', 1),
+        ('label', 'Scenario / load'), ('disk_run_dir_bytes_start', 'Run directory start', 'storage_bytes'),
+        ('disk_run_dir_bytes_end', 'Run directory end', 'storage_bytes'), ('disk_run_dir_bytes_growth', 'Run directory growth', 'storage_bytes'),
+        ('disk_usable_bytes_min', 'Minimum free disk', 'storage_bytes'), ('disk_sample_count', 'Disk samples', 1),
         ('disk_observation_span_ms', 'Observed span ms', 1)])
 
 
@@ -208,6 +226,22 @@ PHASE_COLUMNS = [('run_id', 'Run'), ('phase', 'Phase'), ('metric', 'Metric'),
                  ('unit', 'Unit'), ('avg', 'Weighted mean'), ('max', 'Peak'),
                  ('coverage_ms', 'Coverage ms'), ('sample_count', 'Samples')]
 
+CPU_PEAK_COLUMNS = [('run_id', 'Run'), ('metric', 'Metric'), ('peak_window_ms', 'CPU peak window ms'),
+                    ('raw_interval_max', 'Raw CPU interval max'), ('peak_sample_count', 'Complete CPU windows'),
+                    ('peak_coverage_ms', 'CPU peak coverage ms'),
+                    ('peak_incomplete_duration_ms', 'Incomplete CPU duration ms'), ('peak_aggregation', 'Peak method')]
+
+
+def cpu_peak_rows(runs):
+    result = []
+    for run in runs:
+        for key, label in (('cpu_process_pct_total', 'CPU % / all active cores'),
+                           ('cpu_process_pct_single_core', 'CPU % / one core')):
+            metric = run.get('resource_peak_provenance', {}).get(key, {})
+            if metric:
+                result.append({'run_id': run['run_id'], 'metric': label, **metric})
+    return result
+
 
 def phase_resource_rows(runs):
     definitions = [('cpu_process_pct_total', 'Process CPU / all active cores', '%', 1),
@@ -228,5 +262,7 @@ def phase_resource_rows(runs):
                 result.append({'run_id': run['run_id'], 'phase': phase, 'metric': label,
                                'unit': unit, 'avg': metric.get('avg') / scale if finite(metric.get('avg')) else None,
                                'max': metric.get('max') / scale if finite(metric.get('max')) else None,
+                               **{field: metric.get(field) for field in
+                                  ('peak_window_ms', 'raw_interval_max', 'peak_sample_count', 'peak_coverage_ms')},
                                'coverage_ms': metric.get('coverage_ms'), 'sample_count': metric.get('sample_count')})
     return result

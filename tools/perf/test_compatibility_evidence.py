@@ -48,7 +48,7 @@ class CompatibilityEvidenceTests(unittest.TestCase):
         for key in ('groups', 'runs', 'report_status', 'run_report_status', 'excluded'):
             self.assertEqual(original[key], result[key])
         evidence = result['compatibility'][0]
-        self.assertEqual(evidence['counts'], dict(passed=1, failed=1, unsupported=1, skipped=1, unknown=0))
+        self.assertEqual(evidence['counts'], dict(passed=1, failed=1, unsupported=1, skipped=1, observed=0, pending=0, unknown=0))
         self.assertEqual(evidence['total'], 4)
         self.assertEqual(evidence['environment_relation'], 'Matching recorded environment')
         self.assertEqual(evidence['matching_run_ids'], ['performance'])

@@ -114,6 +114,10 @@ def android_resource_summary(rows, original, run):
         return result
     metric_keys = ('cpu_process_pct_total', 'cpu_process_pct_single_core', 'memory_pss_kb',
                    'memory_private_dirty_kb', 'memory_java_heap_used_bytes', 'memory_native_heap_allocated_bytes',
+                   'memory_resident_bytes', 'disk_sdk_database_bytes', 'disk_sdk_event_cache_bytes',
+                   'disk_sdk_file_datastore_bytes',
+                   'network_workload_body_bytes_per_sec', 'network_workload_rx_body_bytes_per_sec',
+                   'network_workload_tx_body_bytes_per_sec',
                    'thread_count', 'fd_count', 'network_uid_rx_bytes_per_sec', 'network_uid_tx_bytes_per_sec',
                    'network_total_rx_bytes_per_sec', 'network_total_tx_bytes_per_sec')
     def aggregate(samples, existing):

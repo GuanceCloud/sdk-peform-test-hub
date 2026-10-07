@@ -7,10 +7,14 @@ process.stdin.on('end', function () {
   try {
     var request = JSON.parse(input);
     var metrics;
-    if (request.operation === 'uploaded_events') {
+    if (request.operation === 'compatibility_cases') {
+      metrics = {report: core.compatibilityCases(request.rows)};
+    } else if (request.operation === 'uploaded_events') {
       metrics = {report: core.uploadedEvents(request.input)};
     } else if (request.operation === 'weighted_metrics') {
       metrics = core.weightedMetrics(request.rows, request.keys);
+    } else if (request.operation === 'cpu_timeline') {
+      metrics = core.cpuTimeline(request.rows, request.keys);
     } else if (request.operation === 'frame_timings') {
       metrics = core.frameTimings(request.cases);
     } else if (request.operation === 'duration_statistics') {
@@ -27,6 +31,8 @@ process.stdin.on('end', function () {
       metrics = core.workloadThroughput(request.cases);
     } else if (request.operation === 'report_status') {
       metrics = {report: core.reportStatus(request.input)};
+    } else if (request.operation === 'report_assessment') {
+      metrics = {report: core.reportAssessment(request.input)};
     } else if (request.operation === 'evaluate_acceptance') {
       metrics = {report: core.evaluateAcceptance(request.input)};
     } else if (request.operation === 'contract_pair_reasons') {

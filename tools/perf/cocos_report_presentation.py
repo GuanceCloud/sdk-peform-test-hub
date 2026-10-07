@@ -178,7 +178,8 @@ def frame_timeline_grid(rows):
                                        ('created_nodes', 'Nodes created', '#2563eb', 1),
                                        ('destroyed_nodes', 'Nodes destroyed', '#be123c', 1)], SCENE_NOTE),
     ]
-    return chart_grid([chart(spec, rows, timeline=True) for spec in specs])
+    return chart_grid([chart(spec, rows, timeline=True) for spec in specs
+                       if not any(item['key'].startswith('network_') for item in spec['series'])])
 
 
 def render_specs(specs):

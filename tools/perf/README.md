@@ -1,5 +1,49 @@
 # Shared performance runner
 
+## Selecting the report entry point
+
+Use maintained shared generators for current reports; treat saved HTML/DOCX as
+versioned outputs, not as live views of the working tree.
+
+| Task | Maintained entry | Evidence and limit |
+| --- | --- | --- |
+| One raw run or linked baseline | `generate_report.py` | Eight-section HTML and `report_summary.json`; generate in a documented copy because this entry writes beside its input. |
+| Baseline/Light or repeated matrix | `generate_matrix_report.py --matrix <source-matrix.json> --output <new-ignored-dir>` | HTML and `matrix_summary.json`; recorded run IDs and baseline links determine pairing. |
+| Word for the same matrix | `generate_word_report.py --matrix <same-source-matrix.json> --output <new-ignored-dir>/report.docx` | DOCX and `.analysis.json`; use the same language, acceptance policy and assessment scope as HTML. |
+| Native iOS network evidence | `generate_ios_network_report.py` | Specialized HTML/JSON with the same compact application-traffic projection; no substitute for missing process observations. |
+
+See [entry points and remaining limits](#report-entry-points-and-remaining-limits)
+for direct Android dispatch, native App exports and explicit historical fallbacks.
+Regenerate from preserved raw inputs into a new ignored bundle. Its index/manifest
+must identify source matrix/run IDs, generator commit plus working-tree hashes,
+generation options, output paths and validation. Choose primary runs by recorded
+execution identity, not report mtime or a directory named `preview`. Link the
+verified bundle explicitly during a review; older generated reports keep their
+historical status. A current report does not establish SDK performance acceptance.
+
+## Capacity display units
+
+Storage charts choose a shared decimal B/KB/MB/GB/TB unit from the largest valid
+absolute value in the chart. Disk evidence tables and Word rows use the same
+1000-based family, preserving signed growth and unavailable observations.
+Memory charts retain binary B/KiB/MiB/GiB/TiB units with 1024-based conversion.
+Chart axes, legends and point tooltips use the selected display unit. Traffic
+retains decimal units and `/s` for rates. Raw byte values, metric identifiers,
+statistics and assessment thresholds remain unchanged.
+
+## Diagnostic network timeline semantics
+
+Retained diagnostic or historical network-rate timelines use the same
+duration-weighted measured means as resource summaries. Current shared rendered
+reports use application totals and bandwidth instead of network detail timelines. A short terminal interval with no completed workload request
+remains a genuine zero point on the curve; it does not represent the run's rate.
+Missing observations break the curve. Concatenated multi-run rate series show
+labels only, while cumulative-counter legends identify the last observed count.
+Workload HTTP includes SDK-added Trace headers and excludes independent SDK
+uploads. Total process traffic and SDK transport bodies retain their separate
+scopes, collection windows and evidence. Traffic labels use decimal KB/MB/GB;
+raw calculations remain in bytes.
+
 ## Publishing reports to the OSS viewing site
 
 Use the maintained publisher for a generated, self-contained `matrix_report.html`
@@ -107,13 +151,23 @@ For an explicitly local SDK transport diagnostic, run
 `python3 tools/perf/http_fixture.py --port 18767 --output <ignored-result-directory>/receipts.jsonl`
 and supply `FT_PERF_DATAKIT_URL=http://127.0.0.1:18767` with a test RUM app ID;
 unset Dataway URL and token variables in that process. This opt-in collector
-does not replace the configured real endpoint in normal runs. Replay resource
+does not replace the configured real endpoint in normal runs. The collector reads
+complete bounded Content-Length or chunked request framing before acknowledging
+a body, including SDK streaming compression. Receipt byte counts retain the
+compressed body size and exclude transfer framing. Compressed Replay check JSON
+is decoded only for the response; bodies and asset identifiers are never logged.
+Malformed/ambiguous framing and bodies above 16 MiB are rejected. Replay resource
 checks return `content` mappings with every requested image marked absent, so
 the SDK sends the image bodies before retiring its batches. Receipts retain
 operation/count/byte metadata only, not images or resource identifiers. HTTP
 receipt and queue drainage establish local transport behavior, not backend
-ingestion or playable server-side Replay. Stop the collector after the uploader
-settles. Validate its protocol with
+ingestion or playable server-side Replay. On the Android emulator, an opt-in
+loopback SDK receiver can use `http://10.0.2.2:<host-port>` with
+`FT_PERF_DATAKIT_URL`; leave Dataway URL/token unset and keep its HTTP listener bound to host `127.0.0.1`.
+This leaves only the workload's ADB reverse mapping and was verified as a
+workaround for an ADB 37 abort with two reverse destinations. It is specific to
+emulator host routing and does not establish physical-device connectivity.
+Stop the collector after the uploader settles. Validate its protocol with
 `python3 -m unittest discover -s tools/perf -p test_http_fixture.py`.
 
 | Argument | Meaning |
@@ -270,6 +324,24 @@ installed, updated host. Results are pulled by an exact generated launch ID to
 the app running and prints the exact remote directory for later collection.
 Fresh-install and automatic resume are not yet implemented for this adapter.
 
+For Android tail diagnosis, add `--sample-timings`. This opt-in diagnostic sends
+`diagnostic_sample_timings=true` and records `config.android_diagnostics.sample_timings`.
+Baseline comparisons reject different or invalid sample-timing flags. Historical
+exports without this opt-in field are treated as having sample timings disabled.
+It buffers up to 10,000 records per phase in memory and exports
+`sample-timings.jsonl` after the phase completion boundary; it does not write JSON
+on measured callbacks. Records identify sample index, producer, explicit Log /
+Action / Error calls, HTTP callback/body completion and HTTP accounting time on
+the same monotonic clock. `sample_timing_evidence` declares omissions and scope.
+An optional diagnostic watchdog captures one caller stack when a synthetic SDK
+Error call is still active after 30 ms. Stack inspection is itself diagnostic
+overhead; retain the separate run identity and do not use it as an acceptance run.
+Automatic SDK HTTP instrumentation remains inside HTTP timing. These diagnostic
+observations do not replace common summary metrics or establish delivery. Resource
+samples retain probe start/duration on that clock for temporal correlation; overlap
+alone does not establish causation. Keep a diagnostic run's identity separate and
+retest original conditions after any repair.
+
 The direct Android Word command uses the shared eight-section model for runs
 with a platform marker. `--legacy-layout` or a custom `--template` selects the
 historical fixed-template renderer; unversioned exports use it automatically.
@@ -383,41 +455,44 @@ retains metric-specific samples and coverage. Missing or insufficient coverage
 does not become zero. Historical heap capacity fields are not relabeled as usage.
 Native in-app renderers are not migrated by this generator change.
 
-The iOS matrix HTML displays observed workload HTTP RX/TX for every exact
-configuration, using the normalized per-run duration-weighted rates and repeated-run
-medians. These observations remain visible when baseline comparisons are unavailable.
-Positional directories do not establish baseline links. Use recorded links or a
-`--matrix` manifest with `baseline_run_id` to request pairing; shared eligibility
-checks still apply. Light and medium require controls at their respective workload
-rates. Unavailable comparisons show their reasons instead of empty matched-pair
-charts. Workload HTTP traffic excludes SDK uploads; missing SDK transport byte
-measurements cannot be recovered by merging reports or substituting device traffic.
-Likewise, iOS CPU/memory and runtime-handle delta panels show an explicit
-unavailability message when all paired metrics are missing. Observed resource
-values remain in the core charts and expandable metric evidence; they are not
-relabeled as SDK overhead and do not bypass baseline eligibility.
+The native iOS comparison aliases for footprint, threads, file descriptors and
+workload network peaks now use the same median of per-run measured maxima as
+the shared charts. The maximum across repetitions remains in `statistics.max`.
+Weighted means accumulate deviations from an observed value so constant byte
+counters stay exactly constant. FPS annotations use relative percent, while
+absolute CPU differences use percentage points. Relative changes below 0.01%
+are shown as a display bound; normalized evidence retains their exact values.
+SQLite charts measure existing files, including retained cache when storage was
+not reset; a baseline with SDK initialization disabled can still have those files.
+Primary iOS CPU timelines now use the shared complete-window calculation at the
+recorded cadence, including short boundary samples by duration. Incomplete windows
+and uncovered intervals remain gaps. Overlay windows relative to each run's first
+measured interval start. The shared overlay legend shows duration-weighted means;
+native concatenated timelines use series labels with per-run statistics in evidence.
+Historical records without window timing retain an explicit legacy label. Raw
+samples, measured means, summary peaks and acceptance thresholds are preserved.
 
-HTML charts use two equal columns on viewports wider than 1000 px, including
-Cocos comparisons and the matrix scenario comparison. Narrow screens use one
-column; an unpaired chart keeps its half-width slot on desktop. Compact SVG
-canvases keep axis labels legible, and dense plots scroll within their cards.
-The matrix scenario comparison places total network and SDK HTTP body traffic
-in one chart with a shared left byte axis. Android uses application UID TX + RX;
-iOS native integrates recorded physical-interface rates, and Cocos iOS derives
-intervals from contiguous physical-interface snapshots. iOS device totals include
-other applications and are labeled explicitly. Available process observations
-use a separate process scope; missing process intervals never use device values.
-The shared model adds `metrics.network_total` and `network_rate`, preserving
-historical `uid` fields as Android evidence. Raw artifacts remain unchanged.
-Each SDK case includes a signed total-network delta against its validated paired
-baseline only for complete observations with the same scope. Missing pairs,
-partial observations and scope mismatches give N/A. Device differences are not
-isolated SDK overhead. HTML and Word consume the same totals, scope and delta.
-This mapping covers shared single/matrix HTML and Word, plus Android entry points
-using the shared projection. Native in-app exports have not adopted this chart;
-this change does not certify those exports or older generated reports. Summary-only
-iOS exports without interval evidence retain N/A; workload/SDK bytes are not used
-as a replacement. Regenerate from retained raw samples to populate this chart.
+Workload HTTP RX/TX remains a diagnostic observation in companion JSON, with
+recorded scope, duration-weighted rates and repeated-run medians. It includes SDK
+Trace headers and excludes independent SDK uploads. Rendered shared reports use
+total application traffic and average/peak bandwidth instead of this breakdown.
+Positional directories do not establish baseline links. Use recorded links or a
+`--matrix` manifest with `baseline_run_id`; shared eligibility checks still apply.
+Light and medium require controls at their respective workload rates. Missing
+comparisons explain their reasons; observed resource values do not become SDK
+overhead merely because a baseline is unavailable.
+
+HTML charts use two equal columns above 1000 px and one column on narrow screens.
+The network comparison shows total application traffic and its eligible signed
+baseline difference, with average/peak application bandwidth in a separate chart.
+Android UID and validated iOS process counters retain their distinct scopes.
+Device/host interface totals, workload bytes and SDK bodies cannot fill missing
+application totals. Partial observations and scope mismatches retain N/A paired
+differences. HTML and Word consume the same case projection and normalized facts;
+diagnostic channel/phase evidence remains in raw artifacts and companion JSON.
+Native in-app and explicit legacy layouts retain their documented presentation
+limits; use maintained shared regeneration for the current compact comparison.
+This does not certify native exports or older generated reports.
 Matrix charts and summary tables use `C1 baseline`, `C2 sdk_light`, and the same
 short label pattern for further cases. The opening configuration overview maps
 those labels to load, phase durations, threads, Replay state, and source case IDs;
@@ -430,6 +505,13 @@ counts and min/max for each metric; partial subtotals retain their marker, and
 missing observations are excluded without becoming zero. Individual runs remain
 in a separate evidence table in manifest order. HTML and Word use this same
 grouped projection, including scope checks and missing/partial states.
+The iOS network report also consumes this shared traffic projection when source
+diagnostics or process counters exist. `sdk_upload_bytes` is a compatibility
+alias for complete SDK HTTP body TX + RX observations in the recorded measured
+or measurement-through-drain window, excluding warmup. Its observation object
+retains partial subtotals and coverage; partial totals do not fill this alias.
+`combined_app_network_bytes` requires complete process or application UID
+observations. Proxy availability is independent of diagnostics availability.
 Matrix HTML follows a chart-first reading path: resource/traffic comparisons,
 throughput/duration, then measured-phase timelines in Core Performance. Identical
 displayed environments share one card, while configuration and statistical groups
@@ -447,9 +529,8 @@ These layouts and labels are implemented in the maintained shared generators,
 not in a saved HTML file. Android, native iOS, and Cocos matrix runs invoke
 `tools/perf/generate_matrix_report.py`; future reports from those entry points
 use the same stress, common resource, traffic-unit, case-label, and overlaid
-measured-phase timeline components. iOS workload HTTP and Cocos frame/scene
-observations remain additional scoped metrics, with Cocos frame charts in
-Specialized Results. Existing report files
+measured-phase timeline components. iOS workload HTTP remains diagnostic evidence; Cocos frame/scene
+observations retain their framework-specific scope in Specialized Results. Existing report files
 remain historical snapshots until explicitly regenerated. A platform can omit
 a chart when it has no corresponding measurement, but missing values retain
 the shared N/A semantics and its exact configuration remains in the overview.
@@ -473,7 +554,17 @@ must not be used for performance acceptance.
 
 Measured resource averages, peaks, valid-sample counts and coverage, plus
 repeated-run median/min/max/count statistics, now use the same `report_core.js`
-calculation in the host reports and iOS offline App. Measured frame windows,
+calculation in the host reports and iOS offline App. For timed native iOS CPU,
+`cpu_peak_window_ms` selects `fixed_duration_windows_v1`: integrate the recorded
+interval-average values into complete windows at the configured sampling cadence,
+then take each run's peak and the median of run peaks. Historical iOS exports can
+supply that cadence through `run.json`'s recorded measurement configuration;
+adapters add it in memory without changing raw files. CPU means keep all valid
+intervals. Evidence preserves raw interval maxima, peak-window size, complete
+window count/coverage and incomplete duration. CPU timelines retain the raw
+interval averages, so short boundary spikes can differ from window peaks.
+Untimed legacy samples keep an explicitly labeled interval maximum.
+Measured frame windows,
 render callback FPS, slow-frame ratio and merged nearest-rank P95/P99 frame
 intervals also use this source in host reports, Cocos frame charts and the
 active iOS App comparison report. Scoped sample, SDK call-group and HTTP
@@ -576,7 +667,11 @@ probe that is unreadable leaves backlog and delivery unverified; drain timeout
 alone is not evidence of an HTTP upload failure. The shared report core marks
 delivery `confirmed` when matching run evidence records SDK upload success and
 complete queue settlement with no rejection or discard. Validated v3/v4 boundaries
-and identity-verified v4 recovery are supported. Queue emptiness alone, workload
+and identity-verified v4 recovery are supported. Historical native iOS schema-3
+exports pinned to `1.6.8-alpha.8` may encode the unblocked v4 flag as numeric zero;
+readers recognize that producer-specific false value while retaining every
+identity, policy, queue and transport check. New native exports use JSON booleans.
+Queue emptiness alone, workload
 HTTP success, and unverified status claims remain insufficient. Backend ingestion
 receipts are not required. Historical summaries remain unchanged; their evidence
 is evaluated during report generation. Performance acceptance still requires its
@@ -664,8 +759,45 @@ the declared delivery policy
 and strict comparison eligibility where applicable. An observed repeat range
 entirely on the passing or failing side of a bound yields that result; a range
 crossing the bound remains inconclusive. `report_status` consumes this shared
-evaluation. Matrix HTML and shared Word accept `--acceptance-profile <json>`;
-without it they evaluate no acceptance rules. The file must contain
+evaluation. Matrix HTML and shared Word automatically resolve the maintained
+project defaults when invoked through their CLIs. Preserved-storage native/Cocos
+comparison runners use the same defaults for their automatic matrix reports.
+No threshold input, device-tier
+guess or internal group ID is required. `--acceptance-policy none` explicitly
+retains data-only reporting. An explicit `--acceptance-profile <json>` overrides
+the defaults; it cannot be combined with `--acceptance-policy none`.
+
+The primary report result defaults to `--assessment-scope engineering`. It gives
+`pass`, `fail`, or `inconclusive` for the declared engineering thresholds in the
+recorded environment, including simulator runs. It uses the same evaluated metric
+rules, definitions, independent repetitions, per-run coverage, declared delivery
+policy and validated analytical baseline pairs. Missing observations, reused
+baselines, mismatched targets, synthetic or unverified input provenance and ranges
+crossing a limit cannot produce a pass.
+Historical native exports without a synthetic flag can use recorded build hashes,
+process IDs and launch IDs for engineering input provenance; their formal
+non-synthetic acceptance evidence remains unverified.
+The normalized `report_status.verdict` remains the formal acceptance verdict;
+`assessment.engineering_verdict` records the separate engineering result. HTML,
+Word and native presentation use the shared core and show formal physical-device
+acceptance separately. Select `--assessment-scope acceptance` to make the stricter
+formal result primary. Neither scope changes measurements or threshold values.
+
+For an existing actual-run matrix, no manual threshold input is required:
+
+```sh
+python3 tools/perf/generate_matrix_report.py \
+  --matrix perf-results/ios/compare-light/matrix.json \
+  --output perf-results/ios/compare-light-engineering-report \
+  --lang zh --acceptance-policy default --assessment-scope engineering
+```
+
+Use the recorded matrix path from your run. `--cpu-delta-pp`,
+`--memory-delta-mib` and other review-line arguments do not replace acceptance
+profile rules; project defaults or an explicit `--acceptance-profile` supply the
+versioned grading thresholds.
+
+The custom file must contain
 `schema_version: 1`, a `profile_id`, a `version`, a `target` with `platform`,
 `device_tier` and explicit `device_models`, and `cases` keyed by `group_id` from
 the generated `matrix_summary.json`. Each case declares a delivery policy,
@@ -677,12 +809,51 @@ identity in the companion JSON. The target tier is accepted only when the
 recorded model belongs to that profile's explicit model list. A new profile is
 needed if the grouped condition ID changes.
 
-No production acceptance profile or threshold values are configured. The
-current native runs also lack a complete proof chain for fresh-process clean-
-storage isolation and whole-round SDK delivery, so this opt-in path cannot
-certify them as passing. `fixtures/acceptance_rules.json` is synthetic test
-input, never a production threshold profile. The matrix command's numeric
-review lines stay separate from acceptance rules.
+Maintained `android/configs/acceptance-defaults.json`,
+`ios/configs/acceptance-defaults.json` and `cocos/configs/acceptance-defaults.json`
+define version `1.0.0` of the initial project engineering budgets:
+
+| Rule | Default budget |
+| --- | --- |
+| Completed workload throughput / target | At least 95% |
+| Paired all-core process CPU increase | At most 5 percentage points |
+| Paired PSS (Android) or footprint (iOS) increase | At most 20 MiB |
+| Paired render callback FPS change (Cocos) | At least -5% |
+| Evidence | At least three independent rounds; at least 54 seconds covered per round; verified physical Release, clean process/storage and applicable delivery/comparison evidence |
+
+These budgets reuse the project's initial review values. They are a starting
+engineering policy, not an official SDK SLA or a device-calibrated business
+requirement. Baselines are checked for completed throughput; SDK cases add paired
+CPU/memory and applicable frame rules. Required missing metrics are retained as
+inconclusive rules. Issued-count fallback cannot satisfy a completion rule.
+Mixed devices/platforms must be reported separately for default acceptance.
+
+The report resolves the exact recorded device model and every configuration ID.
+HTML saves `resolved_acceptance_profile.json`; Word saves a companion
+`.acceptance-profile.json`. Both analyses retain the policy source, version,
+observations, distinct round identities and coverage. Rule details distinguish
+the observed value's relation to a budget from its evidence-backed verdict.
+For example, a single observed CPU increase over 5 pp prompts repeat testing;
+it does not establish a physical-device performance failure.
+
+Run the usual report command without extra threshold arguments:
+
+```sh
+python3 tools/perf/generate_matrix_report.py --matrix <matrix.json> --output <ignored-report-dir> --lang zh
+python3 tools/perf/generate_word_report.py --matrix <matrix.json> --output <ignored-report-dir>/report.docx --lang zh
+```
+
+Python library calls preserve the historical `acceptance_policy='none'` default;
+pass `acceptance_policy='default'` to `summarize` or `build_analysis` to select the
+same CLI policy. Native in-app exports and specialized single/network reports
+retain their documented scope; regenerate their raw matrix through the shared
+CLI for automatic defaults. Current native runs still lack a complete strict
+evidence chain, so providing a default policy does not certify them as passing.
+`fixtures/acceptance_rules.json` is synthetic test input. Numeric review-line
+options remain separate and cannot silently change acceptance budgets.
+`test_default_acceptance.py` verifies raw-backed automatic pass/fail/overlap,
+paired coverage, distinct baselines, CLI defaults, legacy count rejection and
+HTML/Word model agreement.
 
 Native Android/iOS SDK transport traffic is normalized by `sdk_traffic.py` from
 `sdk_diagnostics.json` and phase snapshots in `stress.jsonl`. The shared
@@ -716,6 +887,16 @@ from `tools/perf` when changing traffic normalization or presentation. These
 fixtures check native Android/iOS and Cocos hosts, including missing, partial,
 and pending traffic, the rendered unit, and HTML/Word model parity.
 No proxy or workload byte count substitutes for a missing diagnostic observation.
+When owned upload-drain boundaries are recorded, primary traffic charts and Word
+overview tables use `lifecycle_scenario_totals`: measurement start through drain
+end, excluding warmup. SDK `lifecycle_windows` difference the original cumulative
+snapshots once, including completions between phase snapshots. The original
+`scenario_totals` remains measured-only evidence. Network counters use the same
+declared window. Missing final PID coverage remains a marked known subtotal and
+cannot produce a paired delta; simulator collection now waits through drain end.
+Historical inputs without drain boundaries retain their explicitly labeled
+measured-only chart. Run `python3 -m unittest test_drain_traffic test_process_network`
+for snapshot, phase, counter reset, partial coverage and collector stop regressions.
 Reports expose normalized identity (`platform: android|ios`, `framework: cocos|native`)
 while preserving raw legacy `platform: cocos` and `native_platform` artifacts.
 When a Cocos export omits `device.simulator`, a matching owned-run `launch.json`
@@ -752,7 +933,7 @@ for versions, raw exports and current report limitations.
 
 For iOS real uploads, `ios/tools/mitmproxy_capture.py` records sanitized external
 HTTP observations while forwarding to Dataway. Import a capture with
-`ios_mitmproxy_evidence.py` and regenerate the HTML report to display tagged
+`ios_mitmproxy_evidence.py` and retain tagged
 traffic, response status, attribution gaps and the incomplete-delivery limit.
 The specialized `generate_ios_network_report.py` also reads imported
 `sdk_proxy_traffic.json` from its matrix run directories. It shows attributable
@@ -802,6 +983,28 @@ existing HTML/Word commands; do not rewrite the original runs to add newer host
 metadata. HTML and Word companion analysis must agree on phase/capture values,
 missingness, pairing and report status.
 
+### Performance assessment presentation
+
+The summary contains one performance conclusion card. It presents the existing
+normalized report status through `report_core.js:reportAssessment`; HTML, Word,
+native iOS and the Android legacy renderer reuse that presentation model.
+Rendering does not reevaluate thresholds or promote an inconclusive verdict.
+
+- No versioned rules/evaluation: neutral presentation, explicit missing rules or
+  evaluation, and the steps needed before performance acceptance can be assessed.
+- Evaluated with unresolved evidence: warning presentation, the specific missing
+  conditions, the recorded rule version, and follow-up evidence requirements.
+- A repeat range crossing a threshold: warning presentation explaining variation.
+  Other unresolved conditions take precedence in the headline.
+- Pass or fail: green or red presentation based on the final shared verdict,
+  with the rule version and source evidence retained.
+
+HTML exposes assessment details and links to metric/source evidence. Word uses
+the same localized headline, status, reasons and next steps. Synthetic acceptance
+fixtures verify these states and must be labeled as previews, never device
+acceptance. `test_report_assessment.py` covers state distinctions, missing evidence,
+localization and rejection of a pass when the parent report is inconclusive.
+
 ### Starting after unfinished uploads
 
 New host-driven performance runs accept `--pending-upload-policy wait|fail|force`. The default
@@ -846,3 +1049,67 @@ comparison while the next launch applies the selected policy. General comparison
 checkpoint resume and a destructive reset command are not introduced by this
 policy; after a stopped comparison, use a new output directory. Native manual UI
 starts retain their own lifecycle restrictions; these options are host CLI controls.
+
+
+### Verified review annotations
+
+Matrix HTML and Word accept the same optional `--review-context <file.json>`.
+The version-1 context declares the exact report run IDs, SHA-256 identities of
+source files, and bilingual table blocks assigned to the existing eight sections.
+Source drift, mismatched run identity, unknown sections and malformed tables fail
+generation. HTML and Word preserve the same `review_context` in their companion
+JSON and render its tables in both supported languages. Review annotations never
+override raw measurements, comparison eligibility, thresholds or verdicts.
+They can record cross-platform scope differences, observed zero/missing/not-
+applicable examples, excluded attempts, diagnostic findings and unresolved gates.
+Source hashes verify identity, not the truth of arbitrary narrative; review the
+annotations against their cited evidence before using them.
+
+### Native Android/iOS additive collection alignment
+
+Native resource adapters share `memory_resident_bytes` and
+`disk_sdk_database_bytes`, preserving platform-specific PSS/footprint/heap IDs and
+existing acceptance thresholds. RSS means resident pages, not footprint or PSS;
+Android VmRSS is an approximate kernel counter. Database occupancy covers SDK
+SQLite plus WAL/SHM/journal logical file sizes, not Replay, FileDataStore payloads
+or memory queues. Measured resource means use valid-duration weighting; historical
+runs without these fields stay unavailable.
+
+`disk_sdk_event_cache_bytes` is the common SDK event-cache occupancy metric:
+Android counts its pinned FileDataStore tree plus SQLite/sidecars; iOS counts
+SQLite/sidecars. Retained files, event aggregates/history and storage metadata
+count even in SDK-off baselines. Replay files, host outputs, memory queues and
+cumulative I/O do not count. Preserve the SQLite-only component as
+`disk_sdk_database_bytes` and Android's file component as
+`disk_sdk_file_datastore_bytes`. Raw `sdk_event_cache_files` records storage types
+and non-atomic component snapshots. Missing or scan-budget-exceeded observations
+remain N/A with coverage; old exports are not backfilled from SQLite or write
+counters. Measured duration weighting and per-run sampled peaks use the common
+report core; HTML, Word and native iOS timelines use the same metric definition.
+
+Both native frame collectors feed `report_core.js::frameTimings`: callback FPS
+uses summed foreground callback intervals, P95/P99 use nearest rank, and slow
+intervals exceed 25 ms. Android follows display cadence; iOS requests 60
+callbacks/s. Source and cadence remain explicit, and callback observations do
+not imply presented frames or Replay recording FPS.
+
+Workload HTTP encoded bodies use `network_workload_{rx,tx}_body_bytes` counters
+and `network_workload_{rx,tx}_body_bytes_per_sec` rates, with combined
+`network_workload_body_bytes_per_sec`. Android OkHttp callbacks observe encoded
+network bodies; iOS transaction metrics also expose header components. Android
+header-plus-body totals remain unavailable. Rates count completed metric receipts
+at both bounds and require no new missing observation. Pending requests and their
+bytes are excluded; Android records their counts separately. Originating phases are preserved,
+SDK uploads excluded, and genuine zero body bytes retained. These metrics are
+available in raw/companion report evidence; primary network presentation continues
+to show application UID/PID traffic and SDK channel bodies only. Device-wide
+traffic cannot fill missing application traffic.
+
+`report_core.js::compatibilityCases` owns common probe identities, criteria,
+status meanings and evidence scopes for host HTML/Word and native iOS reports.
+Contract-version-1 common hosts skip disabled APIs, fail exceptions and require
+nonempty Trace headers. Synthetic manual-resource probes are separate from
+automatic HTTP probes. Legacy console Log and automatic-resource cases retain
+their original identities and status, and do not acquire public-API proof.
+Observed/pending cases retain those statuses. Each API/module case has unknown
+delivery status: use separate upload evidence rather than inferring ingestion.

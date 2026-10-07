@@ -11,9 +11,104 @@ from portable_report_core import (weighted_metrics, frame_timings, duration_stat
                                   contract_pair_reasons, strict_pair_prerequisites,
                                   pair_identity_reasons, pair_workload_reasons, pair_context_reasons,
                                   replay_pair_reasons)
+from portable_report_core import cpu_timeline
 
 
 class PortableReportCoreTests(unittest.TestCase):
+    def test_cpu_timeline_matches_peak_windows_and_keeps_incomplete_tail_missing(self):
+        rows = [{'phase': 'measured', 'elapsed_ms': end, 'sample_interval_ms': dt,
+                 'cpu_peak_window_ms': 1000, 'cpu_process_pct_total': value}
+                for end, dt, value in ((10995, 995, 5), (11995, 1000, 10), (12005, 10, 1000))]
+        original = json.dumps(rows)
+        view = cpu_timeline(rows, ['cpu_process_pct_total'])['cpu_process_pct_total']
+        stats = weighted_metrics(rows, ['cpu_process_pct_total'])['cpu_process_pct_total']
+        self.assertEqual(view['window_origin_ms'], 10000)
+        self.assertEqual([point['value'] for point in view['samples']], [5.025, 14.95, None])
+        self.assertEqual({key: value for key, value in view.items() if key not in ('samples', 'window_origin_ms')}, stats)
+        self.assertEqual(json.dumps(rows), original)
+
+    def test_cpu_timeline_preserves_gaps_and_legacy_timing(self):
+        rows = [{'phase': 'measured', 'elapsed_ms': end, 'sample_interval_ms': 1000,
+                 'cpu_peak_window_ms': 1000, 'cpu_process_pct_total': value}
+                for end, value in ((1000, 1), (2000, None), (3000, 3))]
+        view = cpu_timeline(rows, ['cpu_process_pct_total'])['cpu_process_pct_total']
+        self.assertEqual([point['value'] for point in view['samples']], [1, None, 3])
+        rows = [dict(row) for row in rows]
+        for row in rows:
+            row.pop('cpu_peak_window_ms')
+        view = cpu_timeline(rows, ['cpu_process_pct_total'])['cpu_process_pct_total']
+        self.assertEqual(view['peak_aggregation'], 'legacy_interval_max')
+        self.assertIsNone(view['window_origin_ms'])
+        self.assertEqual([point['value'] for point in view['samples']], [1, None, 3])
+
+    def test_cpu_timeline_does_not_fall_back_on_invalid_recorded_windows(self):
+        rows = [{'phase': 'measured', 'elapsed_ms': 500, 'sample_interval_ms': 500,
+                 'cpu_peak_window_ms': 1000, 'cpu_process_pct_total': 80}]
+        view = cpu_timeline(rows, ['cpu_process_pct_total'])['cpu_process_pct_total']
+        self.assertEqual([point['value'] for point in view['samples']], [None])
+        rows[0]['elapsed_ms'] = None
+        view = cpu_timeline(rows, ['cpu_process_pct_total'])['cpu_process_pct_total']
+        self.assertEqual(view['samples'], [])
+        self.assertEqual(view['peak_aggregation'], 'fixed_duration_windows_v1')
+
+    def test_constant_weighted_byte_counter_is_exact_and_small_changes_survive(self):
+        rows = [{'phase': 'measured', 'sample_interval_ms': interval,
+                 'disk_sdk_database_bytes': 12951552}
+                for interval in (997.331, 1000.773, 1001.119, 2.177) * 15]
+        actual = weighted_metrics(rows, ('disk_sdk_database_bytes',))
+        self.assertEqual(actual['disk_sdk_database_bytes']['avg'], 12951552)
+        rows[-1]['disk_sdk_database_bytes'] += 1
+        changed = weighted_metrics(rows, ('disk_sdk_database_bytes',))
+        expected = 12951552 + 2.177 / sum(row['sample_interval_ms'] for row in rows)
+        self.assertEqual(changed['disk_sdk_database_bytes']['avg'], expected)
+        self.assertGreater(changed['disk_sdk_database_bytes']['avg'], 12951552)
+
+    def test_cpu_peaks_integrate_boundary_samples_into_equal_duration_windows(self):
+        rows = [{'phase': 'measured', 'elapsed_ms': end, 'sample_interval_ms': dt,
+                 'cpu_peak_window_ms': 1000, 'cpu_process_pct_total': value,
+                 'cpu_process_pct_single_core': value * 10, 'memory_phys_footprint_bytes': value}
+                for end, dt, value in ((10995, 995, 5), (11995, 1000, 10), (12005, 10, 1000))]
+        actual = weighted_metrics(rows, ('cpu_process_pct_total', 'cpu_process_pct_single_core',
+                                        'memory_phys_footprint_bytes'))
+        cpu = actual['cpu_process_pct_total']
+        self.assertAlmostEqual(cpu['max'], 14.95)
+        self.assertEqual(cpu['raw_interval_max'], 1000)
+        self.assertEqual(cpu['peak_window_ms'], 1000)
+        self.assertEqual(cpu['peak_sample_count'], 2)
+        self.assertEqual(cpu['peak_coverage_ms'], 2000)
+        self.assertEqual(cpu['peak_incomplete_duration_ms'], 5)
+        self.assertAlmostEqual(cpu['avg'], 24975 / 2005)
+        self.assertAlmostEqual(actual['cpu_process_pct_single_core']['max'], 149.5)
+        self.assertEqual(actual['memory_phys_footprint_bytes']['max'], 1000)
+
+    def test_cpu_peaks_keep_valid_high_windows_and_do_not_fill_gaps(self):
+        rows = [{'phase': 'measured', 'elapsed_ms': end, 'sample_interval_ms': dt,
+                 'cpu_peak_window_ms': 1000, 'cpu_process_pct_total': value}
+                for end, dt, value in ((1000, 1000, 80), (2000, 1000, None), (3000, 1000, 20),
+                                       (3010, 10, 999))]
+        cpu = weighted_metrics(rows, ('cpu_process_pct_total',))['cpu_process_pct_total']
+        self.assertEqual(cpu['max'], 80)
+        self.assertEqual(cpu['peak_sample_count'], 2)
+        self.assertEqual(cpu['raw_interval_max'], 999)
+        self.assertEqual(cpu['coverage_ms'], 2010)
+        rows[-1]['elapsed_ms'] = 3005
+        cpu = weighted_metrics(rows, ('cpu_process_pct_total',))['cpu_process_pct_total']
+        self.assertIsNone(cpu['max'])
+        self.assertIn('Overlapping', cpu['peak_availability_reason'])
+
+    def test_cpu_partial_window_has_no_peak_and_untimed_history_stays_explicit(self):
+        row = {'phase': 'measured', 'elapsed_ms': 10, 'sample_interval_ms': 10,
+               'cpu_peak_window_ms': 1000, 'cpu_process_pct_total': 70}
+        cpu = weighted_metrics([row], ('cpu_process_pct_total',))['cpu_process_pct_total']
+        self.assertIsNone(cpu['max'])
+        self.assertEqual(cpu['avg'], 70)
+        self.assertEqual(cpu['raw_interval_max'], 70)
+        self.assertIn('No complete', cpu['peak_availability_reason'])
+        del row['cpu_peak_window_ms']
+        cpu = weighted_metrics([row], ('cpu_process_pct_total',))['cpu_process_pct_total']
+        self.assertEqual(cpu['max'], 70)
+        self.assertEqual(cpu['peak_aggregation'], 'legacy_interval_max')
+
     def test_weighted_resources_preserve_missing_zero_and_phase(self):
         fixture = json.loads((Path(__file__).parent / 'fixtures/resource_weighted.json').read_text())
         result = weighted_metrics(fixture['rows'], fixture['keys'])
@@ -163,6 +258,32 @@ class PortableReportCoreTests(unittest.TestCase):
         with patch('portable_report_core.invoke', return_value={'run': {}}) as invoke:
             status_dimensions({'run': item})
         self.assertNotIn('private-status-marker', json.dumps(invoke.call_args.args[0]))
+
+    def test_known_ios_boxed_false_matches_native_core_without_upgrading_acceptance(self):
+        from portable_report_core import invoke
+        fixture = json.loads((Path(__file__).parent / 'fixtures/status_dimensions.json').read_text())
+        source = copy.deepcopy(fixture['cases']['transport_confirmed'])
+        source['run'].update(platform='ios', schema_version=3, sdk_version='1.6.8-alpha.8')
+        boundary = source['summary']['upload_completion']
+        boundary['next_round_blocked'] = 0
+        queues = boundary['queue_snapshot']
+        queues['database_record_count'] = queues.pop('storage_record_count')
+        queues['http_400_count'] = 0
+        cases = {'known': source}
+        for key, value in (('platform', 'android'), ('schema_version', 2), ('sdk_version', 'unknown')):
+            item = copy.deepcopy(source); item['run'][key] = value
+            cases[key] = item
+        for key, value in (('inflight_request_count', 1), ('upload_rejected_count', 1),
+                           ('http_400_count', 1), ('upload_success_count', 0)):
+            item = copy.deepcopy(source); item['summary']['upload_completion']['queue_snapshot'][key] = value
+            cases[key] = item
+        original = copy.deepcopy(cases)
+        statuses = status_dimensions(cases)
+        self.assertEqual(statuses, invoke({'operation': 'status_dimensions', 'cases': cases}, cases))
+        self.assertEqual(cases, original)
+        self.assertEqual(statuses['known']['delivery'], 'confirmed')
+        self.assertTrue(all(row['delivery'] == 'unknown' for name, row in statuses.items() if name != 'known'))
+        self.assertTrue(all(row['verdict'] == 'inconclusive' for row in statuses.values()))
 
     def test_parent_status_adapter_sends_only_normalized_statuses(self):
         case = {'execution': 'completed', 'measurement': 'valid', 'delivery': 'not_required',
@@ -328,6 +449,32 @@ class PortableReportCoreTests(unittest.TestCase):
         actual = pair_workload_reasons(fixture['pairs'])
         for case_id, expected in fixture['expected'].items():
             self.assertEqual(actual[case_id], expected)
+
+    def test_pair_workload_matches_sample_timing_instrumentation(self):
+        fixture = json.loads((Path(__file__).parent / 'fixtures/pair_workload.json').read_text())
+        for current, reference, expected in [
+                (True, False, ['Different Android diagnostic sample timing flag']),
+                (False, True, ['Different Android diagnostic sample timing flag']),
+                (True, None, ['Different Android diagnostic sample timing flag']),
+                (False, None, []), (True, True, []), (False, False, []),
+                ('false', False, ['Invalid Android diagnostic sample timing flag']),
+                (0, False, ['Invalid Android diagnostic sample timing flag'])]:
+            with self.subTest(current=current, reference=reference):
+                pair = copy.deepcopy(fixture['pairs']['matching'])
+                for side, value in [('current', current), ('reference', reference)]:
+                    if value is not None:
+                        pair[side]['run']['config']['android_diagnostics'] = {'sample_timings': value}
+                self.assertEqual(pair_workload_reasons({'pair': pair})['pair']['reasons'], expected)
+
+    def test_pair_workload_adapter_omits_other_diagnostic_fields(self):
+        pair = {'kind': 'sdk_total', 'current': {'run': {'config': {'android_diagnostics': {
+            'sample_timings': True, 'private': 'private-diagnostic-marker'}}}}, 'reference': {}}
+        with patch('portable_report_core.invoke', return_value={'pair': {'reasons': []}}) as invoke:
+            pair_workload_reasons({'pair': pair})
+        request = invoke.call_args.args[0]
+        self.assertEqual(request['pairs']['pair']['current']['run']['config']['android_diagnostics'],
+                         {'sample_timings': True})
+        self.assertNotIn('private-diagnostic-marker', json.dumps(request))
 
     def test_pair_workload_adapter_hides_http_identity_and_rejects_nonfinite(self):
         pair = {'kind': 'sdk_total', 'current': {'run': {'config': {'rate_per_second': float('nan'),

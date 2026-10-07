@@ -2,6 +2,7 @@
 import csv
 import errno
 import json
+import math
 import os
 from pathlib import Path
 import pty
@@ -10,6 +11,15 @@ import shutil
 import subprocess
 import threading
 import time
+
+
+def collection_end_ms(events, run_id=None):
+    """Keep the subscription alive through the last completed drain boundary."""
+    return max((event['time_ms'] for event in events
+                if event.get('phase') in ('complete', 'drain_complete')
+                and (run_id is None or event.get('run_id', run_id) == run_id)
+                and type(event.get('time_ms')) in (int, float)
+                and math.isfinite(event['time_ms']) and event['time_ms'] >= 0), default=None)
 
 
 def parse_counter(line, pid, columns):

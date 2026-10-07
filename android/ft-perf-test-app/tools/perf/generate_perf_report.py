@@ -17,7 +17,8 @@ from sdk_traffic import (load_sdk_traffic, render_html as sdk_traffic_html,
 from report_presentation import sdk_traffic_charts
 from measurement_contract import android_resource_summary, contract, duration_statistics, status_dimensions, GENERATOR_VERSION
 from report_assets.svg_charts import build_grouped_bar_chart, build_time_series_chart, metric_card
-from report_presentation import status_cards, sdk_version_entries
+from report_presentation import assessment_card, status_cards, sdk_version_entries
+from portable_report_core import report_status
 from report_sections import assemble_sections
 from sdk_inner_log import count_log_signals
 
@@ -1202,12 +1203,16 @@ def main(argv=None):
     sdk_traffic = load_sdk_traffic(run_dir, stress)
     measurement["sdk_traffic"] = sdk_traffic
     measurement["applied_config"] = applied_config or None
+    measurement["report_status"] = report_status(
+        {run.get("run_id") or run_dir.name: measurement["status_dimensions"]},
+        comparison_eligible=resource_summary["comparison_eligibility"].get("eligible"))
     (out.parent / "report_measurement.json").write_text(json.dumps(measurement, ensure_ascii=False, indent=2) + "\n")
     measurement_note = local_text(lang,
         "CPU uses all recorded cores; CPU deltas use pp. V1 resource means use measured interval weights; legacy data retains its recorded aggregation. Missing SDK-only timings are N/A. Sequential scenarios do not prove isolated SDK overhead.",
         "CPU 以记录的全部核数归一化，差值单位为 pp。V1 资源均值按 measured 时段时长加权；旧数据保留原统计口径。缺失的独立 SDK 耗时为 N/A。顺序场景不能证明 SDK 净开销。")
     overview_html = build_data_overview_html(run, summary, compat, stress, resource_summary, run_dir, lang)
-    normalized_status_html = status_cards(measurement["status_dimensions"], lang)
+    normalized_status_html = (status_cards(measurement["status_dimensions"], lang, include_verdict=False)
+                              + assessment_card(measurement["report_status"], lang))
     stress_charts = build_stress_charts(stress, lang)
     resource_compare_charts = build_resource_comparison_charts(resource_summary, stress, lang)
     overhead_charts = build_overhead_charts(resource_summary, stress, lang)

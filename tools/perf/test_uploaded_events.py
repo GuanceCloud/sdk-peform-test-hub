@@ -1,6 +1,7 @@
 """SDK upload record counts: evidence failures and shared presentation parity."""
 import importlib.util
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -122,7 +123,10 @@ class UploadedEventTests(unittest.TestCase):
                 summary = summarize([path])
                 self.assertEqual(summary['groups'][0]['metrics']['uploaded_count']['median'], 5)
                 for html in ((path/'report.html').read_text(), render(summary, [path], lang='zh')):
-                    table = html.split('<h3>网络与可用性</h3>', 1)[1].split('</section>', 1)[0]
+                    tables = [table for table in re.findall(r'<table\b.*?</table>',
+                              html.split('<script', 1)[0], re.S) if '诊断全程' in table]
+                    self.assertEqual(len(tables), 1)
+                    table = tables[0]
                     self.assertIn('诊断全程', table)
                     self.assertNotIn('进程 RX 累计计数', table)
                     self.assertIn('>5', table)

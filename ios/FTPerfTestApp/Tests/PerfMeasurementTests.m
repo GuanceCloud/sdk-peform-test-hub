@@ -2,6 +2,7 @@
 #import "PerfDurationStats.h"
 #import "PerfMetrics.h"
 #import "PerfReportCore.h"
+#import "PerfReportPresentation.h"
 #import "PerfComparison.h"
 #import "RunStore.h"
 #import "SDKAdapter.h"
@@ -10,6 +11,80 @@
 @interface PerfReportCoreTests : XCTestCase
 @end
 @implementation PerfReportCoreTests
+- (void)testNetworkTrendUsesMeasuredMeanAndPreservesGapsAndZero {
+    NSString *key = @"network_workload_rx_bytes_per_sec";
+    NSArray *rows = @[
+        @{@"phase":@"warmup", @"elapsed_ms":@0, @"sample_interval_ms":@1000, key:@99999},
+        @{@"phase":@"measured", @"elapsed_ms":@1000, @"sample_interval_ms":@1000, key:@1000},
+        @{@"phase":@"measured", @"elapsed_ms":@2000, @"sample_interval_ms":@1000, key:NSNull.null},
+        @{@"phase":@"measured", @"elapsed_ms":@3000, @"sample_interval_ms":@1000, key:@3000},
+        @{@"phase":@"measured", @"elapsed_ms":@3010, @"sample_interval_ms":@10, key:@0}
+    ];
+    NSString *html = PerfReportTrend(@"Workload HTTP", rows, key, 1);
+    XCTAssertTrue([html containsString:@"<small>Measured mean</small> <strong>1.99 KB/s</strong>"]);
+    XCTAssertTrue([html containsString:@"L595.00 165.00"]);
+    XCTAssertEqualObjects(rows.lastObject[key], @0);
+    NSString *unweighted = PerfReportTrend(@"Workload HTTP", @[@{@"phase":@"measured", @"elapsed_ms":@1, key:@1000}], key, 1);
+    XCTAssertTrue([unweighted containsString:@"<strong>N/A</strong>"]);
+}
+- (void)testTrafficUnitsPreserveSmallNonzeroValuesAndTrueZero {
+    XCTAssertEqualObjects(PerfReportTrafficValue(.001,YES), @"0.001 B/s");
+    XCTAssertEqualObjects(PerfReportTrafficValue(1280,YES), @"1.28 KB/s");
+    XCTAssertEqualObjects(PerfReportTrafficValue(1280000,NO), @"1.28 MB");
+    XCTAssertEqualObjects(PerfReportTrafficValue(0,YES), @"0.00 B/s");
+}
+- (void)testNativeCPUCurveUsesCompleteWindowsAndRetainsRawTail {
+    NSArray *rows = @[
+        @{@"phase":@"warmup", @"elapsed_ms":@999, @"sample_interval_ms":@999, @"cpu_peak_window_ms":@1000, @"cpu_process_pct_total":@99999},
+        @{@"phase":@"measured", @"elapsed_ms":@10995, @"sample_interval_ms":@995, @"cpu_peak_window_ms":@1000, @"cpu_process_pct_total":@5},
+        @{@"phase":@"measured", @"elapsed_ms":@11995, @"sample_interval_ms":@1000, @"cpu_peak_window_ms":@1000, @"cpu_process_pct_total":@10},
+        @{@"phase":@"measured", @"elapsed_ms":@12005, @"sample_interval_ms":@10, @"cpu_peak_window_ms":@1000, @"cpu_process_pct_total":@1000}
+    ];
+    NSError *error = nil;
+    NSDictionary *view = [PerfReportCore cpuTimeline:rows keys:@[@"cpu_process_pct_total"] error:&error][@"cpu_process_pct_total"];
+    XCTAssertNil(error);
+    XCTAssertEqualWithAccuracy([view[@"samples"][1][@"value"] doubleValue], 14.95, 1e-9);
+    XCTAssertEqualObjects(view[@"samples"][2][@"value"], NSNull.null);
+    XCTAssertEqualObjects(view[@"raw_interval_max"], @1000);
+    BOOL legacy = YES;
+    NSArray *projected = PerfReportCPUWindows(rows, @[@"cpu_process_pct_total"], &legacy);
+    XCTAssertFalse(legacy); XCTAssertEqual(projected.count, 3);
+    NSString *html = PerfReportTrend(@"CPU", rows, @"cpu_process_pct_total", 1);
+    XCTAssertTrue([html containsString:@"14.95"]);
+    XCTAssertFalse([html containsString:@"1000.00"]);
+    XCTAssertEqualObjects(rows.lastObject[@"cpu_process_pct_total"], @1000);
+}
+- (void)testConstantWeightedByteCounterRemainsExact {
+    NSMutableArray *rows = [NSMutableArray new];
+    for (int i=0; i<15; i++) for (NSNumber *interval in @[@997.331,@1000.773,@1001.119,@2.177])
+        [rows addObject:@{@"phase":@"measured", @"sample_interval_ms":interval, @"disk_sdk_database_bytes":@12951552}];
+    NSError *error = nil;
+    NSDictionary *result = [PerfReportCore weightedMetrics:rows keys:@[@"disk_sdk_database_bytes"] error:&error];
+    XCTAssertNil(error);
+    XCTAssertEqualObjects(result[@"disk_sdk_database_bytes"][@"avg"], @12951552);
+}
+- (void)testCPUWindowPeaksIntegrateShortBoundaryIntervals {
+    NSArray *rows = @[
+        @{@"phase":@"measured", @"elapsed_ms":@10995, @"sample_interval_ms":@995,
+          @"cpu_peak_window_ms":@1000, @"cpu_process_pct_total":@5, @"cpu_process_pct_single_core":@50},
+        @{@"phase":@"measured", @"elapsed_ms":@11995, @"sample_interval_ms":@1000,
+          @"cpu_peak_window_ms":@1000, @"cpu_process_pct_total":@10, @"cpu_process_pct_single_core":@100},
+        @{@"phase":@"measured", @"elapsed_ms":@12005, @"sample_interval_ms":@10,
+          @"cpu_peak_window_ms":@1000, @"cpu_process_pct_total":@1000, @"cpu_process_pct_single_core":@10000}
+    ];
+    NSError *error = nil;
+    NSDictionary *result = [PerfReportCore weightedMetrics:rows
+        keys:@[@"cpu_process_pct_total", @"cpu_process_pct_single_core"] error:&error];
+    XCTAssertNil(error);
+    NSDictionary *cpu = result[@"cpu_process_pct_total"];
+    XCTAssertEqualWithAccuracy([cpu[@"max"] doubleValue], 14.95, 1e-9);
+    XCTAssertEqualWithAccuracy([cpu[@"avg"] doubleValue], 24975.0/2005, 1e-9);
+    XCTAssertEqualObjects(cpu[@"raw_interval_max"], @1000);
+    XCTAssertEqualObjects(cpu[@"peak_sample_count"], @2);
+    XCTAssertEqualObjects(cpu[@"peak_coverage_ms"], @2000);
+    XCTAssertEqualObjects(cpu[@"peak_incomplete_duration_ms"], @5);
+    XCTAssertEqualWithAccuracy([result[@"cpu_process_pct_single_core"][@"max"] doubleValue], 149.5, 1e-9);
+}
 - (void)testBundledCoreCalculatesWeightedResourcesOffline {
     NSURL *fixtureURL = [[NSBundle bundleForClass:self.class] URLForResource:@"resource_weighted" withExtension:@"json"];
     XCTAssertNotNil(fixtureURL);

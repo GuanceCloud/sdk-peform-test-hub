@@ -10,7 +10,7 @@ import unittest
 
 from report_presentation import STYLE, document
 from report_assets.svg_charts import build_grouped_bar_chart, build_time_series_chart
-from ios_report_presentation import CHARTS, align_samples, grid
+from ios_report_presentation import CHARTS, align_samples, chart, grid
 
 ROOT = Path(__file__).resolve().parents[2]
 CSS = ROOT / 'tools/perf/report_assets/report.css'
@@ -18,6 +18,25 @@ SPEC = ROOT / 'tools/perf/ios_report_charts.json'
 
 
 class SharedReportStyleTests(unittest.TestCase):
+    def test_rate_charts_use_per_run_means_and_multi_run_labels(self):
+        spec = next(c for c in CHARTS['timelines'] if c['title'] == 'Workload HTTP Network')
+        rows = [{'phase': 'measured', 'elapsed_ms': end, 'sample_interval_ms': dt,
+                 'network_workload_rx_bytes_per_sec': value,
+                 'network_workload_tx_bytes_per_sec': value}
+                for end, dt, value in ((1000, 1000, 1000), (2000, 1000, 3000), (2010, 10, 0))]
+        one = align_samples([('baseline', 'one', rows)])
+        rendered = chart(spec, one, timeline=True)
+        legend = rendered.split('<div class="legend">', 1)[1].split('</div>', 1)[0]
+        self.assertEqual(legend.count('<small>Measured mean</small>'), 2)
+        self.assertEqual(legend.count('1.99 KB/s'), 2)
+        self.assertIn('<title>0.00 B/s</title>', rendered)
+        multi = align_samples([('baseline', 'one', rows), ('sdk_light', 'two', rows)])
+        rendered = chart(spec, multi, timeline=True)
+        legend = rendered.split('<div class="legend">', 1)[1].split('</div>', 1)[0]
+        self.assertNotIn('B/s', legend.replace('RX/s', '').replace('TX/s', ''))
+        self.assertNotIn('Measured mean', legend)
+        self.assertIn('multi-run series use labels only', rendered)
+
     def test_chinese_host_html_is_localized_before_scripts_run(self):
         report = document('SDK Performance Report', [
             '<section class="report-section" id="section-summary"><h2>Summary</h2>'
@@ -45,9 +64,10 @@ const buttons = ['en', 'zh'].map(lang => ({dataset: {lang}, setAttribute() {}, a
 const document = {
   title: 'SDK 性能报告', documentElement: {lang: 'zh'},
   getElementById(id) {return {'report-content': content, 'report-original-content': source, 'report-translations': dictionary}[id];},
-  querySelectorAll(selector) {return selector === '[data-lang]' ? buttons : [];}
+  querySelectorAll(selector) {return selector === '[data-lang]' ? buttons : [];},
+  addEventListener() {}
 };
-vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {document});
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {document, location: {hash: ''}, window: {addEventListener() {}}});
 if (content.innerHTML !== '<h2>汇总</h2>') throw Error('initial Chinese content changed');
 buttons[0].click();
 if (content.innerHTML !== '<h2>Summary</h2>' || document.title !== 'SDK Performance Report') throw Error('English switch failed');
@@ -88,7 +108,7 @@ if (content.innerHTML !== '<h2>汇总</h2>' || document.title !== 'SDK 性能报
             self.assertIn('<style>' + STYLE + '</style>', (run_dir / 'report.html').read_text())
 
     def test_chart_contract_covers_every_android_chart_slot(self):
-        self.assertEqual([len(CHARTS[key]) for key in ('stress', 'resources', 'overhead', 'timelines')], [4, 4, 2, 6])
+        self.assertEqual([len(CHARTS[key]) for key in ('stress', 'resources', 'overhead', 'timelines')], [4, 5, 2, 6])
         self.assertEqual([c['title'] for c in CHARTS['stress']],
                          ['Stress Throughput: Target vs Actual', 'Stress Completion Ratio', 'API Tail Latency', 'SDK Event Volume'])
         rows = [{'chart_id': name} for name in ('baseline', 'sdk_light', 'sdk_medium')]
@@ -115,8 +135,10 @@ if (content.innerHTML !== '<h2>汇总</h2>' || document.title !== 'SDK 性能报
         for stage in ('baseline', 'sdk_light', 'sdk_medium'):
             self.assertIn('>'+stage+'</text>', cpu)
         self.assertNotIn('99999', text)
-        self.assertEqual(text.count('<svg'), 6)
-        self.assertIn('Device RX/s<strong> N/A', text)
+        self.assertEqual(text.count('<svg'), 4)
+        self.assertNotIn('Workload HTTP Network', text)
+        self.assertNotIn('Device Network', text)
+        self.assertIn('Physical footprint<strong> N/A', text)  # Retained metrics keep missing-data state.
 
 
 @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('xcrun'), 'Native renderer requires macOS Foundation')
@@ -141,23 +163,28 @@ int main(int argc, const char **argv) { @autoreleasepool {
         sources = ROOT / 'ios/FTPerfTestApp/Sources'
         cls.binary = folder / 'render'
         result = subprocess.run(['xcrun', '--sdk', 'macosx', 'clang', '-fobjc-arc', '-fblocks',
-                                 '-framework', 'Foundation', '-I', str(sources), str(main),
+                                 '-framework', 'Foundation', '-framework', 'JavaScriptCore', '-I', str(sources), str(main),
                                  str(sources / 'PerfReport.m'), str(sources / 'PerfReportSections.m'),
+                                 str(sources / 'PerfReportPresentation.m'), str(sources / 'PerfReportCore.m'),
                                  '-o', str(cls.binary)],
                                 capture_output=True, text=True, timeout=60)
         if result.returncode:
             raise AssertionError(result.stderr[-4000:])
         shutil.copy2(ROOT / 'tools/perf/report_assets/sections.json', folder / 'sections.json')
+        shutil.copy2(ROOT / 'tools/perf/report_core.js', folder / 'report_core.js')
+        for name in ('report.css', 'report.js', 'translations.json'):
+            shutil.copy2(ROOT / 'tools/perf/report_assets' / name, folder / name)
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
-    def render(self, groups=None, cases=None):
+    def render(self, groups=None, cases=None, report_status=None):
         result = {'run_id': '<script>unsafe</script>', 'status': 'stopped',
                   'groups': groups or [], 'cases': cases or [],
                   'configuration': {'clientToken': 'private-token-value', 'workload': {'duration_seconds': 60}}}
+        result['report_status'] = report_status or {}
         (self.root / 'input.json').write_text(json.dumps({'result': result, 'run': {'request_url': 'private-url-value'}}))
         subprocess.run([str(self.binary), str(self.root), str(CSS), str(SPEC)], check=True, capture_output=True, timeout=15)
         return (self.root / 'report.html').read_text()
@@ -177,10 +204,35 @@ int main(int argc, const char **argv) { @autoreleasepool {
         self.assertNotIn('<script>', text)
         self.assertNotIn('private-token-value', text)
         self.assertNotIn('private-url-value', text)
-        self.assertEqual(re.findall(r'<h4>(.*?)</h4>', text),
+        self.assertEqual([title for title in re.findall(r'<h4>(.*?)</h4>', text) if title != 'Next steps'],
                          [chart['title'] for section in ('stress', 'resources', 'timelines', 'overhead') for chart in CHARTS[section]])
-        self.assertEqual(text.count("viewBox='0 0 640"), 16)
+        self.assertEqual(text.count("viewBox='0 0 640"), 17)
         self.assertIn('File descriptor counts are N/A', text)
+
+    def test_native_event_cache_chart_uses_cache_values_and_decimal_units(self):
+        text = self.render(groups=[{'scenario': 'baseline', 'tier': 'light',
+                                   'disk_sdk_event_cache_bytes': 3500,
+                                   'disk_sdk_event_cache_bytes_max': 4000}])
+        chart = text.split('<h4>SDK event cache occupancy</h4>', 1)[1].split('<h4>', 1)[0]
+        self.assertIn('3.50 KB', chart)
+        self.assertIn('4.00 KB', chart)
+        self.assertIn('N/A', chart)
+        self.assertIn('excludes Replay', chart)
+
+    def test_native_assessment_uses_the_shared_verdict_and_rules(self):
+        from portable_report_core import report_status, report_assessment
+        source = json.loads((ROOT / 'tools/perf/fixtures/acceptance_rules.json').read_text())['input']
+        status = report_status({'sdk_light': source['cases']['sdk_light']['status']},
+                               acceptance=source, comparison_eligible=False)
+        view = report_assessment(status)
+        text = self.render(report_status=status)
+        for key in ('headline', 'gate', 'conclusion', 'rule', 'primary_reason'):
+            self.assertIn(view[key], text)
+        self.assertIn("assessment-card assessment-" + view['tone'], text)
+        self.assertIn(view['formal_conclusion'], text)
+        self.assertIn(view['scope_note'], text)
+        self.assertIn("<details id='assessment-details'>", text)
+        self.assertNotIn("<div class='metric-label'>Report verdict</div>", text)
 
     def test_negative_deltas_and_missing_values_keep_their_meaning(self):
         text = self.render(groups=[{'scenario': 'sdk_light', 'rate': 20, 'completed_runs': 1,
@@ -224,12 +276,21 @@ int main(int argc, const char **argv) { @autoreleasepool {
         self.assertIn('CPU peak / all cores', text)
         self.assertIn('light-load SDK-off', text)
 
+    def test_light_only_comparison_omits_medium_from_native_charts(self):
+        text = self.render(groups=[dict(scenario='baseline', tier='light', cpu_total_pct=10),
+                                   dict(scenario='sdk_light', tier='light', cpu_total_pct=20)])
+        self.assertIn('>baseline</text>', text)
+        self.assertIn('>sdk_light</text>', text)
+        visible = text.split('<script', 1)[0]
+        self.assertNotIn('sdk_medium', visible)
+        self.assertNotIn('medium-load SDK-off control', visible)
+
     def test_missing_light_baseline_is_not_replaced_by_medium_baseline(self):
         text = self.render(groups=[dict(scenario='baseline', tier='medium', cpu_total_pct=900),
                                    dict(scenario='sdk_light', tier='light', cpu_total_pct=20)])
         cpu = re.search(r"<svg[^>]*aria-label='Scenario CPU'>(.*?)</svg>", text).group(1)
         self.assertIn('>baseline</text>', cpu)
-        self.assertIn('>sdk_medium</text>', cpu)
+        self.assertNotIn('>sdk_medium</text>', cpu)
         self.assertIn('N/A', cpu)
         self.assertNotIn('900.00', cpu)
 
@@ -253,6 +314,93 @@ int main(int argc, const char **argv) { @autoreleasepool {
         self.assertNotIn('private-native-value', text)
         self.assertIn('probe', text)
 
+    def test_native_cpu_timeline_uses_recorded_cadence_without_rewriting_boundary_samples(self):
+        directory = self.root / 'runs' / 'boundary'
+        directory.mkdir(parents=True)
+        samples = [{'phase': 'warmup', 'elapsed_ms': 999, 'sample_interval_ms': 999,
+                    'cpu_process_pct_total': 99999}]
+        samples += [{'phase': 'measured', 'elapsed_ms': end, 'sample_interval_ms': dt,
+                     'cpu_process_pct_total': value, 'cpu_process_pct_single_core': value * 10}
+                    for end, dt, value in ((10995, 995, 5), (11995, 1000, 10), (12005, 10, 1000))]
+        raw = ''.join(json.dumps(row)+'\n' for row in samples)
+        (directory / 'resource_samples.jsonl').write_text(raw)
+        (directory / 'run.json').write_text(json.dumps({'platform': 'ios', 'measurement_contract': {'version': 1},
+            'requested_config': {'measurement': {'sample_interval_ms': 1000}}}))
+        text = self.render(cases=[{'case_id': 'boundary', 'run_id': 'boundary', 'path': 'runs/boundary',
+            'status': 'completed', 'scenario': 'baseline', 'tier': 'light'}])
+        cpu = re.search(r"<svg[^>]*aria-label='CPU Usage'>(.*?)</svg>", text).group(1)
+        self.assertIn('<title>14.95%</title>', cpu)
+        self.assertNotIn('<title>1000.00%</title>', cpu)
+        self.assertNotIn('99999', cpu)
+        self.assertEqual((directory / 'resource_samples.jsonl').read_text(), raw)
+
+    def test_native_capacity_units_match_shared_axes_tooltips_and_legends(self):
+        directory = self.root / 'runs' / 'capacity'
+        directory.mkdir(parents=True)
+        samples = [{'phase': 'measured', 'elapsed_ms': 1000, 'sample_interval_ms': 1000,
+                    'disk_run_dir_bytes': 147700000000, 'disk_sdk_database_bytes': None}]
+        raw = json.dumps(samples[0]) + '\n'
+        (directory / 'resource_samples.jsonl').write_text(raw)
+        rendered = self.render(cases=[{'case_id': 'capacity', 'run_id': 'capacity',
+                              'path': 'runs/capacity', 'status': 'completed', 'scenario': 'baseline', 'tier': 'light'}])
+        native = rendered.split('<h4>Run Output Size</h4>', 1)[1].split('<h4>', 1)[0]
+        spec = next(c for c in CHARTS['timelines'] if c['title'] == 'Run Output Size')
+        shared = chart(spec, align_samples([('baseline', 'capacity', samples)]), timeline=True)
+        for view in (native, shared):
+            self.assertIn('<strong> 147.70 GB</strong>', view)
+            self.assertIn('<title>147.70 GB</title>', view)
+            self.assertIn('159.52 GB</text>', view)
+            self.assertIn('<strong> N/A</strong>', view)
+            self.assertNotIn('MiB', view)
+        self.assertEqual((directory / 'resource_samples.jsonl').read_text(), raw)
+        native_memory = self.render(groups=[{'scenario': 'baseline', 'tier': 'light', 'rate': 20,
+                                            'footprint_bytes': 2 * 1024 ** 3}])
+        native_memory = native_memory.split('<h4>Scenario Memory</h4>', 1)[1].split('<h4>', 1)[0]
+        self.assertIn('<title>baseline: 2.00 GiB</title>', native_memory)
+        memory = chart({'title': 'Memory', 'unit': ' MiB', 'note': '',
+                       'series': [{'key': 'memory', 'label': 'memory', 'color': '#123456', 'scale': 1 / 1048576}]},
+                       [{'chart_id': 'case', 'memory': 2 * 1024 ** 3}])
+        self.assertIn('<title>case: 2.00 GiB</title>', memory)
+
+    def test_native_network_timeline_mean_gaps_and_zero_match_shared_presentation(self):
+        directory = self.root / 'runs' / 'network'
+        directory.mkdir(parents=True)
+        samples = [{'phase': 'measured', 'elapsed_ms': end, 'sample_interval_ms': dt,
+                    'network_workload_rx_bytes_per_sec': value,
+                    'network_workload_tx_bytes_per_sec': value}
+                   for end, dt, value in ((1000, 1000, 1000), (2000, 1000, None), (3000, 1000, 3000), (3010, 10, 0))]
+        raw = ''.join(json.dumps(row)+'\n' for row in samples)
+        (directory / 'resource_samples.jsonl').write_text(raw)
+        case = {'case_id': 'network', 'run_id': 'network', 'path': 'runs/network',
+                'status': 'completed', 'scenario': 'baseline', 'tier': 'light'}
+        rendered = self.render(cases=[case])
+        native = rendered.split("<h4>Workload HTTP Network</h4>", 1)[1].split('<h4>', 1)[0]
+        self.assertEqual(native.count('<polyline'), 4)
+        self.assertEqual(native.count('<small>Measured mean</small>'), 2)
+        self.assertEqual(native.count('<strong> 1.99 KB/s</strong>'), 2)
+        self.assertIn('<title>0.00 B/s</title>', native)
+        spec = next(c for c in CHARTS['timelines'] if c['title'] == 'Workload HTTP Network')
+        shared = chart(spec, align_samples([('baseline', 'network', samples)]), timeline=True)
+        self.assertEqual(shared.count('<strong> 1.99 KB/s</strong>'), 2)
+        self.assertEqual(shared.count('<polyline'), 4)
+        self.assertEqual((directory / 'resource_samples.jsonl').read_text(), raw)
+
+    def test_native_network_small_nonzero_values_and_missing_series_are_preserved(self):
+        directory = self.root / 'runs' / 'small-network'
+        directory.mkdir(parents=True)
+        samples = [{'phase': 'measured', 'elapsed_ms': 1000, 'sample_interval_ms': 1000,
+                    'network_workload_rx_bytes_per_sec': .001, 'network_workload_tx_bytes_per_sec': None}]
+        (directory / 'resource_samples.jsonl').write_text(json.dumps(samples[0])+'\n')
+        rendered = self.render(cases=[{'case_id': 'small-network', 'run_id': 'small-network',
+                'path': 'runs/small-network', 'status': 'completed', 'scenario': 'baseline', 'tier': 'light'}])
+        native = rendered.split("<h4>Workload HTTP Network</h4>", 1)[1].split('<h4>', 1)[0]
+        self.assertIn('<strong> 0.001 B/s</strong>', native)
+        self.assertIn('<title>0.001 B/s</title>', native)
+        self.assertIn('<strong> N/A</strong>', native)
+        # A zero axis tick is valid; the observed point and mean must stay nonzero.
+        self.assertNotIn('<strong> 0.00 B/s</strong>', native)
+        self.assertNotIn('<title>0.00 B/s</title>', native)
+
     def test_native_timeline_has_three_bands_and_six_separate_cpu_paths(self):
         cases = []
         for index, scenario in enumerate(('baseline', 'sdk_light', 'sdk_medium')):
@@ -269,7 +417,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
         self.assertEqual(cpu.count('<polyline'), 6)
         for stage in ('baseline', 'sdk_light', 'sdk_medium'):
             self.assertIn('>'+stage+'</text>', cpu)
-        self.assertEqual(text.count('<svg'), 16)
+        self.assertEqual(text.count('<svg'), 17)
 
 
 if __name__ == '__main__':

@@ -10,7 +10,7 @@ import unittest
 from zipfile import ZipFile
 from xml.etree import ElementTree as ET
 
-from sdk_traffic import aggregate_window, load_sdk_traffic, normalize_window, presentation, comparison_charts, scenario_totals, traffic_totals_chart, traffic_display_charts, uid_network_chart, traffic_record, render_report, matrix_traffic_presentation, render_matrix_report, evidence_presentation
+from sdk_traffic import aggregate_window, load_sdk_traffic, normalize_window, presentation, comparison_charts, scenario_totals, traffic_totals_chart, traffic_display_charts, uid_network_chart, traffic_record, render_report, matrix_traffic_presentation, render_matrix_report, evidence_presentation, phase_traffic_presentation, render_phase_traffic
 
 ROOT = Path(__file__).resolve().parents[2]
 RENDERERS = ROOT / 'android/ft-perf-test-app/tools/perf'
@@ -55,6 +55,64 @@ class SdkTrafficTests(unittest.TestCase):
         view = matrix_traffic_presentation(records, 'en', repetition_groups=groups)
         self.assertIsNone(view['bandwidth_chart']['series'][0]['values'][1])
         self.assertIsNone(view['network_chart']['series'][1]['values'][1])
+
+    def test_sdk_body_totals_take_median_of_per_run_aggregates_and_keep_partial(self):
+        records, pairs, groups = self.repeated_traffic_fixture()
+        for record, value in zip(records[1::2], (1000, 2000, 100)):
+            record['model']['lifecycle_windows'] = [{'case_id': record['run_id'],
+                'phase': 'measured_and_drain', 'source': 'synthetic diagnostics',
+                'aggregate': {'observed_total_bytes': value, 'status': 'complete', 'missing_components': []}}]
+        view = matrix_traffic_presentation(records, 'en', baseline_pairs=pairs, repetition_groups=groups)
+        sdk = view['cases'][1]['metrics']['sdk_http_body']
+        self.assertEqual(sdk['value'], 1000)
+        self.assertEqual(sdk['statistics'], {'median': 1000, 'min': 100, 'max': 2000, 'count': 3})
+        records[1]['model']['lifecycle_windows'][0]['aggregate']['status'] = 'partial'
+        view = matrix_traffic_presentation(records, 'en', repetition_groups=groups)
+        self.assertEqual(view['cases'][1]['metrics']['sdk_http_body']['status'], 'partial')
+
+    def test_deferred_uploads_remain_missing_in_measurement_and_visible_in_drain(self):
+        before = snapshot(tx=0, rx=0, attempts=0, samples=0)
+        before['counters']['log.upload_start.observations'] = 0
+        after = snapshot()
+        after['counters']['log.upload_start.observations'] = 2
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'run.json').write_text(json.dumps({'run_id': 'case', 'platform': 'ios', 'scenario': 'sdk_light'}))
+            (root / 'sdk_diagnostics.json').write_text(json.dumps({
+                'schema_version': 1, 'run_id': 'case', 'status': 'collected',
+                'duration_ms': 65000, 'summary': after}))
+            events = [{'run_id': 'case', 'scenario': 'sdk_light', 'measurement_phase': phase,
+                       'sdk_traffic_window': {'start': {'elapsed_realtime_ms': start, 'summary': before},
+                                              'end': {'elapsed_realtime_ms': end, 'summary': final}}}
+                      for phase, start, end, final in [('measured', 0, 60000, before), ('drain', 60000, 65000, after)]]
+            original = copy.deepcopy(events)
+            model = load_sdk_traffic(root, events)
+            measured = model['windows'][1]['rows'][0]
+            self.assertIsNone(measured['tx']['value'])
+            self.assertIn('recorded in drain', measured['tx']['availability_reason'])
+            self.assertEqual(model['windows'][2]['rows'][0]['tx']['value'], 120)
+            self.assertEqual(model['windows'][0]['rows'][0]['tx']['value'], 120)
+            record = {'run_id': 'case', 'scenario': 'sdk_light', 'model': model}
+            view = phase_traffic_presentation([record], 'en', {'case': 'C2 sdk_light [r1]'})
+            self.assertEqual(len(view['rows']), 3)
+            self.assertIn('N/A', view['rows'][1][3])
+            self.assertIn('120.00 B', view['rows'][2][3])
+            self.assertIn('2 completed requests', view['rows'][2][3])
+            html = render_phase_traffic([record], 'zh')
+            self.assertIn('SDK 分阶段流量', html)
+            self.assertIn('上传数据已记录在排空阶段', html)
+            from report_presentation import document
+            localized = document('Report', [render_phase_traffic([record], 'en')], lang='zh')
+            visible = localized.split('<script', 1)[0]
+            self.assertIn('SDK 分阶段流量', visible)
+            self.assertIn('上传排空', visible)
+            self.assertIn('2 <span>已完成请求</span>', visible)
+            self.assertIn('SDK traffic by phase', localized.split('id="report-original-content"', 1)[1])
+            self.assertEqual(events, original)
+            error_events = copy.deepcopy(events)
+            error_events[0]['sdk_traffic_window']['end']['summary']['last_error'] = 'diagnostic_probe_error'
+            errored = load_sdk_traffic(root, error_events)['windows'][1]['rows'][0]
+            self.assertNotIn('recorded in drain', errored['tx']['availability_reason'])
 
     def repeated_traffic_fixture(self):
         records, pairs = [], {}

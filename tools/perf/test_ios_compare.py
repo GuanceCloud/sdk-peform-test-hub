@@ -87,6 +87,11 @@ class PreservedCompareTests(unittest.TestCase):
         self.assertEqual(self.calls[3][2]['FT_PERF_BASELINE_RUN_ID'], 'case-2')
         self.assertNotIn('FT_PERF_BASELINE_RUN_ID', self.calls[2][2])
         summary = json.loads((self.output / 'matrix_summary.json').read_text())
+        self.assertEqual(summary['acceptance_gate'], 'evaluated')
+        self.assertEqual(summary['acceptance_policy_source']['kind'], 'project_default')
+        resolved = json.loads((self.output / 'resolved_acceptance_profile.json').read_text())
+        self.assertEqual(resolved, summary['acceptance_input']['profile'])
+        self.assertEqual(summary['report_status']['verdict'], 'inconclusive')
         paired = [r for r in summary['runs'] if r['pair']['eligible']]
         self.assertEqual(len(paired), 2)
         self.assertTrue(all(r['pair']['metrics']['cpu_process_pct_total_delta'] == 1 for r in paired))

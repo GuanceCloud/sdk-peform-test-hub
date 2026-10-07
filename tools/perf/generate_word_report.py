@@ -12,12 +12,15 @@ from pathlib import Path
 import re
 import sys
 
-from report_presentation import throughput_availability, REPLAY_CAPTURE_NOTE, UPLOAD_ACCEPTANCE_NOTE, sdk_versions_text
-from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows
+from report_presentation import chart_unit, throughput_availability, REPLAY_CAPTURE_NOTE, UPLOAD_ACCEPTANCE_NOTE, sdk_versions_text
+from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows, CPU_PEAK_COLUMNS, cpu_peak_rows
 from generate_matrix_report import THRESHOLDS, chart_case_label, collect_inputs, replay_state, summarize, traffic_repetition_groups
 from generate_report import METRICS, load_run, numeric, read_json, redact
-from report_presentation import status_value, report_reason_text, stress_chart_data
+from report_presentation import (ASSESSMENT_COLUMNS, DEFAULT_ACCEPTANCE_NOTE, assessment_details,
+                                 assessment_rule_rows, status_value, report_reason_text, stress_chart_data)
 from report_sections import SECTIONS
+from report_review_context import review_text
+from default_acceptance import select_acceptance_policy
 from sdk_traffic import matrix_traffic_presentation, evidence_presentation
 
 
@@ -75,9 +78,11 @@ METRIC_LABELS = {
     'memory_pss_kb': ('Android PSS', 'Android PSS', 'MiB', 1024),
     'thread_count': ('Threads', '线程数', 'count', 1),
     'fd_count': ('File descriptors', '文件描述符', 'count', 1),
-    'disk_sdk_database_bytes': ('SDK database and sidecars', 'SDK 数据库及附属文件', 'MiB', 1048576),
-    'disk_run_dir_bytes_growth': ('Run directory growth', '运行目录增长', 'MiB', 1048576),
-    'disk_usable_bytes_min': ('Minimum available disk', '最小可用磁盘空间', 'MiB', 1048576),
+    'disk_sdk_event_cache_bytes': ('SDK event cache occupancy', 'SDK 事件缓存占用', 'bytes', 1),
+    'disk_sdk_file_datastore_bytes': ('Android FileDataStore occupancy', 'Android FileDataStore 占用', 'bytes', 1),
+    'disk_sdk_database_bytes': ('SDK database and sidecars', 'SDK 数据库及附属文件', 'bytes', 1),
+    'disk_run_dir_bytes_growth': ('Run directory growth', '运行目录增长', 'bytes', 1),
+    'disk_usable_bytes_min': ('Minimum available disk', '最小可用磁盘空间', 'bytes', 1),
     'replay_capture_attempt_count': ('Capture attempts', '捕获尝试', 'count', 1),
     'replay_image_saved_count': ('Saved images', '保存图片', 'count', 1),
     'replay_capture_skipped_count': ('Skipped captures', '跳过捕获', 'count', 1),
@@ -86,9 +91,9 @@ METRIC_LABELS = {
     'replay_capture_outcome_balance': ('Capture outcome balance', '捕获结果窗口差额', 'count', 1),
     'network_process_rx_bytes': ('Process received bytes', '进程接收字节数', 'bytes', 1),
     'network_process_tx_bytes': ('Process transmitted bytes', '进程发送字节数', 'bytes', 1),
-    'render_fps': ('Render loop FPS', '渲染循环 FPS', 'FPS', 1),
-    'frame_time_p95_ms': ('Frame time P95', '帧耗时 P95', 'ms', 1),
-    'frame_time_p99_ms': ('Frame time P99', '帧耗时 P99', 'ms', 1),
+    'render_fps': ('Frame callback FPS', '帧回调 FPS', 'FPS', 1),
+    'frame_time_p95_ms': ('Callback interval P95', '回调间隔 P95', 'ms', 1),
+    'frame_time_p99_ms': ('Callback interval P99', '回调间隔 P99', 'ms', 1),
     'slow_frame_ratio': ('Slow frames', '慢帧比例', '%', .01),
     'sdk_api_duration_p95_ms': ('SDK call groups P95', 'SDK 调用片段耗时 P95', 'ms', 1),
     'sdk_api_duration_p99_ms': ('SDK call groups P99', 'SDK 调用片段耗时 P99', 'ms', 1),
@@ -127,6 +132,11 @@ def metric_info(key, lang):
 
 def metric_row(key, values, lang):
     label, unit, divisor = metric_info(key, lang)
+    if (key.startswith('disk_') and unit == 'bytes') or unit == 'MiB':
+        display_unit, factor = chart_unit('storage_bytes' if unit == 'bytes' else ' MiB',
+                                          [value / divisor for field in ('median', 'min', 'max')
+                                           if numeric(value := values.get(field))])
+        unit, divisor = display_unit.strip(), divisor / factor
     def scaled(value):
         return number(value / divisor) if numeric(value) else 'N/A'
     return [label, unit, scaled(values.get('median')),
@@ -178,10 +188,11 @@ def reason_text(reason, lang):
     return translations.get(reason, report_reason_text([reason], lang)) if lang == 'zh' else reason
 
 
-def build_analysis(paths, links=None, planned=None, thresholds=None, acceptance_profile=None, *, compatibility_paths=()):
+def build_analysis(paths, links=None, planned=None, thresholds=None, acceptance_profile=None, *, acceptance_policy='none', compatibility_paths=(), assessment_scope='engineering', review_context=None):
     result = summarize(paths, links, thresholds, allowed_platforms=('android', 'ios', 'cocos'),
                        acceptance_profile=acceptance_profile,
-                       compatibility_paths=compatibility_paths)
+                       acceptance_policy=acceptance_policy, assessment_scope=assessment_scope,
+                       compatibility_paths=compatibility_paths, review_context=review_context)
     result['generated_at_utc'] = datetime.now(timezone.utc).isoformat()
     result['report_generator'] = 'ft-perf-word-v1'
     result['source_files'] = []
@@ -422,13 +433,48 @@ def render_docx(analysis, output, lang='en'):
     doc.add_paragraph(tr(lang, f'{len(groups)} configuration groups · {len(analysis["runs"])} completed runs with evidence',
                          f'{len(groups)} 个配置组 · {len(analysis["runs"])} 个有证据的已完成运行'))
     parent_status=analysis['report_status']
-    evaluation = parent_status.get('acceptance_evaluation')
-    gate = (f"{evaluation['profile_id']} · {evaluation['threshold_version']}" if evaluation else
-            tr(lang, 'Not evaluated', '未评估'))
-    doc.add_paragraph(tr(lang, 'Acceptance gate: ', '验收：') + gate)
-    doc.add_paragraph(tr(lang, 'Report verdict: ', '报告结论：') +
-                      status_value(parent_status['verdict'], lang) + ' · ' +
-                      report_reason_text(parent_status['reasons'], lang))
+    assessment = assessment_details(parent_status, lang)
+    doc.add_heading(tr(lang, 'Performance conclusion', '性能结论'), 2)
+    doc.add_paragraph(assessment['headline'])
+    doc.add_paragraph(tr(lang, 'Acceptance status: ', '验收状态：') + assessment['gate'])
+    doc.add_paragraph(tr(lang, 'Performance verdict: ', '性能结论：') + assessment['conclusion'])
+    doc.add_paragraph(tr(lang, 'Formal physical-device acceptance: ', '正式真机验收：') + assessment['formal_conclusion'])
+    doc.add_paragraph(assessment['scope_note'])
+    if assessment['rule']:
+        doc.add_paragraph(tr(lang, 'Rule version: ', '规则版本：') + assessment['rule'])
+    if assessment['uses_project_defaults']:
+        doc.add_paragraph(report_reason_text([DEFAULT_ACCEPTANCE_NOTE], lang))
+    doc.add_paragraph(tr(lang, 'Reason: ', '原因：') + assessment['primary_reason'])
+    doc.add_paragraph(assessment['usage'])
+    findings = [rule for rule in assessment['rule_rows'] if rule.get('observed_relation') in ('outside_limit', 'crosses_limit')]
+    if findings:
+        doc.add_heading(tr(lang, 'Observed metric findings', '指标观测发现'), 3)
+        for rule in findings:
+            row = assessment_rule_rows({'rule_rows': [rule]}, lang, {
+                group['group_id']: chart_case_label(index, group['conditions'])
+                for index, group in enumerate(groups, 1)})[0]
+            doc.add_paragraph(row['case'] + ' · ' + row['metric'] + ': ' + row['median']
+                              + ' (' + row['limit'] + ') · ' + row['observation'])
+    doc.add_heading(tr(lang, 'Assessment details', '评估详情'), 3)
+    rule_rows = assessment_rule_rows(assessment, lang, {
+        group['group_id']: chart_case_label(index, group['conditions'])
+        for index, group in enumerate(groups, 1)})
+    if rule_rows:
+        # Keep the rule values readable within the portrait page's 17.4 cm body.
+        for keys, widths, title in (
+                (('case', 'metric', 'limit', 'median', 'range', 'observation'),
+                 [1.8, 4, 2, 2, 3.2, 4.4], ('Measured values and thresholds', '观测值与阈值')),
+                (('case', 'metric', 'repetitions', 'coverage', 'result'),
+                 [1.8, 4, 2.2, 4, 5.4], ('Evidence requirements and verdict', '证据要求与结论'))):
+            doc.add_paragraph(tr(lang, *title))
+            headings = dict(ASSESSMENT_COLUMNS)
+            add_table(doc, [report_reason_text([headings[key]], lang) for key in keys],
+                      [[row[key] for key in keys] for row in rule_rows], widths)
+    for reason in assessment['reasons']:
+        doc.add_paragraph(reason, style='List Bullet')
+    doc.add_heading(tr(lang, 'Next steps', '下一步'), 3)
+    for step in assessment['next_steps']:
+        doc.add_paragraph(step, style='List Number')
     capture('summary')
     if groups:
         doc.add_heading(tr(lang, 'Evidence overview', '证据概览'), 2)
@@ -496,6 +542,11 @@ def render_docx(analysis, output, lang='en'):
         add_table(doc, [reason_text(label, lang) for _, label in PHASE_COLUMNS],
                   [[reason_text(row[key], lang) if isinstance(row[key], str) else number(row[key])
                     for key, _ in PHASE_COLUMNS] for row in phase_rows], [3.3, 1.5, 3.3, 1, 2, 2, 2.5, 1.8])
+        doc.add_heading(tr(lang, 'CPU peak window evidence', 'CPU 峰值窗口证据'), 2)
+        add_table(doc, [reason_text(label, lang) for _, label in CPU_PEAK_COLUMNS],
+                  [[reason_text(row.get(key), lang) if isinstance(row.get(key), str) else number(row.get(key))
+                    for key, _ in CPU_PEAK_COLUMNS] for row in cpu_peak_rows(analysis['runs'])],
+                  [3.3, 2.4, 1.8, 2.1, 1.8, 2.1, 2.1, 2.1])
         doc.add_heading(tr(lang, 'Workload charts', '负载对比图'), 2)
         add_stress_charts(doc, groups, lang)
         capture('performance')
@@ -594,11 +645,14 @@ def render_docx(analysis, output, lang='en'):
                 'memory_phys_footprint_bytes', 'memory_phys_footprint_bytes_max',
                 'memory_resident_bytes', 'memory_resident_bytes_max', 'memory_pss_kb', 'memory_pss_kb_max',
                 'thread_count', 'thread_count_max', 'fd_count', 'fd_count_max',
+                'disk_sdk_event_cache_bytes', 'disk_sdk_event_cache_bytes_max',
+                'disk_sdk_database_bytes', 'disk_sdk_database_bytes_max',
                 'render_fps', 'frame_time_p95_ms', 'frame_time_p99_ms', 'slow_frame_ratio']
         native = c.get('native_platform') or c['platform']
         keys = [key for key in keys if not (native == 'ios' and key.startswith('memory_pss_kb')) and not (native == 'android' and key.startswith(('memory_phys_footprint_bytes', 'memory_resident_bytes')))]
         if native == 'android':
             keys += [key + suffix for key in ('memory_java_heap_used_bytes', 'memory_native_heap_allocated_bytes', 'memory_private_dirty_kb') for suffix in ('', '_max')]
+            keys += ['disk_sdk_file_datastore_bytes', 'disk_sdk_file_datastore_bytes_max']
         headers = [tr(lang, 'Metric', '指标'), tr(lang, 'Unit', '单位'), tr(lang, 'Median', '中位数'), tr(lang, 'Range', '范围'), 'n']
         from report_details import UPLOAD_NOTE, uploaded_event_cells
         upload_evidence = [row.get('uploaded_events', {}) for row in analysis['runs'] if row['group_id'] == group['group_id']]
@@ -613,6 +667,9 @@ def render_docx(analysis, output, lang='en'):
                     cells[2] = tr(lang, 'Not applicable', '不适用')
             metric_rows.append(cells)
         add_table(doc, headers, metric_rows, [6.1, 2, 2.7, 5.3, 1.3])
+        doc.add_paragraph(tr(lang,
+            'SDK event-cache occupancy: Android FileDataStore tree plus SQLite/sidecars; iOS SQLite/sidecars. Includes retained history and storage metadata; excludes Replay, host outputs and memory queues. Non-atomic samples and missing scan coverage are retained in the companion JSON. Paired changes do not isolate new SDK allocation.',
+            'SDK 事件缓存占用：Android 为 FileDataStore 目录与 SQLite 及附属文件，iOS 为 SQLite 及附属文件。包含历史残留和存储元数据，不包含 Replay、测试输出及内存队列。非原子采样和缺失覆盖保留在配套 JSON 中；配对变化不能单独归因于 SDK 新增分配。'))
         doc.add_paragraph(tr(lang, 'Upload count evidence', '上传计数依据') + ': ' + reason_text(upload_reason, lang))
         doc.add_paragraph(reason_text(UPLOAD_NOTE, lang))
         capture('performance')
@@ -727,7 +784,7 @@ def render_docx(analysis, output, lang='en'):
         add_table(doc, [reason_text(key.capitalize(), lang) for key in STATUSES],
                   [[str(record['counts'][key]) for key in STATUSES]], [3.48] * len(STATUSES))
         add_table(doc, [reason_text(label, lang) for _, label in CASE_COLUMNS],
-                  [[status_value(row.get(key), lang) if key == 'status' else text(row.get(key)) for key, _ in CASE_COLUMNS] for row in record['cases']], [3.5, 3.8, 1.8, 1.8, 6.5])
+                  [[status_value(row.get(key), lang) if key == 'status' else text(row.get(key)) for key, _ in CASE_COLUMNS] for row in record['cases']], [17.4 / len(CASE_COLUMNS)] * len(CASE_COLUMNS))
         capture('specialized')
         doc.add_heading(record['run_id'] + ' · ' + tr(lang, 'Compatibility evidence', '兼容性证据'), 3)
         add_table(doc, [tr(lang, 'Case', '用例'), tr(lang, 'Observed values', '观测值')],
@@ -745,6 +802,15 @@ def render_docx(analysis, output, lang='en'):
         doc.add_paragraph(tr(lang, 'No valid performance repetitions are available. Resolve the excluded-run reasons and verify whole-round delivery before evaluating overhead or tuning.',
                                  '当前没有有效性能重复运行。须先处理运行排除原因并验证整轮上传，才能评估开销或调优。'))
     capture('summary')
+    for block in (analysis.get('review_context') or {}).get('blocks', []):
+        doc.add_heading(review_text(block['title'], lang), 2)
+        doc.add_paragraph(review_text(block['note'], lang))
+        columns = block['columns']
+        add_table(doc, [review_text(c['label'], lang) for c in columns],
+                  [[review_text(row[c['key']], lang) for c in columns] for row in block['rows']],
+                  [17.4 / len(columns)] * len(columns))
+        doc.add_paragraph('Sources: ' + ', '.join(block['source_ids']))
+        capture(block['section'])
     for key, en, zh in SECTIONS:
         doc.add_heading(tr(lang, en, zh), 1)
         if blocks[key]:
@@ -763,9 +829,14 @@ def main(argv=None):
     parser.add_argument('--compatibility-run', nargs='+', action='extend', type=Path, default=[],
                         help='Raw functional run directories to attach without changing performance statistics')
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--review-context', type=Path, help='Hash-verified review annotations bound to these run IDs; never override metrics or verdicts')
     parser.add_argument('--lang', choices=('en', 'zh'), default='en')
     parser.add_argument('--acceptance-profile', type=Path,
                         help='Explicit versioned acceptance rules; review lines are separate')
+    parser.add_argument('--acceptance-policy', choices=('default', 'none'),
+                        help='Use project defaults automatically (default), or disable acceptance evaluation')
+    parser.add_argument('--assessment-scope', choices=('engineering', 'acceptance'), default='engineering',
+                        help='Primary result: recorded-environment engineering thresholds (default) or formal physical acceptance')
     for key, default in THRESHOLDS.items():
         parser.add_argument('--' + key.replace('_', '-'), type=float, default=default)
     args = parser.parse_args(argv)
@@ -784,12 +855,18 @@ def main(argv=None):
         profile = json.loads(args.acceptance_profile.read_text())
         if not isinstance(profile, dict) or profile.get('schema_version') != 1:
             parser.error('Acceptance profile must be a schema_version 1 object')
-    analysis = build_analysis(paths, links, planned, thresholds, profile, compatibility_paths=args.compatibility_run)
+    policy = select_acceptance_policy(profile, args.acceptance_policy)
+    analysis = build_analysis(paths, links, planned, thresholds, profile, acceptance_policy=policy,
+                              assessment_scope=args.assessment_scope,
+                              compatibility_paths=args.compatibility_run, review_context=args.review_context)
     if not analysis['runs']:
         print('No completed runs with usable measurements; no Word report generated')
         return 1
     render_docx(analysis, args.output, args.lang)
     args.output.with_suffix('.analysis.json').write_text(json.dumps(analysis, ensure_ascii=False, indent=2) + '\n')
+    if analysis['acceptance_input']:
+        args.output.with_suffix('.acceptance-profile.json').write_text(
+            json.dumps(analysis['acceptance_input']['profile'], ensure_ascii=False, indent=2) + '\n')
     print(f'{len(analysis["groups"])} groups, {len(analysis["excluded"])} excluded; {args.output}')
     return 0 if analysis['groups'] else 1
 

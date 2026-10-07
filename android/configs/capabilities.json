@@ -35,10 +35,27 @@
   "collection": {
     "cpu": "single_core_and_all_active_cores",
     "memory": [
-      "pss_kb"
+      "pss_kb",
+      "resident_bytes",
+      "private_dirty_kb",
+      "java_heap_used_bytes",
+      "native_heap_allocated_bytes"
     ],
     "sdk_transport": "HTTP_body_bytes_at_request_completion",
-    "missing_metric_policy": "null_with_reason"
+    "missing_metric_policy": "null_with_reason",
+    "frames": "Choreographer_callbacks",
+    "frames_duration_scope": "sum_of_foreground_callback_intervals",
+    "application_network": "TrafficStats_UID; measured_and_drain_windows",
+    "workload_http": "OkHttp_completed_encoded_body; headers_unavailable",
+    "sdk_database": "SQLite_plus_WAL_SHM_journal_logical_size",
+    "diagnostics_activation": "baseline_and_sdk_on",
+    "compatibility_contract_version": 1,
+    "sdk_event_cache": "FileDataStore_tree_plus_SQLite_sidecars_logical_size",
+    "sdk_event_cache_excludes": [
+      "replay",
+      "host_outputs",
+      "memory_queues"
+    ]
   },
   "limitations": [
     "Host compare uses one device and fresh processes with retained SDK storage; queue settlement permits exploratory continuation, not strict cache isolation. Android runtime validation is pending.",

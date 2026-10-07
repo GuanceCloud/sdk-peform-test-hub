@@ -16,9 +16,18 @@ static NSString *Escape(id value) {
     for (NSArray *pair in @[@[@"&",@"&amp;"],@[@"<",@"&lt;"],@[@">",@"&gt;"],@[@"\"",@"&quot;"]]) text = [text stringByReplacingOccurrencesOfString:pair[0] withString:pair[1]];
     return text;
 }
-static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback) {
+static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback, id interval) {
     NSMutableDictionary *result = [fallback mutableCopy];
-    NSArray *keys = @[@"cpu_process_pct_single_core",@"cpu_process_pct_total",@"memory_phys_footprint_bytes",@"memory_resident_bytes",@"thread_count",@"fd_count",@"network_workload_bytes_per_sec"];
+    NSMutableArray *timedSamples = [NSMutableArray new];
+    BOOL hasTiming = samples.count > 0;
+    for (NSDictionary *sample in samples) if (!PerfReportNumber(sample[@"elapsed_ms"])) hasTiming = NO;
+    for (NSDictionary *sample in samples) {
+        NSMutableDictionary *copy = [sample mutableCopy];
+        if (hasTiming && !sample[@"cpu_peak_window_ms"] && PerfReportNumber(interval) && [interval doubleValue] > 0) copy[@"cpu_peak_window_ms"] = interval;
+        [timedSamples addObject:copy];
+    }
+    samples = timedSamples;
+    NSArray *keys = @[@"cpu_process_pct_single_core",@"cpu_process_pct_total",@"memory_phys_footprint_bytes",@"memory_resident_bytes",@"thread_count",@"fd_count",@"disk_sdk_database_bytes",@"disk_sdk_event_cache_bytes",@"network_workload_bytes_per_sec"];
     NSMutableArray *measured = [NSMutableArray new];
     for (NSDictionary *sample in samples) if ([sample[@"phase"] isEqual:@"measured"]) [measured addObject:sample];
     if (samples.count) {
@@ -32,6 +41,10 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback) {
             result[[key stringByAppendingString:@"_max"]] = stat[@"max"] ?: NSNull.null;
             result[[key stringByAppendingString:@"_coverage_ms"]] = stat[@"coverage_ms"] ?: NSNull.null;
             result[[key stringByAppendingString:@"_sample_count"]] = stat[@"sample_count"] ?: NSNull.null;
+            if ([key hasPrefix:@"cpu_process_pct_"]) {
+                for (NSString *field in @[@"raw_interval_max", @"peak_aggregation", @"peak_window_ms", @"peak_sample_count", @"peak_coverage_ms", @"peak_incomplete_duration_ms", @"peak_availability_reason"])
+                    result[[NSString stringWithFormat:@"%@_%@", key, field]] = stat[field] ?: NSNull.null;
+            }
         }
     }
     NSMutableArray *timed = [NSMutableArray new];
@@ -311,8 +324,23 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback) {
         for (NSString *key in @[@"render_fps",@"frame_time_p95_ms",@"frame_time_p99_ms",@"slow_frame_ratio"])
             row[[key isEqual:@"render_fps"] ? @"fps" : key]=frameCovered && PerfReportNumber(frameSummary[key])
                 ? frameSummary[key] : NSNull.null;
-        samplesByCase[row[@"case_id"]] = resourceSamples;
-        metrics = ReportResources(resourceSamples, metrics);
+        samplesByCase[row[@"case_id"]] = PerfReportWindowTiming(resourceSamples, metadata[@"requested_config"][@"measurement"][@"sample_interval_ms"]);
+        metrics = ReportResources(resourceSamples, metrics, metadata[@"requested_config"][@"measurement"][@"sample_interval_ms"]);
+        NSMutableDictionary *cpuPeakEvidence = [NSMutableDictionary new];
+        for (NSString *key in @[@"cpu_process_pct_total", @"cpu_process_pct_single_core"]) {
+            NSMutableDictionary *evidence = [NSMutableDictionary new];
+            for (NSString *field in @[@"raw_interval_max", @"peak_aggregation", @"peak_window_ms", @"peak_sample_count", @"peak_coverage_ms", @"peak_incomplete_duration_ms", @"peak_availability_reason"])
+                evidence[field] = metrics[[NSString stringWithFormat:@"%@_%@", key, field]] ?: NSNull.null;
+            cpuPeakEvidence[key] = evidence;
+        }
+        row[@"resource_peak_provenance"] = cpuPeakEvidence;
+        for (NSString *key in @[@"disk_sdk_database_bytes", @"disk_sdk_event_cache_bytes"]) {
+            id coverage = metrics[[key stringByAppendingString:@"_coverage_ms"]];
+            BOOL covered = target > 0 && PerfReportNumber(coverage) && [coverage doubleValue] >= target*900;
+            row[key] = covered ? metrics[[key stringByAppendingString:@"_avg"]] ?: NSNull.null : NSNull.null;
+            row[[key stringByAppendingString:@"_max"]] = covered ? metrics[[key stringByAppendingString:@"_max"]] ?: NSNull.null : NSNull.null;
+        }
+
         for (NSArray *mapping in @[@[@"cpu_pct",@"cpu_process_pct_total_avg"],@[@"cpu_peak",@"cpu_process_pct_total_max"],
                                    @[@"footprint_bytes",@"memory_phys_footprint_bytes_avg"],@[@"footprint_peak",@"memory_phys_footprint_bytes_max"],
                                    @[@"resident_bytes",@"memory_resident_bytes_avg"],@[@"resident_peak",@"memory_resident_bytes_max"],
@@ -491,6 +519,7 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback) {
         [buckets[key] addObject:row];
     }
     NSMutableArray *metricKeys = [@[@"cpu_pct",@"cpu_peak",@"footprint_bytes",@"footprint_peak",@"resident_bytes",@"resident_peak",
+        @"disk_sdk_event_cache_bytes",@"disk_sdk_event_cache_bytes_max",@"disk_sdk_database_bytes",@"disk_sdk_database_bytes_max",
         @"threads",@"threads_peak",@"fds",@"fds_peak",@"fps",@"frame_time_p95_ms",@"frame_time_p99_ms",
         @"slow_frame_ratio",@"frame_interval_count",@"frame_count",@"frame_coverage_ms",
         @"actual_rate",@"throughput_ratio",@"samples",@"coverage_ms",
@@ -530,7 +559,7 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback) {
         group[@"uploaded_value"] = uploadsNotRequired ? @"Not applicable" :
             PerfReportNumber(group[@"uploaded_count"]) ? [NSString stringWithFormat:@"%.3f", [group[@"uploaded_count"] doubleValue]] : @"N/A";
         group[@"uploaded_reason"] = uploadReasons.count ? [[[uploadReasons allObjects] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@"; "] : @"Serial batch and successful request evidence";
-        for (NSString *peak in @[@"cpu_total_pct_peak",@"footprint_peak_bytes",@"thread_peak",@"fd_peak",@"network_rate_peak"]) group[peak]=statistics[peak][@"max"];
+        // Main chart aliases use the median of per-run peaks; statistics retains the range.
         group[@"statistics"]=statistics; [groups addObject:group];
     }
     BOOL analysisReady=YES;
@@ -572,7 +601,8 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback) {
     [body appendString:@"<div class='data-note'><p>Same-process comparison · Not G1 acceptance</p><p>Same-process differences are exploratory. SDK caches are preserved; they do not establish isolated SDK overhead.</p></div>"];
     [body appendString:@"<p class='data-note'>Completed workloads with pending delivery contribute to exploratory statistics. Delivery remains pending; these observations do not establish complete upload or strict isolation.</p>"];
     if (!analysisReady) [body appendString:@"<p class='notice'>Some comparison statistics are unavailable because the shared report core failed. See comparison_summary.json for affected cases and groups.</p>"];
-    [body appendFormat:@"<div class='metric-grid'><div class='metric-card'><div class='metric-label'>Runs</div><div class='metric-value'>%lu</div></div><div class='metric-card'><div class='metric-label'>Configurations</div><div class='metric-value'>%lu</div></div><div class='metric-card'><div class='metric-label'>Run status</div><div class='metric-value'><span>%@</span></div></div><div class='metric-card'><div class='metric-label'>Report verdict</div><div class='metric-value'>%@</div><div class='metric-detail'>%@</div></div></div>",(unsigned long)rows.count,(unsigned long)groups.count,Escape(result[@"status"]),Escape(reportStatus[@"verdict"]),Escape([reportStatus[@"reasons"] componentsJoinedByString:@" | "])];
+    [body appendFormat:@"<div class='metric-grid'><div class='metric-card'><div class='metric-label'>Runs</div><div class='metric-value'>%lu</div></div><div class='metric-card'><div class='metric-label'>Configurations</div><div class='metric-value'>%lu</div></div><div class='metric-card'><div class='metric-label'>Run status</div><div class='metric-value'><span>%@</span></div></div></div>",(unsigned long)rows.count,(unsigned long)groups.count,Escape(result[@"status"])];
+    [body appendString:PerfReportAssessment(reportStatus ?: @{}, @"#section-evidence")];
     [body appendString:@"<h3>Per-case normalized status</h3>"];
     [body appendString:PerfReportTable(rows,@[@[@"case_id",@"Case"],@[@"normalized_execution",@"Execution"],@[@"normalized_measurement",@"Measurement"],@[@"normalized_delivery",@"Delivery"],@[@"normalized_verdict",@"Verdict"]])];
     body=environmentSection;
@@ -643,16 +673,16 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback) {
     [body appendString:@"<h3>Aligned measured phases</h3><p class='muted'>One panel per repetition. Warmup, cooldown and gaps are omitted; curves break at each run boundary.</p>"];
     [body appendString:[PerfReport alignedTimelines:result directory:directory charts:charts]];
     [body appendString:@"<h3>Disk Evidence</h3><p class='muted'>First/last measured observations. Run directory growth is not SDK cache size or bytes written.</p>"];
-    [body appendString:PerfReportTable(groups,@[@[@"label",@"Scenario / load"],@[@"disk_run_dir_bytes_start",@"Run directory start MiB",@1048576],@[@"disk_run_dir_bytes_end",@"Run directory end MiB",@1048576],@[@"disk_run_dir_bytes_growth",@"Run directory growth MiB",@1048576],@[@"disk_usable_bytes_min",@"Minimum free disk MiB",@1048576],@[@"disk_sample_count",@"Disk samples",@1],@[@"disk_observation_span_ms",@"Observed span ms",@1]])];
+    [body appendString:PerfReportTable(groups,@[@[@"label",@"Scenario / load"],@[@"disk_run_dir_bytes_start",@"Run directory start",@"storage_bytes"],@[@"disk_run_dir_bytes_end",@"Run directory end",@"storage_bytes"],@[@"disk_run_dir_bytes_growth",@"Run directory growth",@"storage_bytes"],@[@"disk_usable_bytes_min",@"Minimum free disk",@"storage_bytes"],@[@"disk_sample_count",@"Disk samples",@1],@[@"disk_observation_span_ms",@"Observed span ms",@1]])];
     [body appendString:@"<h3>Network and Availability</h3><p class='muted'>Workload HTTP and SDK uploads have different scopes. Upload request counts are separate from event counts.</p>"];
     NSString *uploadTitle = @"SDK uploaded events (Log + RUM, whole session)";
     for (NSDictionary *row in rows) if ([row[@"uploaded_events"][@"status"] isEqual:@"legacy"]) uploadTitle = @"SDK uploaded events";
-    [body appendString:PerfReportTable(groups,@[@[@"label",@"Scenario / load"],@[@"http_success_count",@"HTTP successes",@1],@[@"http_failure_count",@"HTTP failures",@1],@[@"http_response_body_bytes",@"HTTP response body MiB",@1048576],@[@"uploaded_value",uploadTitle],@[@"uploaded_reason",@"Upload count evidence"]])];
-    [body appendString:@"<p class='muted'>Reconstructed SDK uploaded events count Log + RUM records in successful requests across the whole diagnostic session (including warmup and drain), not just measured work or unique generated events. Replay is excluded. Ambiguous batches remain unavailable. Historical recorded counts retain their unverified scope. HTTP counts and body bytes cover measured workload requests only.</p><h3>Time Series</h3><p class='muted'>Measured phase only. Each run uses its own elapsed clock; curves are not joined across runs. Legend values are the last sample, not the run average.</p>"];
+    [body appendString:PerfReportTable(groups,@[@[@"label",@"Scenario / load"],@[@"http_success_count",@"HTTP successes",@1],@[@"http_failure_count",@"HTTP failures",@1],@[@"http_response_body_bytes",@"HTTP response body",@"storage_bytes"],@[@"uploaded_value",uploadTitle],@[@"uploaded_reason",@"Upload count evidence"]])];
+    [body appendString:@"<p class='muted'>Reconstructed SDK uploaded events count Log + RUM records in successful requests across the whole diagnostic session (including warmup and drain), not just measured work or unique generated events. Replay is excluded. Ambiguous batches remain unavailable. Historical recorded counts retain their unverified scope. HTTP counts and body bytes cover measured workload requests only.</p><h3>Time Series</h3><p class='muted'>Measured phase only. Each run uses its own elapsed clock; curves are not joined across runs. CPU curves use complete sampling windows. Network-rate legends show duration-weighted measured means; multi-run series use labels only.</p>"];
     for (NSDictionary *row in rows) {
         [body appendFormat:@"<details><summary data-no-i18n>%@ · %@</summary><div class='chart-grid'>",Escape(row[@"case_id"]),Escape(row[@"label"])];
         for (NSArray *plot in @[@[@"cpu_process_pct_total",@"CPU % / all active cores",@1],@[@"memory_phys_footprint_bytes",@"Physical footprint",@1048576],@[@"thread_count",@"Threads",@1],@[@"disk_run_dir_bytes",@"Run directory size",@1048576],@[@"disk_usable_bytes",@"Free disk space",@1048576]])
-            [body appendString:PerfReportTrend([NSString stringWithFormat:@"%@%@",plot[1],[plot[2] doubleValue]==1048576 ? @" (MiB)" : @""],samplesByCase[row[@"case_id"]],plot[0],[plot[2] doubleValue])];
+            [body appendString:PerfReportTrend(plot[1],samplesByCase[row[@"case_id"]],plot[0],[plot[2] doubleValue])];
         [body appendString:@"</div></details>"];
     }
     [body appendString:@"<h3>Frame Timing</h3>"];

@@ -1,4 +1,5 @@
 #import "CompatibilityRun.h"
+#import "PerfCompatibilityProbes.h"
 #import "SDKAdapter.h"
 #import <GuanceSDK/FTSDKAgent.h>
 #import <GuanceSDK/FTWKWebViewHandler.h>
@@ -70,7 +71,8 @@
 - (void)record:(NSString *)caseID status:(NSString *)status reason:(NSString *)reason details:(NSDictionary *)details {
     if (!self.running) return;
     NSDictionary *row = @{@"run_id":self.store.runID, @"case_id":caseID, @"status":status, @"reason":reason,
-        @"start_time_ms":PerfWallTime(), @"elapsed_ms":@((PerfNow()-self.started)*1000), @"details":details ?: @{}};
+        @"start_time_ms":PerfWallTime(), @"elapsed_ms":@((PerfNow()-self.started)*1000),
+        @"compatibility_contract_version":@1, @"details":details ?: @{}};
     [self.cases addObject:row]; [self.store append:@"compatibility.jsonl" object:row];
 }
 - (void)after:(NSTimeInterval)seconds perform:(void (^)(CompatibilityRun *run))block {
@@ -115,6 +117,9 @@
         self.metadata[@"probe_context"] = @{@"perf_ui_run_id":self.store.runID};
         [self.store write:@"run.json" object:self.metadata];
         [self record:@"sdk.init" status:@"passed" reason:@"Public initialization returned; ingestion is not inferred" details:nil];
+        for (NSDictionary *probe in [PerfCompatibilityProbes runWithAdapter:self.adapter config:config runID:self.store.runID]) {
+            [self.cases addObject:probe]; [self.store append:@"compatibility.jsonl" object:probe];
+        }
         if (![config.sdk[@"FTRumConfig"][@"enableTraceUserView"] boolValue]) [self.adapter startView:@"compatibility_ui" runID:self.store.runID];
     } @catch (NSException *exception) {
         [self record:@"sdk.init" status:@"failed" reason:exception.name details:nil]; [self finish:@"failed"]; return;

@@ -44,26 +44,33 @@ def load_process_network(run_dir, run):
         return {'error': str(error)}
 
 
-def process_network_window(evidence, stress, case_id, run_id):
+def process_network_window(evidence, stress, case_id, run_id, *, traffic_phase='measured'):
     """Actual counter differences at sampled boundaries, never interpolated bytes.
 
     Sampling is 1 Hz. Both boundaries use the first following observation, with
     offsets retained; the observed duration is NOT claimed to be the exact app
     phase duration. This is exploratory sampled process traffic, not wire bytes.
     """
+    if traffic_phase not in ('measured', 'measured_and_drain'):
+        raise ValueError('Unsupported process traffic phase')
     metric = {'value': None, 'status': 'unavailable', 'unit': 'bytes', 'scope': 'process',
-              'phase': 'measured', 'source': 'process-network/samples.jsonl',
+              'phase': traffic_phase, 'source': 'process-network/samples.jsonl',
               'collector': 'macos_nettop_pid_v1', 'method': 'boundary_sampled_counter_difference',
               'coverage_ms': 0, 'sample_count': 0}
     rate = {'avg': None, 'max': None, 'sample_count': 0, 'coverage_ms': 0, 'scope': 'process',
             'source': metric['source']}
     reason = evidence.get('error')
-    events = [row for row in stress if row.get('run_id', run_id) == run_id
-              and row.get('scenario') == case_id and row.get('measurement_phase') == 'measured']
+    case_events = [row for row in stress if row.get('run_id', run_id) == run_id
+                   and row.get('case_id', row.get('scenario')) == case_id]
+    events = [row for row in case_events if row.get('measurement_phase') == 'measured']
     starts = [row for row in events if row.get('phase') == 'start']
     ends = [row for row in events if row.get('phase') == 'complete']
+    if traffic_phase == 'measured_and_drain':
+        ends = [row for row in case_events if row.get('measurement_phase') == 'drain'
+                and row.get('phase') in ('drain_complete', 'complete')]
     if not reason and (len(starts) != 1 or len(ends) != 1):
-        reason = 'Missing unambiguous measured phase boundaries'
+        reason = 'Missing unambiguous ' + traffic_phase + ' phase boundaries'
+    partial_end = False
     if not reason:
         start, end = starts[0].get('time_ms'), ends[0].get('time_ms')
         if not finite(start) or not finite(end) or end <= start:
@@ -72,6 +79,9 @@ def process_network_window(evidence, stress, case_id, run_id):
         samples = evidence['samples']
         left = next((i for i, row in enumerate(samples) if row['time_ms'] >= start), None)
         right = next((i for i, row in enumerate(samples) if row['time_ms'] >= end), None)
+        if right is None and traffic_phase == 'measured_and_drain' and samples:
+            right = len(samples) - 1
+            partial_end = True
         if left is None or right is None or right <= left:
             reason = 'Process samples do not cover both phase boundaries'
         elif max(samples[left]['time_ms'] - start, samples[right]['time_ms'] - end) > 1500:
@@ -89,14 +99,37 @@ def process_network_window(evidence, stress, case_id, run_id):
         if not reason:
             total = sum(value for value, _ in intervals)
             duration = sum(dt for _, dt in intervals)
-            metric.update(value=total, status='complete', sample_count=len(intervals), coverage_ms=duration,
+            metric.update(value=total, status='partial' if partial_end else 'complete', sample_count=len(intervals), coverage_ms=duration,
                           requested_start_ms=start, requested_end_ms=end,
                           observed_start_ms=selected[0]['time_ms'], observed_end_ms=selected[-1]['time_ms'],
                           boundary_offsets_ms=[selected[0]['time_ms'] - start, selected[-1]['time_ms'] - end],
                           rx_bytes=selected[-1]['rx_bytes'] - selected[0]['rx_bytes'],
                           tx_bytes=selected[-1]['tx_bytes'] - selected[0]['tx_bytes'])
+            if partial_end:
+                metric.update(reason='Final process counter does not cover upload drain; known subtotal only',
+                              missing_tail_ms=end - selected[-1]['time_ms'])
             rate.update(avg=total * 1000 / duration,
                         max=max(value * 1000 / dt for value, dt in intervals),
                         sample_count=len(intervals), coverage_ms=duration)
-    metric['reason'] = reason
+    metric['reason'] = reason or metric.get('reason')
     return metric, rate
+
+
+def process_network_timeline(evidence, stress, run, resources):
+    """Project validated sampled PID counters at their own recorded timestamps."""
+    metric, _ = process_network_window(evidence, stress, run.get('scenario'), run['run_id'])
+    if metric['status'] != 'complete':
+        return [], metric['reason']
+    anchor = next((row for row in resources if finite(row.get('time_ms'))
+                   and finite(row.get('elapsed_ms'))), None)
+    origin = (anchor['time_ms'] - anchor['elapsed_ms']) if anchor else run.get('start_time_ms')
+    if not finite(origin):
+        return [], 'No recorded clock origin for process traffic timeline'
+    rows = [{'time_ms': row['time_ms'], 'elapsed_ms': row['time_ms'] - origin,
+             'phase': 'measured', 'run_id': run['run_id'],
+             'network_process_rx_bytes': row['rx_bytes'],
+             'network_process_tx_bytes': row['tx_bytes'],
+             'source': 'process-network/samples.jsonl'}
+            for row in evidence['samples']
+            if metric['observed_start_ms'] <= row['time_ms'] <= metric['observed_end_ms']]
+    return rows, None

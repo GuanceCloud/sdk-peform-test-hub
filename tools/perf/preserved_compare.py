@@ -62,9 +62,13 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
     def report():
         paths = [Path(c['run_dir']) for c in cases if c.get('run_dir')]
         links = {c['run_id']: c['baseline_run_id'] for c in cases if c.get('baseline_run_id') and c.get('run_id')}
-        summary = summarize(paths, links, allowed_platforms=(matrix['platform'],))
+        summary = summarize(paths, links, allowed_platforms=(matrix['platform'],),
+                            acceptance_policy='default')
         if summary['runs']:
             (output / 'matrix_summary.json').write_text(json.dumps(summary, indent=2) + '\n')
+            if summary['acceptance_input']:
+                (output / 'resolved_acceptance_profile.json').write_text(
+                    json.dumps(summary['acceptance_input']['profile'], indent=2) + '\n')
             (output / 'matrix_report.html').write_text(render(summary, paths, lang='zh'))
     save()
     baseline = None

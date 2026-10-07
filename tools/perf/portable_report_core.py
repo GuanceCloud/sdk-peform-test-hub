@@ -52,6 +52,11 @@ def invoke(request, keys):
     return response['metrics']
 
 
+def compatibility_cases(rows):
+    """Shared probe identities and evidence levels, also used by native iOS."""
+    return invoke({'operation': 'compatibility_cases', 'rows': json_safe(rows)}, ['report'])['report']
+
+
 def uploaded_events(run, envelope, events, complete_case_count, error=None, legacy_count=None):
     """Same conservative event-count calculation used by iOS JavaScriptCore."""
     run_fields = ('run_id', 'platform', 'framework', 'sdk_version', 'scenario')
@@ -69,17 +74,27 @@ def uploaded_events(run, envelope, events, complete_case_count, error=None, lega
     return invoke({'operation': 'uploaded_events', 'input': json_safe(selected)}, ['report'])['report']
 
 
-def weighted_metrics(rows, keys):
+def _resource_request(operation, rows, keys):
     # Send only the fields this operation reads. Reports must not pass arbitrary
     # run metadata, private configuration or credentials to a child process.
     keys = list(keys)
     selected = []
     for row in rows:
         selected.append({field: json_safe(row[field])
-                         for field in ('phase', 'sample_interval_ms', *keys, 'metric_availability')
+                         for field in ('phase', 'sample_interval_ms', 'elapsed_ms', 'cpu_peak_window_ms',
+                                       *keys, 'metric_availability')
                          if field in row})
-    request = {'operation': 'weighted_metrics', 'rows': selected, 'keys': keys}
+    request = {'operation': operation, 'rows': selected, 'keys': keys}
     return invoke(request, keys)
+
+
+def weighted_metrics(rows, keys):
+    return _resource_request('weighted_metrics', rows, keys)
+
+
+def cpu_timeline(rows, keys):
+    """The same complete CPU windows used by peak statistics, with gap markers."""
+    return _resource_request('cpu_timeline', rows, keys)
 
 
 def frame_timings(cases):
@@ -123,7 +138,8 @@ def paired_deltas(pairs):
 def selected_status_evidence(run, summary):
     # Status decisions need only these public evidence fields. Avoid passing
     # credentials or arbitrary run metadata into the Node adapter.
-    run_keys = ('run_id', 'platform', 'native_platform', 'scenario', 'threshold_version')
+    run_keys = ('run_id', 'platform', 'native_platform', 'scenario', 'threshold_version',
+                'schema_version', 'sdk_version')
     summary_keys = ('status', 'workload_status', 'measurement_status',
                     'delivery_status', 'verdict', 'threshold_version')
     run = run if isinstance(run, dict) else {}
@@ -243,6 +259,7 @@ def selected_acceptance_input(value):
         selected_cases[case_id] = {
             'status': select(item.get('status'), ('execution', 'measurement', 'delivery')),
             'comparison_eligible': item.get('comparison_eligible') if type(item.get('comparison_eligible')) is bool else None,
+            'analytical_comparison_eligible': item.get('analytical_comparison_eligible') if type(item.get('analytical_comparison_eligible')) is bool else None,
             'metrics': {metric_id: {**select(fact, ('median', 'min', 'max', 'count',
                                                    'minimum_run_coverage_ms')),
                                     'round_ids': [fingerprint(identifier) if isinstance(identifier, str) and identifier else None
@@ -255,8 +272,28 @@ def selected_acceptance_input(value):
                         'target': select(profile.get('target'), ('platform', 'device_tier', 'device_models')),
                         'cases': policies},
             'target': select(value.get('target'), ('platform', 'device_tier', 'device_model', 'target_kind',
-                                                   'simulator', 'build_type', 'synthetic', 'isolation')),
+                                                   'simulator', 'build_type', 'synthetic', 'isolation', 'recorded_device_execution')),
             'cases': selected_cases}
+
+
+def report_assessment(status):
+    """Describe an existing report verdict without changing its decision."""
+    selected = {key: json_safe(status.get(key)) for key in
+                ('execution', 'measurement', 'delivery', 'verdict', 'threshold_version', 'reasons', 'assessment_scope')}
+    evaluation = status.get('acceptance_evaluation')
+    if isinstance(evaluation, dict):
+        selected['acceptance_evaluation'] = {key: evaluation.get(key) for key in
+                                            ('profile_id', 'threshold_version')}
+        selected['acceptance_evaluation']['cases'] = {
+            case_id: {'engineering_eligible': case.get('engineering_eligible'), 'rules': [{key: json_safe(rule.get(key)) for key in
+                                ('metric_id', 'verdict', 'reason', 'median', 'min', 'max', 'limit', 'operator',
+                                 'observed_relation', 'valid_count', 'min_valid_count',
+                                 'minimum_run_coverage_ms', 'min_coverage_ms_per_run')}
+                                | {'definition': {key: (rule.get('definition') or {}).get(key) for key in
+                                                  ('version', 'unit', 'scope', 'method')}}
+                               for rule in case.get('rules', [])]}
+            for case_id, case in (evaluation.get('cases') or {}).items()}
+    return invoke({'operation': 'report_assessment', 'input': selected}, ['report'])['report']
 
 
 def evaluate_acceptance(value):
@@ -401,6 +438,11 @@ def pair_workload_reasons(pairs):
                         'http_workload_id': identity(http_id),
                         'http_workload_uncontrolled': http_id in ('unverified', 'unknown')
                             if isinstance(http_id, str) else False}
+        if 'android_diagnostics' in config:
+            diagnostics = config['android_diagnostics']
+            selected_run['config']['android_diagnostics'] = (
+                {key: comparable(diagnostics[key]) for key in ('sample_timings',) if key in diagnostics}
+                if isinstance(diagnostics, dict) else '@invalid-diagnostics')
         if isinstance(http_id, str) and 'uncontrolled_public_response' in http_id:
             selected_run['http_workload_uncontrolled'] = True
         selected = {'run': selected_run,

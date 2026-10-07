@@ -1,6 +1,7 @@
 import copy
 import importlib.util
 import json
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -63,8 +64,57 @@ class ReportDetailTests(unittest.TestCase):
             self.assertNotIn('Workload HTTP RX', rendered)
             self.assertNotIn('Device physical interfaces', rendered)
             self.assertNotIn('Process RX counter', rendered)
+            self.assertIn('CPU curves use complete windows', rendered)
         self.assertEqual(data, original)
 
+    def test_cpu_overlay_uses_complete_windows_mean_legend_and_gaps(self):
+        from report_presentation import comparison_timelines
+        rows = [{'phase': 'measured', 'elapsed_ms': end, 'sample_interval_ms': dt,
+                 'cpu_peak_window_ms': 1000, 'cpu_process_pct_total': value,
+                 'cpu_process_pct_single_core': value * 10}
+                for end, dt, value in ((10995, 995, 5), (11995, 1000, 10), (12005, 10, 1000))]
+        data = {'run': {'platform': 'ios', 'scenario': 'baseline'}, 'resource_samples': rows}
+        original = copy.deepcopy(data)
+        html = comparison_timelines([('C1 baseline', data)])
+        self.assertIn('<strong>12.46%</strong>', html)
+        self.assertNotIn('1000.00%', html)
+        self.assertIn('Time since first measured interval start (s)', html)
+        self.assertEqual(data, original)
+        rows[:] = [{'phase': 'measured', 'elapsed_ms': end, 'sample_interval_ms': 1000,
+                   'cpu_peak_window_ms': 1000, 'cpu_process_pct_total': value}
+                  for end, value in ((1000, 1), (2000, None), (3000, 3))]
+        html = comparison_timelines([('C1 baseline', data)])
+        cpu = html.split('aria-label="Process CPU / all active cores time series"', 1)[1].split('</svg>', 1)[0]
+        self.assertEqual(cpu.count('<polyline'), 2)
+
+    def test_cpu_timeline_does_not_drop_missing_timing_before_validation(self):
+        from report_presentation import comparison_timelines, timelines
+        valid = {'phase': 'measured', 'elapsed_ms': 1000, 'sample_interval_ms': 1000,
+                 'cpu_peak_window_ms': 1000, 'cpu_process_pct_total': 10,
+                 'memory_phys_footprint_bytes': 1024}
+        missing = {**valid, 'cpu_process_pct_total': 20}
+        missing.pop('elapsed_ms')
+        baseline = {'run': {'platform': 'ios'}, 'resource_samples': [valid], 'frame_samples': []}
+        incomplete = {'run': {'platform': 'ios'}, 'resource_samples': [valid, missing], 'frame_samples': []}
+        original = copy.deepcopy(incomplete)
+        rendered = comparison_timelines([('baseline', baseline), ('incomplete', incomplete)])
+        cpu = rendered.split('<h4>Process CPU / all active cores</h4>', 1)[1].split('</div></div>', 1)[0]
+        self.assertEqual(cpu.count('<polyline'), 1)
+        self.assertIn('incomplete <strong>15.00%</strong>', cpu)
+        single = timelines(incomplete)
+        self.assertNotIn('<h4>Process CPU / all active cores</h4>', single)
+        self.assertIn('<h4>Physical footprint</h4>', single)
+        self.assertEqual(incomplete, original)
+
+    def test_fps_delta_uses_relative_percent_and_display_bound_preserves_source(self):
+        from report_presentation import resource_charts
+        paired = [{'render_fps_relative_pct': 2}, {'render_fps_relative_pct': 6.47e-12}]
+        original = copy.deepcopy(paired)
+        html = resource_charts(['C1', 'C2'], [{'render_fps': 60}, {'render_fps': 60}], paired_metrics=paired)
+        self.assertIn('Δ +2.00%', html)
+        self.assertIn('Δ |change| &lt;0.01%', html)
+        self.assertNotIn('Δ +2.00 pp', html)
+        self.assertEqual(paired, original)
 
     def test_cpu_denominators_share_one_wide_chart_with_separate_deltas(self):
         from report_presentation import resource_charts
@@ -95,6 +145,34 @@ class ReportDetailTests(unittest.TestCase):
         self.assertEqual(by_title['SDK Generated Calls']['labels'], ['sdk_light'])
         self.assertEqual(by_title['SDK Generated Calls']['series'][0]['values'], [1200])
 
+    def test_capacity_units_convert_storage_to_gb_and_memory_to_gib(self):
+        from report_presentation import chart_unit, comparison_timelines, bars
+        from report_details import disk_table
+        rows = [{'phase': 'measured', 'elapsed_ms': 1000, 'disk_usable_bytes': 140858.32 * 1048576,
+                 'disk_run_dir_bytes': 2000000, 'memory_phys_footprint_bytes': 2 * 1024 ** 3}]
+        data = {'run': {'platform': 'ios'}, 'resource_samples': rows, 'frame_samples': []}
+        original = copy.deepcopy(data)
+        rendered = comparison_timelines([('baseline', data)])
+        disk = rendered.split('<h4>Free disk space</h4>', 1)[1].split('</div></div>', 1)[0]
+        self.assertIn('<strong>147.70 GB</strong>', disk)
+        self.assertIn('159.52 GB', disk)
+        self.assertNotIn('MiB', disk)
+        memory = rendered.split('<h4>Physical footprint</h4>', 1)[1].split('</div></div>', 1)[0]
+        self.assertIn('<strong>2.00 GiB</strong>', memory)
+        self.assertEqual(chart_unit('storage_bytes', [-2e12, None]), (' TB', 1e-12))
+        self.assertEqual(chart_unit('storage_bytes', [None, 0]), (' B', 1))
+        self.assertEqual(chart_unit(' MiB', [2048, None]), (' GiB', 1 / 1024))
+        table = disk_table([{'label': 'baseline', 'disk_usable_bytes_min': 147700000000,
+                            'disk_run_dir_bytes_growth': -2000000}])
+        self.assertIn('147.70 GB', table)
+        self.assertIn('-2.00 MB', table)
+        self.assertIn('N/A', table)
+        missing = bars('Disk', ['a', 'b'], [{'label': 'free', 'color': '#123456',
+                                          'values': [None, 147700000000]}], 'storage_bytes', show_missing=True)
+        self.assertIn('147.70 GB', missing)
+        self.assertIn('N/A', missing)
+        self.assertEqual(data, original)
+
     def test_semantic_byte_units_use_adaptive_chart_labels(self):
         from report_presentation import bars, chart_unit
         series = [{'label': 'UID', 'color': '#64748b', 'values': [1348908, None]}]
@@ -104,8 +182,8 @@ class ReportDetailTests(unittest.TestCase):
         self.assertIn('N/A', chart)
         self.assertNotIn('bytes</text>', chart)
         self.assertEqual(series, original)
-        self.assertEqual(chart_unit('bytes', [1348908]), (' MiB', 1 / 1048576))
-        self.assertEqual(chart_unit('B/s', [2048]), (' KiB/s', 1 / 1024))
+        self.assertEqual(chart_unit('bytes', [1348908]), (' MB', 1 / 1000000))
+        self.assertEqual(chart_unit('B/s', [2048]), (' KB/s', 1 / 1000))
 
     def test_small_memory_chart_uses_readable_units_without_changing_source(self):
         from report_presentation import timelines, bars, chart_unit, chart_number
@@ -146,7 +224,7 @@ class ReportDetailTests(unittest.TestCase):
         chart = comparison_timelines([('C1 baseline', first), ('C2 sdk_light', second)])
         cpu = chart.split('<h4>Process CPU / all active cores</h4>', 1)[1].split('</div></div>', 1)[0]
         self.assertEqual(cpu.count('<polyline'), 1)
-        self.assertIn('C2 sdk_light <strong>N/A</strong>', cpu)
+        self.assertIn('C2 sdk_light · legacy interval samples <strong>N/A</strong>', cpu)
         storage = chart.split('<h4>SDK SQLite + sidecars</h4>', 1)[1].split('</div></div>', 1)[0]
         self.assertNotIn('C1 baseline', storage)
         self.assertIn('C2 sdk_light', storage)
@@ -220,7 +298,7 @@ class ReportDetailTests(unittest.TestCase):
             self.assertEqual(result['disk_statistics']['disk_run_dir_bytes_growth'], -1048576)
             self.assertIsNone(result['resource_statistics']['network_process_rx_bytes']['avg'])
             for label in ('Memory peak MiB', 'Threads peak', 'Sample P99 ms', 'HTTP P99 ms',
-                          'SDK Generated Calls', 'Minimum free disk MiB', 'Network and Availability'):
+                          'SDK Generated Calls', 'Minimum free disk', 'Network and Availability'):
                 self.assertIn(label, html)
             self.assertIn('<html lang="zh">', html)
             self.assertIn('data-lang="en"', html)
@@ -285,7 +363,8 @@ class ReportDetailTests(unittest.TestCase):
             self.assertEqual(len(summary['groups']), 3)
             group = summary['groups'][0]
             self.assertEqual(group['metrics']['cpu_process_pct_total']['median'], 35)
-            self.assertEqual(group['metrics']['cpu_process_pct_total_max'], {'median': 40, 'min': 30, 'max': 50, 'count': 3})
+            # Each 1 s CPU window integrates the 250/750 ms boundary intervals.
+            self.assertEqual(group['metrics']['cpu_process_pct_total_max'], {'median': 35, 'min': 25, 'max': 45, 'count': 3})
             self.assertEqual(summary['groups'][2]['metrics']['log_count']['median'], 20)  # not 60
             self.assertEqual(group['metrics']['thread_count']['median'], 8)
             self.assertEqual(group['metrics']['disk_run_dir_bytes_growth']['median'], -1048576)
@@ -359,7 +438,7 @@ class ReportImprovementTests(unittest.TestCase):
 
     def test_word_delta_units_and_peak_units(self):
         from generate_word_report import metric_info
-        self.assertEqual(metric_info('disk_sdk_database_bytes_delta', 'en')[1:], ('MiB', 1048576))
+        self.assertEqual(metric_info('disk_sdk_database_bytes_delta', 'en')[1:], ('bytes', 1))
         self.assertEqual(metric_info('thread_count_peak_delta', 'en')[1], 'count')
         self.assertEqual(metric_info('cocos_active_nodes_peak', 'en')[1], 'count')
         self.assertEqual(metric_info('memory_phys_footprint_bytes_peak_delta', 'en')[1], 'MiB')

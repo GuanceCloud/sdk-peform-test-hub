@@ -7,6 +7,9 @@ import android.util.Log;
 import com.ft.sdk.DeviceMetricsMonitorType;
 import com.ft.sdk.ErrorMonitorType;
 import com.ft.sdk.FTLoggerConfig;
+import com.ft.sdk.FTLogger;
+import com.ft.sdk.garble.bean.ResourceParams;
+import com.ft.sdk.garble.bean.NetStatusBean;
 import com.ft.sdk.FTRUMConfig;
 import com.ft.sdk.FTRUMGlobalManager;
 import com.ft.sdk.FTSDKConfig;
@@ -126,6 +129,8 @@ class PerfTestRunner {
         executor.shutdownNow();
     }
 
+    private final WorkloadHTTPMetrics workloadHTTPMetrics = new WorkloadHTTPMetrics();
+
     private void run(Mode mode) {
         RunStore store = null;
         ResourceSampler resourceSampler = null;
@@ -167,7 +172,7 @@ class PerfTestRunner {
             writeRunStart(store, mode, startMs);
 
             LogUtils.registerInnerLogCacheToFile(store.innerLogFile());
-            resourceSampler = new ResourceSampler(appContext, store, startMs);
+            resourceSampler = new ResourceSampler(appContext, store, startMs, workloadHTTPMetrics);
             resourceSampler.start();
 
             sdkTraffic = new SdkTrafficMonitor();
@@ -196,6 +201,7 @@ class PerfTestRunner {
             }
 
             resourceSampler.setPhase("drain");
+            JSONObject drainTrafficStart = sdkTraffic.snapshot();
             listener.onProgress("Workload ended; observing SDK queues (up to " + config.uploadHardSeconds + " seconds)");
             uploadCompletion = sdkDeliveryPending ? UploadDrain.drain(config, sdkTraffic, store)
                     : new JSONObject().put("version", 4).put("run_id", store.getRunId())
@@ -206,6 +212,16 @@ class PerfTestRunner {
                         .put("status", "not_required")
                         .put("sdk_storage_retained", true).put("safe_to_clear_sdk_storage", false)
                         .put("next_round_blocked", false).put("reason", "SDK was not initialized for this baseline");
+            if (activeCase != null) {
+                JSONObject drain = stressEvent(store.getRunId(), activeCase.scenario, "drain_complete",
+                        "scenario.upload_drain.completed", 0);
+                drain.put("measurement_phase", "drain");
+                drain.put("sdk_traffic_window", new JSONObject().put("start", drainTrafficStart)
+                        .put("end", sdkTraffic.snapshot()));
+                drain.put("upload_status", uploadCompletion.optString("status"));
+                store.appendJsonLine("stress.jsonl", drain);
+            }
+            activeCase = null;
             store.finishRound(appContext, sdkDeliveryPending, uploadCompletion);
             resourceSampler.setScenario("finishing");
             long endMs = System.currentTimeMillis();
@@ -357,7 +373,9 @@ class PerfTestRunner {
         run.put("platform", "android");
         run.put("native_platform", "android");
         run.put("measurement_contract", new JSONObject()
-                .put("version", 1).put("collector_version", "android-p0-v1")
+                .put("version", 1).put("collector_version", "android-p0-v2")
+                .put("diagnostics_activation", "baseline_and_sdk_on")
+                .put("frame_observation", "Choreographer_callback")
                 .put("cpu_total_denominator", "cpu_core_count")
                 .put("resource_phase", "measured").put("resource_aggregation", "duration_weighted")
                 .put("scheduler", LoadScheduler.IDENTITY)
@@ -417,22 +435,27 @@ class PerfTestRunner {
         store.writeJson("run.json", run);
     }
 
+    private void requireRum() throws SkippedCaseException, JSONException {
+        if (!config.enableRum) throw new SkippedCaseException("RUM is disabled for this run", details("enable_rum", false));
+    }
+
     private int[] runCompatibility(RunStore store) throws IOException {
         CompatibilityCounters counters = new CompatibilityCounters();
         runCase(store, counters, "compat.sdk.install", "SDK base install", () -> {
             installSdk(store);
             return details("sdk_version", FTSdk.AGENT_VERSION);
         });
-        runCase(store, counters, "compat.log.custom", "Log custom write", () -> {
+        runCase(store, counters, "compat.log.api", "Log public API", () -> {
             ensureSdk(store);
             if (!config.enableLog) {
                 throw new SkippedCaseException("Log is disabled for this run", details("enable_log", false));
             }
-            Log.i(TAG, "perf compatibility log case_id=compat.log.custom");
+            FTLogger.getInstance().logBackground("Synthetic compatibility event", "info", tags("case_id", "compat.log.api"));
             return details("generated", 1);
         });
         runCase(store, counters, "compat.rum.view", "RUM View write", () -> {
             ensureSdk(store);
+            requireRum();
             HashMap<String, Object> viewTags = tags("case_id", "compat.rum.view");
             viewTags.put("run_id", store.getRunId());
             FTRUMGlobalManager.get().startView("PerfCompatibilityView", viewTags);
@@ -442,8 +465,22 @@ class PerfTestRunner {
         });
         runCase(store, counters, "compat.rum.action", "RUM Action write", () -> {
             ensureSdk(store);
+            requireRum();
             FTRUMGlobalManager.get().addAction("PerfCompatibilityAction", "tap", tags("case_id", "compat.rum.action"));
             return details("generated", 1);
+        });
+        runCase(store, counters, "compat.rum.resource.api", "RUM Resource public API", () -> {
+            ensureSdk(store); requireRum();
+            String key = store.getRunId() + "-resource-api";
+            ResourceParams params = new ResourceParams();
+            params.url = "https://fixture.invalid/perf-api-probe";
+            params.resourceMethod = "GET"; params.resourceStatus = 200;
+            params.responseContentLength = 9; params.responseBody = "synthetic";
+            FTRUMGlobalManager.get().startResource(key);
+            FTRUMGlobalManager.get().addResource(key, params, new NetStatusBean());
+            FTRUMGlobalManager.get().stopResource(key);
+            JSONObject observed = details("synthetic_resource", true);
+            return observed.put("network_request_sent", false);
         });
         runCase(store, counters, "compat.rum.resource", "RUM Resource write", () -> {
             ensureSdk(store);
@@ -459,14 +496,17 @@ class PerfTestRunner {
         });
         runCase(store, counters, "compat.rum.error", "RUM Error write", () -> {
             ensureSdk(store);
+            requireRum();
             FTRUMGlobalManager.get().addError("PerfCompatibilityError", "Synthetic non-crash error", ErrorType.JAVA, AppState.RUN, tags("case_id", "compat.rum.error"));
             return details("generated", 1);
         });
         runCase(store, counters, "compat.trace.header", "Trace header generation", () -> {
             ensureSdk(store);
-            HashMap<String, String> headers = FTTraceManager.get().getTraceHeader(config.httpRequestUrl);
+            if (!config.enableTrace) throw new SkippedCaseException("Trace is disabled for this run", details("enable_trace", false));
+            HashMap<String, String> headers = FTTraceManager.get().getTraceHeader("https://fixture.invalid/perf-api-probe");
+            if (headers == null || headers.isEmpty()) throw new IllegalStateException("Enabled Trace API returned no headers");
             JSONObject json = details("header_count", headers.size());
-            json.put("headers", new JSONObject(headers));
+
             return json;
         });
         runCase(store, counters, "compat.session_replay.module", "Session Replay module presence", () -> {
@@ -532,7 +572,7 @@ class PerfTestRunner {
             generated += runScenario(store, resourceSampler, testCase.scenario, testCase.usesSdk(), testCase.rate, config.threadCount);
             scenarios++;
         }
-        activeCase = null;
+        // Keep the final measured case identity until its upload boundary is exported.
         return new int[]{scenarios, generated};
     }
 
@@ -570,12 +610,16 @@ class PerfTestRunner {
         AtomicInteger httpSuccess = new AtomicInteger(), httpFailures = new AtomicInteger();
         AtomicLong httpBytes = new AtomicLong();
         LoadScheduler load = new LoadScheduler(256);
+        WorkloadSampleTrace timings = new WorkloadSampleTrace(config.diagnosticSampleTimings, measurementPhase, scenario);
         load.run(seconds, ratePerSecond, threadCount, stopRequested::get, (index, producerIndex, done) -> {
             generated.incrementAndGet();
             long before = System.nanoTime();
+            WorkloadSampleTrace.Record timing = timings.begin(index, producerIndex, before);
             ProducedCounters produced = new ProducedCounters();
             LoadScheduler.Completion complete = success -> {
-                sampleDuration.add(System.nanoTime()-before);
+                long sampleEnded = System.nanoTime();
+                sampleDuration.add(sampleEnded-before);
+                timings.finish(timing, sampleEnded, success);
                 logGenerated.addAndGet(produced.logCount);
                 rumActionGenerated.addAndGet(produced.rumActionCount);
                 rumResourceGenerated.addAndGet(produced.rumResourceCount);
@@ -584,7 +628,7 @@ class PerfTestRunner {
             };
             try {
                 produceStressSample(scenario, producerIndex, index, useSdk, sdkDuration, httpDuration,
-                        produced, httpSuccess, httpFailures, httpBytes, errors, complete);
+                        produced, httpSuccess, httpFailures, httpBytes, errors, complete, timing);
             } catch (Throwable throwable) { errors.incrementAndGet(); complete.done(false); }
         }, () -> maybeWriteStressSample(store, scenario, ratePerSecond, threadCount, generated.get(), errors.get(),
                 logGenerated.get(), rumActionGenerated.get(), rumResourceGenerated.get(), rumErrorGenerated.get(),
@@ -616,9 +660,11 @@ class PerfTestRunner {
         sampleDuration.write(complete, "sample_duration", "producer_iteration_including_http");
         sdkDuration.write(complete, "sdk_api_duration", "android_log_and_explicit_rum_calls_excluding_http_callbacks");
         httpDuration.write(complete, "http_duration", "request_execution_through_response_body");
+        complete.put("sample_timing_evidence", timings.evidence());
         // Deprecated alias retains its original sample scope.
         sampleDuration.write(complete, "api_call", "producer_iteration_including_http");
         store.appendJsonLine("stress.jsonl", complete);
+        timings.write(store);
         listener.onProgress("Scenario " + scenario + " completed, generated=" + count + ", errors=" + errors.get());
         return count;
     }
@@ -649,43 +695,65 @@ class PerfTestRunner {
     private void produceStressSample(String scenario, int producer, int index, boolean useSdk,
                                      DurationStats sdkDuration, DurationStats httpDuration, ProducedCounters counters,
                                      AtomicInteger httpSuccess, AtomicInteger httpFailures, AtomicLong httpBytes, AtomicInteger errors,
-                                     LoadScheduler.Completion done) {
+                                     LoadScheduler.Completion done, WorkloadSampleTrace.Record timing) {
         HashMap<String, Object> tags = new HashMap<>();
         tags.put("scenario", scenario); tags.put("producer", String.valueOf(producer)); tags.put("index", String.valueOf(index));
         if (config.enableLog) {
             if (useSdk) {
-                sdkDuration.record(() -> Log.i(TAG, "perf " + scenario + " log " + index + " producer=" + producer));
+                long sdkStarted = System.nanoTime();
+                try { sdkDuration.record(() -> Log.i(TAG, "perf " + scenario + " log " + index + " producer=" + producer)); }
+                finally { if (timing != null) timing.logNs = System.nanoTime()-sdkStarted; }
                 counters.logCount = 1;
             } else Log.i(TAG, "perf " + scenario + " log " + index + " producer=" + producer);
         }
         if (!config.enableRum) { done.done(true); return; }
         if (useSdk) {
-            sdkDuration.record(() -> FTRUMGlobalManager.get().addAction("PerfStressAction", "stress", 0, tags));
+            long sdkStarted = System.nanoTime();
+            try { sdkDuration.record(() -> FTRUMGlobalManager.get().addAction("PerfStressAction", "stress", 0, tags)); }
+            finally { if (timing != null) timing.actionNs = System.nanoTime()-sdkStarted; }
             counters.rumActionCount = 1;
         }
         Request request = new Request.Builder().url(config.httpRequestUrl).get()
                 .header("x-ft-perf", "true").header("x-ft-perf-request-id", scenario+"-"+producer+"-"+index).build();
         long before = System.nanoTime();
+        if (timing != null) timing.httpStartNs = before;
         Call call = httpClient(useSdk).newCall(request);
         // stop() can race creation after cancelAll(); cancel this newly admitted call too.
         if (stopRequested.get()) call.cancel();
         call.enqueue(new Callback() {
             @Override public void onFailure(Call call, IOException error) {
-                httpDuration.add(System.nanoTime()-before); httpFailures.incrementAndGet(); done.done(false);
+                if (timing != null) timing.callbackNs = System.nanoTime();
+                long metricsStarted = System.nanoTime();
+                workloadHTTPMetrics.finishCall(call, true);
+                long httpEnded = System.nanoTime();
+                if (timing != null) { timing.httpMetricsNs = httpEnded-metricsStarted; timing.httpEndNs = httpEnded; }
+                httpDuration.add(httpEnded-before); httpFailures.incrementAndGet(); done.done(false);
             }
             @Override public void onResponse(Call call, Response response) {
-                boolean success = false;
+                if (timing != null) timing.callbackNs = System.nanoTime();
+                boolean success = false, observedBody = false;
                 try (Response body = response) {
                     httpBytes.addAndGet(drainResponse(body.body()));
+                    observedBody = true;
                     success = body.code() >= 200 && body.code() < 400;
                 } catch (Throwable failure) { errors.incrementAndGet(); success = false; }
-                finally { httpDuration.add(System.nanoTime()-before); }
+                finally {
+                    long metricsStarted = System.nanoTime();
+                    if (timing != null) timing.bodyEndNs = metricsStarted;
+                    workloadHTTPMetrics.finishCall(call, !observedBody);
+                    long httpEnded = System.nanoTime();
+                    if (timing != null) { timing.httpMetricsNs = httpEnded-metricsStarted; timing.httpEndNs = httpEnded; }
+                    httpDuration.add(httpEnded-before);
+                }
                 if (success) httpSuccess.incrementAndGet(); else httpFailures.incrementAndGet();
                 try {
                     if (useSdk) {
                         counters.rumResourceCount = 1;
                         if (index % 50 == 0) {
-                            sdkDuration.record(() -> FTRUMGlobalManager.get().addError("PerfStressError", "Synthetic mixed error", ErrorType.JAVA, AppState.RUN, tags));
+                            long sdkStarted = System.nanoTime();
+                            if (timing != null) { timing.syntheticError = true; timing.startError(); }
+                            try { sdkDuration.record(() -> FTRUMGlobalManager.get().addError("PerfStressError", "Synthetic mixed error", ErrorType.JAVA, AppState.RUN, tags)); }
+                            finally { if (timing != null) { timing.errorNs = System.nanoTime()-sdkStarted; timing.endError(); } }
                             counters.rumErrorCount = 1;
                         }
                     }
@@ -868,7 +936,8 @@ class PerfTestRunner {
             line.put("case_id", caseId);
             line.put("name", name);
             line.put("status", status);
-            line.put("reason", reason == null ? "" : reason);
+            line.put("compatibility_contract_version", 1);
+            line.put("reason", reason == null || reason.isEmpty() ? "Probe returned without exception; generation and delivery not inferred" : reason);
             line.put("start_time_ms", System.currentTimeMillis() - durationMs);
             line.put("duration_ms", durationMs);
             line.put("details", details == null ? new JSONObject() : details);
@@ -897,10 +966,14 @@ class PerfTestRunner {
         }
         long started = SystemClock.elapsedRealtime();
         long startedNs = System.nanoTime();
-        try (Response response = httpClient(useSdkClient).newCall(request).execute()) {
+        Call call = httpClient(useSdkClient).newCall(request);
+        boolean observedBody = false;
+        try (Response response = call.execute()) {
             long responseBytes = drainResponse(response.body());
+            observedBody = true;
             return new HttpResult(response.code(), responseBytes, SystemClock.elapsedRealtime() - started);
         } finally {
+            workloadHTTPMetrics.finishCall(call, !observedBody);
             if (duration != null) duration.add(System.nanoTime() - startedNs);
         }
     }
@@ -915,7 +988,7 @@ class PerfTestRunner {
             if (client == null) {
                 Dispatcher dispatcher = new Dispatcher();
                 dispatcher.setMaxRequests(256); dispatcher.setMaxRequestsPerHost(256);
-                client = new OkHttpClient.Builder().dispatcher(dispatcher)
+                client = new OkHttpClient.Builder().dispatcher(dispatcher).eventListenerFactory(workloadHTTPMetrics)
                         .connectTimeout(HTTP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                         .readTimeout(HTTP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                         .writeTimeout(HTTP_TIMEOUT_SECONDS, TimeUnit.SECONDS)

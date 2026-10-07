@@ -109,6 +109,17 @@ class WordReportTests(unittest.TestCase):
         render_docx(build_analysis([baseline, sdk]), output)
         self.assertTrue(output.is_file())
 
+    def test_word_capacity_units_preserve_signed_values_and_missing_data(self):
+        values = {'median': 147700000000, 'min': 147600000000, 'max': 148000000000, 'count': 3}
+        self.assertEqual(metric_row('disk_usable_bytes_min', values, 'en')[1:4],
+                         ['GB', '147.700', '147.600 – 148.000'])
+        self.assertEqual(metric_row('disk_run_dir_bytes_growth', {'median': -2000000, 'min': -3000000, 'max': -1000000}, 'en')[1:4],
+                         ['MB', '-2.000', '-3.000 – -1.000'])
+        memory = {'median': 2 * 1024 ** 3, 'min': 1024 ** 3, 'max': 3 * 1024 ** 3}
+        self.assertEqual(metric_row('memory_phys_footprint_bytes', memory, 'en')[1:4],
+                         ['GiB', '2.000', '1.000 – 3.000'])
+        self.assertEqual(metric_row('disk_usable_bytes_min', {}, 'en')[2], 'N/A')
+
     def test_units_keep_cpu_points_memory_and_ratios_distinct(self):
         values = {'median': 1048576, 'min': 524288, 'max': 2097152, 'count': 3}
         self.assertEqual(metric_row('memory_phys_footprint_bytes_delta', values, 'en')[1:4], ['MiB', '1.000', '0.500 – 2.000'])
@@ -193,15 +204,15 @@ class WordReportTests(unittest.TestCase):
                                                  'method': 'median_of_duration_weighted_run_means'},
                                   'operator': 'max', 'limit': 11, 'min_valid_count': 3,
                                   'min_coverage_ms_per_run': 1000}]}}}
-        analysis = build_analysis([path], acceptance_profile=profile)
+        analysis = build_analysis([path], acceptance_profile=profile, assessment_scope='acceptance')
         self.assertEqual(analysis['acceptance_gate'], 'evaluated')
         self.assertEqual(analysis['report_status']['threshold_version'], 'fixture-v1')
         self.assertEqual(analysis['report_status']['verdict'], 'inconclusive')
         output = self.root / 'acceptance.docx'
         render_docx(analysis, output, 'en')
         paragraphs = '\n'.join(paragraph.text for paragraph in Document(output).paragraphs)
-        self.assertIn('Acceptance gate: synthetic-word-fixture · fixture-v1', paragraphs)
-        self.assertIn('Report verdict: inconclusive', paragraphs)
+        self.assertIn('Rule version: synthetic-word-fixture · fixture-v1', paragraphs)
+        self.assertIn('Performance verdict: Cannot determine whether performance meets the limits', paragraphs)
         self.assertIn('This report evaluates the declared versioned acceptance rules', paragraphs)
         self.assertNotIn('Device acceptance is not evaluated', paragraphs)
 
@@ -236,7 +247,7 @@ class WordReportTests(unittest.TestCase):
         self.assertEqual([p.text for p in doc.paragraphs if p.style.name == 'Heading 1'],
                          [en for _, en, _ in SECTIONS])
         self.assertIn('Android', doc.paragraphs[0].text)
-        self.assertIn('Report verdict: inconclusive', '\n'.join(p.text for p in doc.paragraphs))
+        self.assertIn('Performance verdict: Cannot determine whether performance meets the limits', '\n'.join(p.text for p in doc.paragraphs))
         self.assertIn('api_calls_returned_no_sdk_internal_readback', '\n'.join(p.text for p in doc.paragraphs))
 
     def test_android_applied_config_rejects_unknown_schema(self):
@@ -420,7 +431,8 @@ class WordReportTests(unittest.TestCase):
                          [zh for _, _, zh in SECTIONS])
         self.assertIn('仅功能证据', paragraphs)
         self.assertIn('未形成最优配置结论', paragraphs)
-        self.assertIn('报告结论：结论未定', paragraphs)
+        self.assertIn('验收状态：未配置验收规则', paragraphs)
+        self.assertIn('性能结论：暂无法判定是否达标', paragraphs)
         self.assertIn('未配置版本化验收阈值', paragraphs)
         self.assertIn('N/A', paragraphs)
         # SDK-only call charts are omitted for an SDK-off baseline.

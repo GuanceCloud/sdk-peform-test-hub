@@ -4,12 +4,47 @@ import unittest
 
 from generate_ios_network_report import generate as generate_network
 from generate_matrix_report import summarize, render
-from generate_report import generate, load_run
+from generate_report import comparison, generate, load_run
 from generate_word_report import build_analysis
 import test_matrix_report as matrix_fixtures
 
 
 class ReportEntryParityTests(unittest.TestCase):
+    def test_android_sample_timing_mismatch_rejects_comparison_in_all_reports(self):
+        baseline = self.run_fixture('android', 'timing-base')
+        current = self.run_fixture('android', 'timing-sdk', baseline='timing-base')
+        for path, enabled in [(baseline, False), (current, True)]:
+            run = json.loads((path / 'run.json').read_text())
+            run['config']['android_diagnostics'] = {'sample_timings': enabled}
+            (path / 'run.json').write_text(json.dumps(run))
+        reason = 'Different Android diagnostic sample timing flag'
+        single = comparison(load_run(current), load_run(baseline))
+        self.assertFalse(single['eligible'])
+        self.assertIn(reason, single['reasons'])
+        grouped, word = summarize([baseline, current]), build_analysis([baseline, current])
+        self.assertEqual(grouped['runs'], word['runs'])
+        pair = next(run['pair'] for run in grouped['runs'] if run['run_id'] == 'timing-sdk')
+        self.assertFalse(pair['eligible'])
+        self.assertIn(reason, pair['reasons'])
+
+    def test_timed_ios_cpu_window_peaks_agree_without_rewriting_raw_samples(self):
+        path = self.run_fixture('ios', 'cpu-boundary')
+        rows = [{'run_id': path.name, 'phase': 'measured', 'elapsed_ms': end,
+                 'sample_interval_ms': dt, 'cpu_process_pct_total': value,
+                 'cpu_process_pct_single_core': value * 10}
+                for end, dt, value in ((10995, 995, 5), (11995, 1000, 10), (12005, 10, 1000))]
+        raw = ''.join(json.dumps(row) + '\n' for row in rows)
+        (path / 'resource_samples.jsonl').write_text(raw)
+        single, grouped, word = generate(path), summarize([path]), build_analysis([path])
+        cpu = single['resource_statistics']['cpu_process_pct_total']
+        self.assertAlmostEqual(cpu['max'], 14.95)
+        self.assertEqual(grouped['runs'][0]['metrics']['cpu_process_pct_total_max'], cpu['max'])
+        self.assertEqual(word['groups'][0]['metrics']['cpu_process_pct_total_max']['median'], cpu['max'])
+        self.assertEqual(grouped['runs'][0]['resource_peak_provenance'],
+                         word['runs'][0]['resource_peak_provenance'])
+        self.assertEqual(cpu['raw_interval_max'], 1000)
+        self.assertEqual((path / 'resource_samples.jsonl').read_text(), raw)
+
     def setUp(self):
         self.fixtures = matrix_fixtures.MatrixReportTests()
         self.fixtures.setUp()

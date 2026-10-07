@@ -33,6 +33,14 @@ static NSDictionary *Calculate(NSString *method, NSArray *arguments, NSArray<NSS
 }
 
 @implementation PerfReportCore
++ (NSDictionary *)compatibilityCases:(NSArray<NSDictionary *> *)rows error:(NSError **)error {
+    return Calculate(@"compatibilityCases", @[rows], @[], error);
+}
++ (NSDictionary<NSString *, NSDictionary *> *)cpuTimeline:(NSArray<NSDictionary *> *)rows
+                                                      keys:(NSArray<NSString *> *)keys
+                                                     error:(NSError **)error {
+    return Calculate(@"cpuTimeline", @[rows, keys], keys, error);
+}
 + (NSDictionary *)uploadedEvents:(NSDictionary *)input error:(NSError **)error {
     return Calculate(@"uploadedEvents", @[input], @[], error);
 }
@@ -75,6 +83,9 @@ static NSDictionary *Calculate(NSString *method, NSArray *arguments, NSArray<NSS
 }
 + (NSDictionary *)evaluateAcceptance:(NSDictionary *)input error:(NSError **)error {
     return Calculate(@"evaluateAcceptance", @[input], @[], error);
+}
++ (NSDictionary *)reportAssessment:(NSDictionary *)status error:(NSError **)error {
+    return Calculate(@"reportAssessment", @[status], @[], error);
 }
 + (NSDictionary<NSString *, NSDictionary *> *)contractPairReasons:(NSDictionary<NSString *, NSDictionary *> *)pairs
                                                          error:(NSError **)error {

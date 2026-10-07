@@ -103,7 +103,7 @@
           "scale": 1
         }
       ],
-      "note": "Mean: median of per-run duration-weighted means. Peak: highest measured sample across completed runs. CPU is relative to all active cores."
+      "note": "Mean: median of per-run duration-weighted means. CPU peak: median of per-run complete sampling-window maxima where timing is available; raw interval maxima remain in evidence. CPU is relative to all active cores."
     },
     {
       "title": "Scenario Memory",
@@ -122,7 +122,7 @@
           "scale": 9.5367431640625e-07
         }
       ],
-      "note": "Mean: median of per-run duration-weighted means. Peak: highest measured sample across completed runs. iOS physical footprint is distinct from Android PSS."
+      "note": "Mean: median of per-run duration-weighted means. Peak: median of independent per-run measured maxima; min\u2013max remains in evidence. iOS physical footprint is distinct from Android PSS."
     },
     {
       "title": "Scenario Workload HTTP Network",
@@ -141,7 +141,7 @@
           "scale": 1
         }
       ],
-      "note": "Workload NSURLSession transaction headers + encoded body, counted on completion. Excludes SDK uploads, in-flight bytes and socket/TLS overhead; not process or Android UID traffic."
+      "note": "Mean: median of per-run duration-weighted means. Peak: median of per-run measured maxima. Workload NSURLSession transaction headers + encoded body, counted on completion. Excludes SDK uploads, in-flight bytes and socket/TLS overhead; not process or Android UID traffic."
     },
     {
       "title": "Threads and File Descriptors",
@@ -160,7 +160,26 @@
           "scale": 1
         }
       ],
-      "note": "Thread counts are measured. File descriptor counts are N/A when not collected; missing values are never zero."
+      "note": "Peaks are medians of independent per-run measured maxima; min\u2013max remains in evidence. File descriptor counts are N/A when not collected; missing values are never zero."
+    },
+    {
+      "title": "SDK event cache occupancy",
+      "unit": "storage_bytes",
+      "series": [
+        {
+          "key": "disk_sdk_event_cache_bytes",
+          "label": "Per-run mean \u00b7 median across runs",
+          "color": "#2563eb",
+          "scale": 1
+        },
+        {
+          "key": "disk_sdk_event_cache_bytes_max",
+          "label": "Per-run peak \u00b7 median across runs",
+          "color": "#0d9488",
+          "scale": 1
+        }
+      ],
+      "note": "SDK event cache occupancy measures logical file sizes: Android FileDataStore tree plus SQLite/sidecars; iOS SQLite/sidecars. Includes retained history and storage metadata; excludes Replay, host outputs and memory queues. Samples are not atomic; missing or bounded-out scans remain N/A. Paired changes are not isolated new SDK allocations."
     }
   ],
   "overhead": [
@@ -221,7 +240,7 @@
           "scale": 1
         }
       ],
-      "note": "Two CPU denominators are shown separately; legend values are the last measured sample."
+      "note": "CPU curves use complete windows at the recorded sampling interval, matching CPU peaks. Short boundary intervals contribute by duration; incomplete windows and gaps have no CPU value. Raw interval samples remain in evidence. Two CPU denominators are shown separately; legends identify the series, with per-run means and peaks in resource evidence."
     },
     {
       "title": "Memory",
@@ -259,7 +278,7 @@
           "scale": 1
         }
       ],
-      "note": "Completed workload transactions only, including redirects. SDK uploads and other process traffic are not observed. Missing transaction metrics invalidate the interval."
+      "note": "Completed workload transactions only, including redirects. Includes HTTP headers and encoded bodies, including SDK-added Trace headers; excludes SDK uploads and socket/TLS overhead. Missing transaction metrics invalidate the interval."
     },
     {
       "title": "Device Network",
@@ -282,22 +301,28 @@
     },
     {
       "title": "Run Output Size",
-      "unit": " MiB",
+      "unit": "storage_bytes",
       "series": [
         {
           "key": "disk_run_dir_bytes",
           "label": "Run directory",
           "color": "#475569",
-          "scale": 9.5367431640625e-07
+          "scale": 1
+        },
+        {
+          "key": "disk_sdk_event_cache_bytes",
+          "label": "SDK event cache occupancy",
+          "color": "#2563eb",
+          "scale": 1
         },
         {
           "key": "disk_sdk_database_bytes",
           "label": "SDK SQLite + sidecars",
           "color": "#d97706",
-          "scale": 9.5367431640625e-07
+          "scale": 1
         }
       ],
-      "note": "Run directory and pinned SDK SQLite/WAL/SHM/journal logical sizes. SDK files persist between same-process runs; excludes Replay files and in-memory queues."
+      "note": "Run output and SDK event-cache logical file sizes. iOS event cache uses SQLite + WAL/SHM/journal; Android uses FileDataStore plus SQLite/sidecars. Includes retained history; excludes Replay and memory queues. SQLite remains a separate component."
     },
     {
       "title": "Threads and File Descriptors",
@@ -316,7 +341,7 @@
           "scale": 1
         }
       ],
-      "note": "Thread counts are measured. File descriptor counts are N/A when not collected; missing values are never zero."
+      "note": "Peaks are medians of independent per-run measured maxima; min\u2013max remains in evidence. File descriptor counts are N/A when not collected; missing values are never zero."
     }
   ]
 }

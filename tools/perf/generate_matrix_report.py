@@ -13,11 +13,11 @@ import re
 import sys
 
 from report_presentation import throughput_availability, UPLOAD_ACCEPTANCE_NOTE, sdk_versions_text
-from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows
+from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows, CPU_PEAK_COLUMNS, cpu_peak_rows
 from generate_report import (METRICS, comparison, display, load_run, numeric,
                              read_json, redact, summarize_frames, summarize_resources, summarize_resource_phases, table)
 
-from report_presentation import (bars, cards, chart_grid, document,
+from report_presentation import (assessment_card, bars, cards, chart_grid, document,
                                  comparison_timelines, resource_charts, stress_charts)
 from ios_report_presentation import SCENARIOS, CHARTS as IOS_CHARTS, chart as ios_chart, align_samples, grid as ios_grid, scenario_rows
 from cocos_report_presentation import scenario_panels as cocos_panels, panel_specs, render_specs
@@ -28,9 +28,11 @@ from sdk_traffic import traffic_record, render_matrix_report as sdk_traffic_matr
 from measurement_contract import (GENERATOR_VERSION, contract, duration_statistics,
                                   duration_metrics, report_identity, status_dimensions, workload_validity_reasons)
 
-from report_details import extra_metrics, grid, disk_table, network_table
+from report_details import extra_metrics, event_cache_evidence, grid, disk_table, network_table
 from report_sections import SECTIONS, assemble_sections
-from portable_report_core import repeated_metrics, paired_deltas, report_status, selected_acceptance_input, workload_throughput
+from report_review_context import attach_review_context, review_html
+from portable_report_core import repeated_metrics, paired_deltas, report_status, report_assessment, selected_acceptance_input, workload_throughput
+from default_acceptance import resolve_default_acceptance, select_acceptance_policy
 from sdk_inner_log import SIGNAL_KEYS, count_log_signals
 from compatibility_evidence import collect_compatibility, compatibility_html
 
@@ -215,7 +217,12 @@ def run_statistics(data):
     metrics.update(replay_statistics(data['replay_samples']))
     metric_coverage = {key: value['coverage_ms'] for key, value in resources.items()}
     metric_coverage['throughput_ratio'] = duration if numeric(duration) else None
+    metric_coverage['render_fps'] = frames.get('foreground_duration_ms')
     return {'valid': not reasons, 'reasons': reasons, 'metrics': metrics,
+            'sdk_event_cache_evidence': event_cache_evidence(data['resource_samples']),
+            'resource_peak_provenance': {key: {field: value for field, value in resources[key].items()
+                                             if field.startswith('peak_') or field == 'raw_interval_max'}
+                                         for key in ('cpu_process_pct_total', 'cpu_process_pct_single_core')},
             'resource_phases': summarize_resource_phases(data['resource_samples']),
             'throughput_provenance': {key: throughput[key] for key in
                                       ('count_source', 'rate_availability_reason',
@@ -278,6 +285,16 @@ def acceptance_evidence(profile, summaries, run_rows, records):
                                       run.get('evidence_kind') != 'synthetic_report_fixture' for run in runs) else None
     isolation_rows = [run.get('isolation_evidence') for run in runs]
     launch_ids = [row.get('launch_id') if isinstance(row, dict) else None for row in isolation_rows]
+    # Historical native exports lack an explicit synthetic flag. Preserve that
+    # formal uncertainty while checking their recorded executable/process launch
+    # identity for the narrower engineering assessment.
+    recorded_execution = bool(runs) and all(
+        run.get('synthetic') is not True and run.get('evidence_kind') != 'synthetic_report_fixture'
+        and re.fullmatch(r'sha256:[0-9a-f]{64}', str(run.get('build_identity', '')))
+        and isinstance(row, dict) and row.get('version') == 1
+        and isinstance(row.get('launch_id'), str) and row['launch_id']
+        and type(row.get('process_id')) is int and row['process_id'] > 0
+        for run, row in zip(runs, isolation_rows))
     isolated = bool(runs) and all(isinstance(row, dict) and
                                   row.get('process_identity_verified') is True and
                                   row.get('clean_storage_verified') is True and
@@ -292,6 +309,7 @@ def acceptance_evidence(profile, summaries, run_rows, records):
               'target_kind': 'physical' if simulator is False else None,
               'simulator': simulator, 'build_type': build_type,
               'synthetic': synthetic,
+              'recorded_device_execution': recorded_execution,
               'isolation': 'fresh_process_clean_storage' if isolated else None}
     catalog = ACCEPTANCE_CATALOG['metrics']
     cases = {}
@@ -315,24 +333,51 @@ def acceptance_evidence(profile, summaries, run_rows, records):
                 definition = {}
             else:
                 definition = {key: definition[key] for key in ('version', 'unit', 'scope', 'method')}
-            stats = group['metrics'].get(metric_id, {})
-            valid = [row for row in members if numeric(row['metrics'].get(metric_id))]
-            coverages = [row['metric_coverage_ms'].get(metric_id) for row in valid]
+            paired = definition.get('method') in ('median_of_independent_paired_differences',
+                                                   'median_of_independent_paired_relative_changes')
+            stats = (group['paired_deltas'] if paired else group['metrics']).get(metric_id, {})
+            if paired:
+                base_metric = 'render_fps' if metric_id == 'render_fps_relative_pct' else metric_id.removesuffix('_delta')
+                valid = [row for row in members if row['pair']['eligible'] and
+                         numeric(row['pair']['metrics'].get(metric_id))]
+                coverages = []
+                for row in valid:
+                    reference = records[row['pair']['baseline_run_id']]
+                    coverage = [row['metric_coverage_ms'].get(base_metric),
+                                reference['statistics']['metric_coverage_ms'].get(base_metric)]
+                    coverages.append(min(coverage) if all(numeric(value) for value in coverage) else None)
+                    if contract(reference['data']['run']).get('version') != 1:
+                        definition = {}
+            else:
+                valid = [row for row in members if numeric(row['metrics'].get(metric_id))]
+                coverages = [row['metric_coverage_ms'].get(metric_id) for row in valid]
+                if metric_id == 'throughput_ratio' and any(
+                        row['throughput_provenance'].get('count_source') != 'sample_completed_count' for row in valid):
+                    definition = {}
             minimum = min(coverages) if coverages and all(numeric(value) for value in coverages) else None
             metrics[metric_id] = {'median': stats.get('median'), 'min': stats.get('min'),
                                   'max': stats.get('max'), 'count': stats.get('count'),
                                   'round_ids': [row['run_id'] for row in valid],
                                   'minimum_run_coverage_ms': minimum,
                                   'definition': definition}
+            if paired and len({row['pair']['baseline_run_id'] for row in valid}) < len(valid):
+                # Reusing a baseline does not supply independent paired evidence.
+                metrics[metric_id]['count'] = len({row['pair']['baseline_run_id'] for row in valid})
         cases[identifier] = {'status': {key: same_status(key) for key in
                                         ('execution', 'measurement', 'delivery')},
+                             'analytical_comparison_eligible': (group['conditions'].get('scenario') == 'baseline' or
+                                                               (group['paired_repetitions'] >= 3 and group['independent_baselines'] >= 3)),
                              'comparison_eligible': (group['conditions'].get('scenario') == 'baseline' or
-                                                     group['strict_paired_repetitions'] >= 3),
+                                                     (group['strict_paired_repetitions'] >= 3 and
+                                                      len({row['pair']['baseline_run_id'] for row in members
+                                                           if row['pair']['strict_eligible']}) >= 3)),
                              'metrics': metrics}
     return {'profile': profile, 'target': target, 'cases': cases}
 
 
-def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', 'cocos', 'android'), planned_excluded=(), acceptance_profile=None, compatibility_paths=()):
+def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', 'cocos', 'android'), planned_excluded=(), acceptance_profile=None, acceptance_policy='none', compatibility_paths=(), assessment_scope='engineering', review_context=None):
+    if assessment_scope not in ('engineering', 'acceptance'):
+        raise ValueError('Assessment scope must be engineering or acceptance')
     links = links or {}; thresholds = {**THRESHOLDS, **(thresholds or {})}
     pending = [row for row in planned_excluded if row.get('case_status') == 'pending']
     records, excluded, groups = {}, [row for row in planned_excluded if row.get('case_status') != 'pending'], defaultdict(list)
@@ -401,10 +446,12 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
         canonical = json.dumps(condition, sort_keys=True, ensure_ascii=False)
         group_id = hashlib.sha256(canonical.encode()).hexdigest()[:16]
         row = {'run_id': identifier, 'group_id': group_id, 'metrics': stats['metrics'],
+               'sdk_event_cache_evidence': stats['sdk_event_cache_evidence'],
                'uploaded_events': data.get('uploaded_events', {}),
                'throughput_provenance': stats['throughput_provenance'],
                'resource_coverage_ms': stats['resource_coverage_ms'],
                'resource_phases': stats['resource_phases'],
+               'resource_peak_provenance': stats['resource_peak_provenance'],
                'metric_coverage_ms': stats['metric_coverage_ms'],
                'pair': pair, 'replay_pair': replay_pair,
                'status_dimensions': dimensions,
@@ -490,6 +537,9 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
                                   comparison_eligible=all(group['conditions'].get('scenario') == 'baseline' or
                                                           group['strict_paired_repetitions'] >= 3
                                                           for group in summaries))
+    policy_source = {'kind': 'custom'} if acceptance_profile is not None else {'kind': 'none'}
+    if acceptance_profile is None and acceptance_policy == 'default' and summaries:
+        acceptance_profile, policy_source = resolve_default_acceptance(summaries)
     acceptance = (acceptance_evidence(acceptance_profile, summaries, run_rows, records)
                   if acceptance_profile is not None else None)
     if acceptance is not None:
@@ -503,17 +553,21 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
                                       acceptance=acceptance)
     else:
         parent_status = run_status
-    return {'schema_version': 1, 'generator_version': GENERATOR_VERSION, 'statistic_scope': 'Median/min/max of per-run values; per-run frame quantiles merge raw frames first',
+    parent_status['assessment_scope'] = assessment_scope
+    result = {'schema_version': 1, 'generator_version': GENERATOR_VERSION, 'statistic_scope': 'Median/min/max of per-run values; per-run frame quantiles merge raw frames first',
             'acceptance_gate': 'evaluated' if acceptance else 'not_evaluated',
             'acceptance_input': selected_acceptance_input(acceptance) if acceptance else None,
+            'acceptance_policy_source': policy_source,
             'recommendation': None, 'thresholds': thresholds,
             'report_status': parent_status, 'run_report_status': run_status,
+            'assessment': report_assessment(parent_status),
             'groups': summaries, 'runs': run_rows, 'sdk_traffic': sdk_traffic,
             'compatibility': collect_compatibility(
                 [(records[row['run_id']]['data'], records[row['run_id']]['path']) for row in run_rows], compatibility_paths),
             'traffic_case_order': {row['run_id']: records[row['run_id']]['matrix_order']
                                    for row in run_rows},
             'pending': pending, 'excluded': excluded}
+    return attach_review_context(result, review_context)
 
 
 def condition_label(condition):
@@ -553,7 +607,7 @@ def replay_state(condition):
 
 
 def ios_scenario_panels(groups):
-    """Display three scenarios without pooling baseline loads or unlike settings."""
+    """Display recorded scenarios without pooling baseline loads or unlike settings."""
     cohorts = defaultdict(list)
     for index, group in enumerate(groups, 1):
         condition = group['conditions']
@@ -565,8 +619,9 @@ def ios_scenario_panels(groups):
         key['config'] = {k: v for k, v in (condition.get('config') or {}).items() if k != 'rate_per_second'}
         cohorts[json.dumps(key, sort_keys=True)].append((f'C{index}', group))
     panels = []
-    labels = ['baseline', 'sdk_light', 'sdk_medium']
     for members in cohorts.values():
+        labels = [scenario for scenario in SCENARIOS
+                  if any(group['conditions'].get('scenario') == scenario for _, group in members)]
         light_rates = {(g['conditions'].get('config') or {}).get('rate_per_second')
                        for _, g in members if g['conditions'].get('scenario') == 'sdk_light'}
         requested_rates = {(g['conditions'].get('workload') or {}).get('light_rate_per_second') for _, g in members}
@@ -589,7 +644,7 @@ def ios_scenario_panels(groups):
 
 
 def ios_panel_rows(overview, selected):
-    rows = scenario_rows(selected)
+    rows = scenario_rows(selected, [item['scenario'] for item in overview])
     for row, item in zip(rows, overview):
         if item['configuration']:
             row['chart_id'] = item['configuration']
@@ -601,7 +656,8 @@ def ios_scenario_charts(groups):
 
 
 def ios_overhead_charts(selected, overview=None):
-    rows = (ios_panel_rows(overview, selected) if overview else scenario_rows(selected))[1:]
+    rows = [row for row in (ios_panel_rows(overview, selected) if overview else scenario_rows(selected))
+            if row['scenario'] != 'baseline']
     charts = []
     for spec in IOS_CHARTS['overhead']:
         if any(numeric(row.get(series['key'])) for row in rows for series in spec['series']):
@@ -729,9 +785,9 @@ def ios_network_comparison(summary, evidence):
                     '<p>仅拼接这两个独立测试的采集期；不代表连续墙钟时间，不包含预热与排空阶段。</p>',
                     ios_chart(spec, align_samples(samples), timeline=True), '</details>']
     out += ['<h4>SDK 上传流量与业务＋SDK 总流量</h4>',
-            '<p class="data-note">本次历史记录未采集 SDK 请求字节数，这两项为 N/A（不是零）。SDK 总上传量应包含采集期与排空期；不能用业务请求增量、数据库大小或宿主接口流量代替。需要新增该指标后重新采集。</p>',
+            '<p class="data-note">SDK HTTP 正文和总网络流量按原始采集结果展示，数值、统计窗口、有效轮数及缺失原因见上方流量图和流量数据证据。记录了排空边界时包含正式测量与排空；历史记录仅覆盖正式测量时保持原范围。N/A 表示无有效观测，不代表零。SDK 正文与进程总流量的统计范围不同，不能相加作等式核对，也不能用业务请求增量或数据库大小代替。</p>',
             '<details><summary>宿主/设备接口流量 · 仅环境参考，不用于 SDK 对比</summary>',
-            '<p>en*/pdp_ip* 接口计数混入其他进程流量，且不包含本地回环业务请求。此处保留各轮明细；下方 Time Series 的 Device Network 按重复轮次合并展示 baseline → sdk_light → sdk_medium，供观察环境流量变化。</p>']
+            '<p>en*/pdp_ip* 接口计数混入其他进程流量，且不包含本地回环业务请求。此处保留各轮明细；下方 Time Series 的 Device Network 按重复轮次合并展示实际采集的场景，供观察环境流量变化。</p>']
     device_spec = next(spec for spec in IOS_CHARTS['timelines'] if spec['title'] == 'Device Network')
     for group in summary['groups']:
         if group['conditions'].get('platform') != 'ios':
@@ -814,20 +870,17 @@ def render(summary, paths=(), lang="en"):
     from pending_uploads import CARRYOVER_REASON
     if any(row['status_dimensions'].get('sources', {}).get('measurement') == CARRYOVER_REASON for row in summary['runs']):
         sections.append('<p class="notice">' + display(CARRYOVER_REASON) + '</p>')
-    evaluation = summary['report_status'].get('acceptance_evaluation')
-    gate_value = 'Evaluated' if evaluation else 'Not evaluated'
-    gate_detail = (f"{evaluation['profile_id']} · {evaluation['threshold_version']}" if evaluation
-                   else 'Review flags do not establish SDK causality or acceptance')
     sections += [f'<p class="muted">{display(platforms)} · <span>Repeated-run comparison</span></p>',
-                '<div class="data-note">Values are medians of independent runs with identical recorded conditions, not pooled samples. Simulator/debug data is functional evidence only. Missing measurements are N/A; API returns and workload HTTP success do not prove SDK ingestion.</div>',
+                '<div class="data-note">Values are medians of independent runs with identical recorded conditions, not pooled samples. Engineering results apply to the recorded environment; formal physical-device acceptance is separate. Missing measurements are N/A; API returns and workload HTTP success do not prove SDK ingestion.</div>',
                 cards([('Valid runs', len(summary['runs']), 'Completed workloads with usable measurements'),
                        ('Configurations', len(summary['groups']), 'Each chart label maps to an exact configuration below'),
                        ('Analytical workload pairs', sum(g['paired_repetitions'] for g in summary['groups']), 'Matched workload; exploratory deltas'),
-                       ('Strict delivery pairs', sum(g.get('strict_paired_repetitions', 0) for g in summary['groups']), 'Requires verified whole-round delivery'),
-                       ('Acceptance gate', gate_value, gate_detail),
-                       ('Report verdict', summary['report_status']['verdict'], ' | '.join(summary['report_status']['reasons']))]),
+                       ('Strict delivery pairs', sum(g.get('strict_paired_repetitions', 0) for g in summary['groups']), 'Requires verified whole-round delivery')]),
+                assessment_card(summary['report_status'], evidence_href='#evidence-metrics', case_labels={
+                    group['group_id']: chart_case_label(index, group['conditions'])
+                    for index, group in enumerate(summary['groups'], 1)}),
                 '<p class="reading-guide">Read the charts for trends; open data evidence for exact values, ranges and source records.</p>']
-    if any(group['conditions'].get('evidence_kind') == 'synthetic_report_fixture' for group in summary['groups']):
+    if summary.get('fixture_only') or any(group['conditions'].get('evidence_kind') == 'synthetic_report_fixture' for group in summary['groups']):
         sections.insert(1, '<p class="notice">Synthetic report fixtures only. These values are not device measurements.</p>')
     if any(group['conditions'].get('platform') == 'android' and
            (group['conditions'].get('config') or {}).get('compress') is False for group in summary['groups']):
@@ -873,7 +926,8 @@ def render(summary, paths=(), lang="en"):
         traffic_summary + '<details><summary>Per-run traffic values</summary>'
         + traffic_table.replace('id="sdk-traffic-matrix-evidence"', 'id="sdk-traffic-matrix-per-run"') + '</details>'))
     groups['evidence'].append(evidence_details('evidence-phases', 'Resource costs by phase',
-        '<p class="muted">' + PHASE_NOTE + '</p>' + table(phase_resource_rows(summary['runs']), PHASE_COLUMNS)))
+        '<p class="muted">' + PHASE_NOTE + '</p>' + table(phase_resource_rows(summary['runs']), PHASE_COLUMNS)
+        + '<h4>CPU peak window evidence</h4>' + table(cpu_peak_rows(summary['runs']), CPU_PEAK_COLUMNS)))
     # Provenance supplements plotted rates without interrupting the chart sequence.
     groups['evidence'].append(evidence_details('evidence-throughput', 'Per-run throughput provenance',
                  '<p class="muted">Completed sample count is the numerator when recorded. Older runs fall back to attempted workload counts and retain that limitation.</p>'
@@ -994,7 +1048,7 @@ def render(summary, paths=(), lang="en"):
                     ('sample_not_started_count', 'Not started', 1), ('sample_inflight_count', 'In flight', 1)]),
                  evidence_link('evidence-throughput', 'Per-run throughput provenance'),
                  '<h3>Request and delivery status</h3>', network_table(overview_rows)]
-    sections = ['<p class="muted">Measured phase only. Each case starts at its own first measured sample (0 s); runs are independent, and curves never join across runs. Legend values are the last sample, not the run average.</p>']
+    sections = ['<p class="muted">Measured phase only. CPU windows align to each run’s first measured interval start; other metrics align to the first measured sample. Runs are independent; curves never join across runs. CPU legends show duration-weighted means; other legends show the last sample.</p>']
     for labels, selected, heading in comparison_panels:
         repetitions = max((len(group['run_ids']) for group in selected if group), default=0)
         for repetition in range(repetitions):
@@ -1090,6 +1144,8 @@ def render(summary, paths=(), lang="en"):
                  stress_evidence_table(stress), '</details>',
                  '<h3 id="json">Raw JSON</h3>', '<p><a href="matrix_summary.json">Download complete report data</a></p>',
                  '<details><summary>Run configuration and environment</summary><pre>' + display([data['run'] for data in evidence.values()]) + '</pre></details>']
+    for key, blocks in review_html(summary.get('review_context'), lang).items():
+        groups[key].extend(blocks)
     navigation = '<nav class="report-nav" aria-label="Report sections">' + ''.join(
         f'<a href="#section-{key}"><span class="nav-number">{index:02}</span><span>{display(en)}</span></a>'
         for index, (key, en, _) in enumerate(SECTIONS, 1)) + '</nav>'
@@ -1168,9 +1224,14 @@ def main():
     parser.add_argument('--compatibility-run', nargs='+', action='extend', type=Path, default=[],
                         help='Raw functional run directories to attach without changing performance statistics')
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--review-context', type=Path, help='Hash-verified review annotations bound to these run IDs; never override metrics or verdicts')
     parser.add_argument('--lang', choices=('en', 'zh'), default='en')
     parser.add_argument('--acceptance-profile', type=Path,
                         help='Explicit versioned acceptance rules; review lines are separate')
+    parser.add_argument('--acceptance-policy', choices=('default', 'none'),
+                        help='Use project defaults automatically (default), or disable acceptance evaluation')
+    parser.add_argument('--assessment-scope', choices=('engineering', 'acceptance'), default='engineering',
+                        help='Primary result: recorded-environment engineering thresholds (default) or formal physical acceptance')
     parser.add_argument('--throughput-ratio-min', type=float, default=.95)
     parser.add_argument('--fps-drop-pct', type=float, default=5)
     parser.add_argument('--cpu-delta-pp', type=float, default=5)
@@ -1189,13 +1250,18 @@ def main():
         profile = read_json(args.acceptance_profile)
         if not isinstance(profile, dict) or profile.get('schema_version') != 1:
             parser.error('Acceptance profile must be a schema_version 1 object')
+    policy = select_acceptance_policy(profile, args.acceptance_policy)
     summary = summarize(paths, links, thresholds,
-                        acceptance_profile=profile, compatibility_paths=args.compatibility_run)
+                        acceptance_profile=profile, acceptance_policy=policy, assessment_scope=args.assessment_scope,
+                        compatibility_paths=args.compatibility_run, review_context=args.review_context)
     if not summary['runs']:
         print('No completed runs with usable measurements; no comparison report generated')
         return 1
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / 'matrix_summary.json').write_text(json.dumps(summary, indent=2, ensure_ascii=False) + '\n')
+    if summary['acceptance_input']:
+        (args.output / 'resolved_acceptance_profile.json').write_text(
+            json.dumps(summary['acceptance_input']['profile'], indent=2, ensure_ascii=False) + '\n')
     (args.output / 'matrix_report.html').write_text(render(summary, paths, args.lang))
     print(f"{len(summary['groups'])} groups; {args.output / 'matrix_report.html'}")
     return 0

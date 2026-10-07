@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'ios/tools'))
 from process_network import parse_counter
-from process_network_evidence import load_process_network, process_network_window
+from process_network_evidence import load_process_network, process_network_window, process_network_timeline
 from sdk_traffic import load_sdk_traffic, matrix_traffic_presentation
 
 
@@ -39,6 +39,28 @@ class ProcessNetworkTests(unittest.TestCase):
         for line in ('App.42,-1,200,', 'App.42,1 MiB,200,', 'App.42,'):
             with self.assertRaises(ValueError):
                 parse_counter(line, 42, columns)
+
+    def test_timeline_uses_validated_host_samples_without_modifying_app_samples(self):
+        from report_presentation import comparison_timelines
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); run, _, _, events = self.fixture(root)
+            resources = [{'run_id': 'case', 'phase': 'measured', 'time_ms': 1100,
+                          'elapsed_ms': 100, 'cpu_process_pct_total': 2,
+                          'network_process_rx_bytes': None, 'network_process_tx_bytes': None}]
+            original = copy.deepcopy(resources)
+            evidence = load_process_network(root, run)
+            rows, reason = process_network_timeline(evidence, events, run, resources)
+            self.assertIsNone(reason)
+            self.assertEqual([row['network_process_rx_bytes'] for row in rows], [100, 200, 300, 400])
+            self.assertEqual([row['elapsed_ms'] for row in rows], [100, 1100, 2100, 3100])
+            self.assertEqual(resources, original)
+            html = comparison_timelines([('C2 sdk_light', {'run': run, 'resource_samples': resources,
+                                                           'frame_samples': [], 'process_network_samples': rows})])
+            self.assertNotIn('Process RX counter', html)
+            self.assertNotIn('400.00 B', html)
+            self.assertEqual(resources, original)
+            broken = copy.deepcopy(evidence); broken['samples'][2]['rx_bytes'] = 0
+            self.assertEqual(process_network_timeline(broken, events, run, resources)[0], [])
 
     def test_counter_difference_uses_observed_window_and_preserves_offsets(self):
         with tempfile.TemporaryDirectory() as temporary:

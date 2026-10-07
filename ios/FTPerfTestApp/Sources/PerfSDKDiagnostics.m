@@ -54,16 +54,18 @@ static double PerfDiagnosticsClock(void) { return NSProcessInfo.processInfo.syst
         if (enabled) {
             self.uploadMonitor = [[PerfSDKUploadMonitor alloc] initWithRunID:runID directory:directory redactedValues:@[]];
             [self.uploadMonitor start];
-            NSURL *root = self.storageDirectory;
-            collector = [[FTDiagnostics alloc] initWithDirectory:root config:[FTDiagnosticsConfig new] error:&error];
-            [root setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
-            if (collector) sessionID = [collector start:&error];
-            if (!sessionID) { [collector close]; collector = nil; }
         }
+        // Match Android's observer activation in both sides of the pair. This
+        // standalone collector does not initialize the business SDK in baseline.
+        NSURL *root = self.storageDirectory;
+        collector = [[FTDiagnostics alloc] initWithDirectory:root config:[FTDiagnosticsConfig new] error:&error];
+        [root setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+        if (collector) sessionID = [collector start:&error];
+        if (!sessionID) { [collector close]; collector = nil; }
         @synchronized (self) {
             self.collector = collector; self.sessionID = sessionID; self.startedMS = started;
-            self.failure = enabled && !sessionID ? @"collector_start_failed" : nil;
-            self.state = self.failure ? @"failed" : enabled ? @"active" : @"not_required";
+            self.failure = !sessionID ? @"collector_start_failed" : nil;
+            self.state = self.failure ? @"failed" : @"active";
         }
         if (completion) dispatch_async(dispatch_get_main_queue(), completion);
     });
@@ -197,7 +199,8 @@ static double PerfDiagnosticsClock(void) { return NSProcessInfo.processInfo.syst
             @"collector_version":self.class.SDKVersion, @"collector_source":self.class.collectorSource,
             @"platform":@"ios", @"scope":@"sdk_transport_body_bytes_caller_process",
             @"summary":NSNull.null, @"duration_ms":NSNull.null,
-            @"sdk_enabled":@(self.enabled), @"status":self.enabled ? @"unavailable" : @"not_required"} mutableCopy];
+            @"sdk_enabled":@(self.enabled), @"activation_policy":@"baseline_and_sdk_on",
+            @"status":@"unavailable"} mutableCopy];
         NSError *error = nil;
         if (self.collector && self.sessionID) {
             double ended = PerfDiagnosticsClock();

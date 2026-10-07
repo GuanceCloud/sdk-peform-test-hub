@@ -1,0 +1,165 @@
+"""Project defaults resolve from raw evidence; fixtures never execute a device."""
+import copy
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+from default_acceptance import resolve_default_acceptance, select_acceptance_policy
+from generate_matrix_report import render, summarize
+from generate_word_report import build_analysis
+from portable_report_core import report_assessment
+import generate_matrix_report as matrix_reports
+import test_matrix_report as raw_fixtures
+
+
+class DefaultAcceptanceTests(unittest.TestCase):
+    def setUp(self):
+        self.fixtures = raw_fixtures.MatrixReportTests()
+        self.fixtures.setUp()
+        self.addCleanup(self.fixtures.tearDown)
+
+    def complete_pairs(self, cpu_deltas=(2, 2, 2), *, completed_counts=True):
+        paths = []
+        transport = json.loads((Path(__file__).parent / 'fixtures/status_dimensions.json').read_text())['cases']['transport_confirmed']['summary']['upload_completion']
+        for index, delta in enumerate(cpu_deltas):
+            baseline = 'baseline-' + str(index)
+            for name, reference, cpu in ((baseline, None, 3), ('light-' + str(index), baseline, 3 + delta)):
+                def configure(run):
+                    run.update(platform='ios', native_platform='ios', synthetic=False,
+                               workload_definition={'schema_version': 1, 'http_fixture_id': 'synthetic-fixed',
+                                                    'implementation_id': 'synthetic-test-only'})
+                    run['device']['simulator'] = False
+                    run['config']['duration_seconds'] = 60
+                    run['isolation_evidence'] = {'launch_id': 'launch-' + name, 'process_identity_verified': True,
+                                                'clean_storage_verified': True, 'previous_round_pending': False}
+                path = self.fixtures.run_fixture(name, cpu=cpu, baseline=reference,
+                                                resource_duration=60000, changes=configure)
+                summary = {'run_id': name, 'status': 'completed', 'measurement_status': 'valid',
+                           'delivery_status': 'not_required' if reference is None else 'confirmed'}
+                if reference:
+                    boundary = copy.deepcopy(transport)
+                    boundary['run_id'] = name
+                    queues = boundary['queue_snapshot']
+                    queues['database_record_count'] = queues.pop('storage_record_count')
+                    queues['http_400_count'] = 0
+                    summary['upload_completion'] = boundary
+                (path / 'summary.json').write_text(json.dumps(summary))
+                event = json.loads((path / 'stress.jsonl').read_text())
+                event.update(duration_ms=60000, value=1200)
+                if completed_counts:
+                    event['sample_completed_count'] = 1200
+                (path / 'stress.jsonl').write_text(json.dumps(event) + '\n')
+                paths.append(path)
+        return paths
+
+    def test_default_rules_produce_pass_from_complete_matched_raw_fixtures(self):
+        paths = self.complete_pairs()
+        analysis = summarize(paths, acceptance_policy='default')
+        self.assertEqual(analysis['acceptance_policy_source']['kind'], 'project_default')
+        self.assertEqual(analysis['report_status']['verdict'], 'pass', analysis['report_status']['reasons'])
+        self.assertEqual(analysis['report_status']['threshold_version'], '1.0.0')
+        self.assertEqual([group['strict_paired_repetitions'] for group in analysis['groups']], [0, 3])
+        sdk = next(group for group in analysis['groups'] if group['conditions']['scenario'] == 'sdk_light')
+        facts = analysis['acceptance_input']['cases'][sdk['group_id']]['metrics']
+        self.assertEqual(facts['cpu_process_pct_total_delta']['median'], 2)
+        self.assertEqual(facts['cpu_process_pct_total_delta']['minimum_run_coverage_ms'], 60000)
+        self.assertEqual(facts['cpu_process_pct_total_delta']['definition']['unit'], 'pp')
+        self.assertEqual(build_analysis(paths, acceptance_policy='default')['report_status'], analysis['report_status'])
+        visible = render(analysis, paths, lang='zh').split('<script', 1)[0]
+        for value in ('≥ 95 %', '≤ 5 pp', '≤ 20 MiB', '3 / 3', '60 s / 54 s', 'C2 sdk_light'):
+            self.assertIn(value, visible)
+
+    def test_default_rules_produce_fail_and_overlap_without_changing_budgets(self):
+        paths = self.complete_pairs((6, 7, 8))
+        failed = summarize(paths, acceptance_policy='default')
+        self.assertEqual(failed['report_status']['verdict'], 'fail', failed['report_status']['reasons'])
+        cpu_rule = next(rule for case in failed['report_status']['acceptance_evaluation']['cases'].values()
+                        for rule in case['rules'] if rule['metric_id'] == 'cpu_process_pct_total_delta')
+        self.assertEqual((cpu_rule['limit'], cpu_rule['observed_relation']), (5, 'outside_limit'))
+        for index, path in enumerate(paths[1::2]):
+            row = json.loads((path / 'resource_samples.jsonl').read_text())
+            row['cpu_process_pct_total'] = 3 + (4, 5, 6)[index]
+            (path / 'resource_samples.jsonl').write_text(json.dumps(row) + '\n')
+        varied = summarize(paths, acceptance_policy='default')
+        self.assertEqual(varied['report_status']['verdict'], 'inconclusive')
+        self.assertEqual(report_assessment(varied['report_status'])['engineering_verdict'], 'inconclusive')
+        self.assertEqual(report_assessment(varied['report_status'])['headline'], 'Engineering threshold assessment needs more evidence')
+
+    def test_legacy_attempt_counts_do_not_pass_completion_acceptance(self):
+        analysis = summarize(self.complete_pairs(completed_counts=False), acceptance_policy='default')
+        self.assertEqual(analysis['report_status']['verdict'], 'inconclusive')
+        rules = [rule for case in analysis['report_status']['acceptance_evaluation']['cases'].values()
+                 for rule in case['rules'] if rule['metric_id'] == 'throughput_ratio']
+        self.assertTrue(all(rule['observed_relation'] == 'unavailable' for rule in rules))
+
+    def test_reusing_one_baseline_does_not_establish_three_strict_comparisons(self):
+        paths = self.complete_pairs()
+        for path in paths[1::2]:
+            run = json.loads((path / 'run.json').read_text())
+            run['baseline_run_id'] = 'baseline-0'
+            (path / 'run.json').write_text(json.dumps(run))
+        analysis = summarize([paths[0], *paths[1::2]], acceptance_policy='default')
+        self.assertEqual(analysis['report_status']['verdict'], 'inconclusive')
+        self.assertIn('Independent comparison eligibility is unverified', analysis['report_status']['reasons'])
+        self.assertEqual(analysis['assessment']['engineering_verdict'], 'inconclusive')
+
+    def test_exploratory_baselines_cannot_complete_three_distinct_strict_baselines(self):
+        paths = self.complete_pairs((2, 2, 2, 2, 2))
+        for path in (paths[3], paths[5]):
+            run = json.loads((path / 'run.json').read_text())
+            run['baseline_run_id'] = 'baseline-0'
+            (path / 'run.json').write_text(json.dumps(run))
+        original = matrix_reports.linked_pair
+        def exploratory_references(data, baseline, *args, **kwargs):
+            pair = original(data, baseline, *args, **kwargs)
+            if baseline['run']['run_id'] in ('baseline-3', 'baseline-4'):
+                pair['strict_eligible'] = False
+            return pair
+        with patch.object(matrix_reports, 'linked_pair', side_effect=exploratory_references):
+            analysis = summarize(paths, acceptance_policy='default')
+        sdk = next(group for group in analysis['groups'] if group['conditions']['scenario'] == 'sdk_light')
+        self.assertEqual((sdk['strict_paired_repetitions'], sdk['independent_baselines']), (3, 3))
+        self.assertEqual(analysis['report_status']['verdict'], 'inconclusive')
+        self.assertFalse(analysis['acceptance_input']['cases'][sdk['group_id']]['comparison_eligible'])
+
+    def test_cli_automatically_evaluates_and_saves_the_resolved_profile(self):
+        path = self.fixtures.run_fixture('one')
+        output = self.fixtures.root / 'auto-report'
+        command = Path(__file__).with_name('generate_matrix_report.py')
+        result = subprocess.run([sys.executable, str(command), str(path), '--output', str(output)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        analysis = json.loads((output / 'matrix_summary.json').read_text())
+        self.assertEqual(analysis['acceptance_gate'], 'evaluated')
+        self.assertEqual(analysis['acceptance_policy_source']['kind'], 'project_default')
+        self.assertTrue((output / 'resolved_acceptance_profile.json').is_file())
+        self.assertEqual(analysis['report_status']['verdict'], 'inconclusive')
+
+    def test_explicit_profiles_override_defaults_and_no_evaluation_stays_available(self):
+        self.assertEqual(select_acceptance_policy({}, None), 'custom')
+        self.assertEqual(select_acceptance_policy(None, None), 'default')
+        self.assertEqual(select_acceptance_policy(None, 'none'), 'none')
+        with self.assertRaises(ValueError):
+            select_acceptance_policy({}, 'none')
+        path = self.fixtures.run_fixture('none')
+        self.assertEqual(summarize([path], acceptance_policy='none')['acceptance_gate'], 'not_evaluated')
+
+    def test_default_device_and_framework_matching_do_not_guess_missing_targets(self):
+        groups = [{'group_id': 'baseline', 'conditions': {'platform': 'cocos', 'native_platform': 'android',
+                                                        'device': {'model': 'Fixture'}, 'scenario': 'baseline'}},
+                  {'group_id': 'sdk', 'conditions': {'platform': 'cocos', 'native_platform': 'android',
+                                                   'device': {'model': 'Fixture'}, 'scenario': 'sdk_light'}}]
+        profile, _ = resolve_default_acceptance(groups)
+        rules = profile['cases']['sdk']['rules']
+        self.assertIn('memory_pss_kb_delta', [rule['metric_id'] for rule in rules])
+        self.assertNotIn('memory_phys_footprint_bytes_delta', [rule['metric_id'] for rule in rules])
+        groups[1]['conditions']['device']['model'] = 'Other'
+        with self.assertRaises(ValueError):
+            resolve_default_acceptance(groups)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -18,12 +18,21 @@ def read_recovery_attempts(run_directory):
     return attempts
 
 
-def settled_v4(run_id, boundary):
+def settled_v4(run_id, boundary, run=None):
+    # Native schema-3 alpha.8 boxed a logical expression as NSNumber(int),
+    # producing JSON 0. Preserve those records while interpreting only this
+    # known false flag; every queue/policy/identity check below still applies.
+    run = run or {}
+    legacy_ios_false = (run.get('platform') == 'ios' and run.get('schema_version') == 3
+                        and run.get('sdk_version') == '1.6.8-alpha.8'
+                        and isinstance(boundary, dict)
+                        and type(boundary.get('next_round_blocked')) in (int, float)
+                        and boundary['next_round_blocked'] == 0)
     if (not isinstance(boundary, dict) or boundary.get('version') != 4
             or boundary.get('run_id') != run_id
             or boundary.get('policy') != 'progress_aware_queue_drain_v1'
             or boundary.get('status') != 'queue_empty'
-            or boundary.get('next_round_blocked') is not False
+            or (boundary.get('next_round_blocked') is not False and not legacy_ios_false)
             or boundary.get('producer_closed') is not True):
         return False
     policy = boundary.get('drain_policy')
@@ -77,7 +86,7 @@ def require_settled_upload(run, summary, recovery_attempts=()):
         raise RuntimeError('Missing upload settlement evidence; retain SDK storage')
     status = summary.get('status')
     if run.get('run_id') and summary.get('run_id') == run['run_id']:
-        if status in ('completed', 'stopped') and settled_v4(run['run_id'], boundary):
+        if status in ('completed', 'stopped') and settled_v4(run['run_id'], boundary, run):
             return
         if summary.get('workload_status') == 'completed':
             if latest_valid_recovery(run['run_id'], recovery_attempts):

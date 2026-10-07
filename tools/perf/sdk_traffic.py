@@ -5,6 +5,7 @@ averages, never instantaneous bandwidth. No delivery verdict is inferred.
 """
 import json
 import math
+import copy
 from collections import Counter
 from html import escape
 from portable_report_core import weighted_metrics, repeated_metrics
@@ -13,6 +14,51 @@ from report_presentation import traffic_byte_label
 
 CHANNELS = ('log', 'rum', 'replay', 'other')
 LIFECYCLE_PHASE = 'measured_and_drain'
+
+
+def traffic_groups(model):
+    """Prefer explicitly collected measurement-through-drain totals."""
+    return model.get('lifecycle_scenario_totals', model.get('scenario_totals', []))
+
+
+def lifecycle_windows(stress, run, measured_windows, source, export_error=None):
+    """Difference cumulative snapshots once, from measurement start to drain end."""
+    drains = [event for event in stress if event.get('measurement_phase') == 'drain'
+              and event.get('run_id', run.get('run_id')) == run.get('run_id')]
+    if not drains:
+        return None  # Historical measured-only exports keep their declared scope.
+    result = []
+    for measured in measured_windows:
+        case_id, repetition = measured['case_id'], measured.get('repetition')
+        def matches(event):
+            return (event.get('case_id', event.get('scenario')) == case_id
+                    and event.get('repetition') == repetition
+                    and event.get('run_id', run.get('run_id')) == run.get('run_id'))
+        starts = [event for event in stress if matches(event)
+                  and event.get('measurement_phase') == 'measured'
+                  and isinstance(event.get('sdk_traffic_window'), dict)]
+        ends = [event for event in drains if matches(event)
+                and isinstance(event.get('sdk_traffic_window'), dict)]
+        if len(starts) != 1 or len(ends) != 1:
+            window = copy.deepcopy(measured)
+            window.update(incomplete=True, availability_reason='Upload drain boundary unavailable; measured traffic is a known subtotal')
+            window['aggregate'] = aggregate_window(window)
+        else:
+            first, last = starts[0]['sdk_traffic_window'], ends[0]['sdk_traffic_window']
+            begin, finish = first.get('start', {}), last.get('end', {})
+            times = [item.get('elapsed_realtime_ms') for item in
+                     (begin, first.get('end', {}), last.get('start', {}), finish)]
+            valid_times = all(number(value) for value in times) and all(a <= b for a, b in zip(times, times[1:]))
+            error = export_error or (None if valid_times else 'Invalid measurement-through-drain boundaries')
+            initial = begin.get('summary')
+            if not isinstance(initial, dict) or initial.get('schema_version') != 1 or not initial.get('session_id'):
+                error = error or 'window_start_unavailable'
+            window = normalize_window(str(case_id) + ' / ' + LIFECYCLE_PHASE,
+                                      finish.get('summary'), initial,
+                                      times[-1] - times[0] if valid_times else None, error, source)
+        window.update(phase=LIFECYCLE_PHASE, case_id=case_id, repetition=repetition)
+        result.append(window)
+    return result
 
 
 def number(value):
@@ -150,8 +196,21 @@ def load_sdk_traffic(run_dir, stress):
                           case_id=event.get('case_id', event.get('scenario', 'unknown')),
                           repetition=event.get('repetition'))
         windows.append(normalized)
-    for window in windows:
+    settled_windows = lifecycle_windows(stress, run, [w for w in windows if w.get('phase') == 'measured'],
+                                        source, envelope.get('error'))
+    for window in windows + (settled_windows or []):
         for row in window['rows']:
+            if (window.get('phase') == 'measured' and not window['error']
+                    and row.get('completed_attempts') == 0):
+                drain = next((other for other in windows if other.get('phase') == 'drain'
+                              and other.get('case_id') == window.get('case_id')), None)
+                tail_row = next((item for item in (drain or {}).get('rows', [])
+                                 if item['channel'] == row['channel']), None)
+                if (tail_row and not drain['error'] and number(tail_row.get('completed_attempts'))
+                        and tail_row['completed_attempts'] > 0):
+                    for direction in ('tx', 'rx'):
+                        if row[direction]['availability_reason'] == 'No completed upload in this window; transferred bytes are unknown':
+                            row[direction]['availability_reason'] = 'No completed upload in measured phase; completed uploads are recorded in drain'
             for direction in ('tx', 'rx'):
                 metric = row[direction]
                 # Annotate explicit host/collector evidence without manufacturing zero bytes
@@ -175,18 +234,81 @@ def load_sdk_traffic(run_dir, stress):
     summary_path = run_dir / 'resource_summary.json'
     resources = json.loads(summary_path.read_text()) if summary_path.exists() else {}
     model['scenario_totals'] = scenario_totals(model, stress, samples, resources, run.get('run_id'))
+    if settled_windows is not None:
+        model['lifecycle_windows'] = settled_windows
+        model['lifecycle_scenario_totals'] = scenario_totals(
+            model, stress, samples, resources, run.get('run_id'), traffic_phase=LIFECYCLE_PHASE)
     if model['identity']['platform'] == 'ios':
         from process_network_evidence import load_process_network, process_network_window
         process_network = load_process_network(run_dir, run)
         if process_network is not None:
-            for group in model['scenario_totals']:
-                if group.get('case_id') is not None:
-                    metric, rate = process_network_window(process_network, stress, group['case_id'], run.get('run_id'))
-                    # Preserve background evidence, but never fill missing PID
-                    # observations with unrelated host-interface counters.
-                    group['metrics']['network_background'] = group['metrics']['network_total']
-                    group['metrics']['network_total'], group['network_rate'] = metric, rate
+            for field, phase in (('scenario_totals', 'measured'), ('lifecycle_scenario_totals', LIFECYCLE_PHASE)):
+                for group in model.get(field, []):
+                    if group.get('case_id') is not None:
+                        metric, rate = process_network_window(process_network, stress, group['case_id'], run.get('run_id'), traffic_phase=phase)
+                        # Never substitute host background or HTTP bodies for PID bytes.
+                        group['metrics']['network_background'] = group['metrics']['network_total']
+                        group['metrics']['network_total'], group['network_rate'] = metric, rate
     return model
+
+
+def phase_traffic_presentation(records, lang='en', case_labels=None):
+    """Present existing diagnostic windows; never move drain bytes into measurement."""
+    tr = lambda en, zh: zh if lang == 'zh' else en
+    headers = [tr('Case', '用例'), tr('Phase', '阶段'), tr('Observed duration', '观测时长'),
+               tr('Log HTTP bodies', 'Log HTTP 正文'), tr('RUM HTTP bodies', 'RUM HTTP 正文'),
+               tr('Replay HTTP bodies', 'Replay HTTP 正文'), tr('Availability reason', '可用性说明')]
+    rows = []
+    phases = {'warmup': tr('Warmup', '预热'), 'measured': tr('Measured', '正式测量'),
+              'drain': tr('Upload drain', '上传排空')}
+    for record in records:
+        if not str(record.get('scenario', '')).startswith('sdk_'):
+            continue
+        for window in (record.get('model') or {}).get('windows', []):
+            phase = phases.get(window.get('phase'), tr('Whole session (warmup + measured + drain)', '完整运行（预热 + 测量 + 排空）'))
+            duration = window.get('duration_ms')
+            cells = [(case_labels or {}).get(record['run_id'], record.get('matrix_case_id') or record['run_id']),
+                     phase, f'{duration / 1000:.3f} s' if number(duration) else 'N/A']
+            reasons = []
+            for channel in ('log', 'rum', 'replay'):
+                row = next((item for item in window['rows'] if item['channel'] == channel), None)
+                labels = []
+                for direction in ('tx', 'rx'):
+                    metric = (row or {}).get(direction, {})
+                    value = metric.get('value')
+                    labels.append((traffic_byte_label(value) if number(value) else 'N/A') + (' ↑' if direction == 'tx' else ' ↓'))
+                    if not number(value) and metric.get('availability_reason'):
+                        reasons.append(metric['availability_reason'])
+                count = (row or {}).get('completed_attempts')
+                cells.append(' / '.join(labels) + (f'; {count} ' + tr('completed requests', '已完成请求') if number(count) else ''))
+            reason_labels = {
+                'No completed upload in measured phase; completed uploads are recorded in drain': tr(
+                    'No completed upload in measured phase; completed uploads are recorded in drain',
+                    '测量阶段未发生已完成上传；上传数据已记录在排空阶段。'),
+                'No completed upload in this window; transferred bytes are unknown': tr(
+                    'No completed upload in this window; transferred bytes are unknown', '此窗口未观测到已完成上传，传输字节数未知。')}
+            cells.append('; '.join(reason_labels.get(reason, reason) for reason in dict.fromkeys(reasons)))
+            rows.append(cells)
+    return {'headers': headers, 'rows': rows,
+            'note': tr('Per-run TX/RX HTTP body bytes and completed request counts; headers and TCP/TLS overhead are excluded. Measured and upload-drain windows remain separate.',
+                       '逐轮列出 TX/RX HTTP 正文字节数及已完成请求数，不包含头部和 TCP/TLS 开销。测量阶段与上传排空阶段分开统计。')}
+
+
+def render_phase_traffic(records, lang='en', case_labels=None):
+    view = phase_traffic_presentation(records, lang, case_labels)
+    if not view['rows']:
+        return ''
+    title = 'SDK 分阶段流量' if lang == 'zh' else 'SDK traffic by phase'
+    def cell(value):
+        suffix = 'completed requests' if lang == 'en' else '已完成请求'
+        if value.endswith(' ' + suffix):
+            return escape(value[:-len(suffix)]) + '<span>' + suffix + '</span>'
+        return escape(value)
+    return ('<div id="traffic-by-phase"><h3>' + title + '</h3><p class="data-note">' + escape(view['note'])
+            + '</p><div class="scroll"><table><thead><tr>'
+            + ''.join('<th>' + escape(value) + '</th>' for value in view['headers'])
+            + '</tr></thead><tbody>' + ''.join('<tr>' + ''.join('<td>' + cell(value) + '</td>' for value in row)
+                                              + '</tr>' for row in view['rows']) + '</tbody></table></div></div>')
 
 
 def traffic_record(run_dir, run, stress, status):
@@ -309,13 +431,15 @@ def evidence_presentation(record, lang):
     return {'title': tr('Observation windows and upload settlement', '观测窗口与上传排空'), 'notes': notes}
 
 
-def scenario_totals(model, stress, samples, resources, run_id):
-    """Match measured UID and SDK evidence by exact case identity, never by tier alone."""
+def scenario_totals(model, stress, samples, resources, run_id, *, traffic_phase='measured'):
+    """Match phase-scoped UID and SDK evidence by exact case identity."""
+    phases = ('measured', 'drain') if traffic_phase == LIFECYCLE_PHASE else ('measured',)
     events = [event for event in stress if event.get('phase') == 'complete'
               and event.get('measurement_phase', 'measured') == 'measured'
               and event.get('run_id', run_id) == run_id]
     case_counts = Counter(event.get('case_id', event.get('scenario')) for event in events)
-    windows = {(w['case_id'], w.get('repetition')): w for w in model['windows'] if w.get('phase') == 'measured'}
+    source_windows = model.get('lifecycle_windows', []) if traffic_phase == LIFECYCLE_PHASE else model['windows']
+    windows = {(w['case_id'], w.get('repetition')): w for w in source_windows if w.get('phase') == traffic_phase}
     result = []
     def unavailable(reason):
         return {'value': None, 'status': 'unavailable', 'reason': reason}
@@ -331,7 +455,7 @@ def scenario_totals(model, stress, samples, resources, run_id):
         for event in cases:
             case_id = event.get('case_id', scenario)
             metrics = {}
-            matched = [row for row in samples if row.get('scenario') == case_id and row.get('phase') == 'measured'
+            matched = [row for row in samples if row.get('scenario') == case_id and row.get('phase') in phases
                        and row.get('run_id', run_id) == run_id
                        and number(row.get('sample_interval_ms')) and row['sample_interval_ms'] > 0]
             valid = [row for row in matched if number(row.get('network_uid_rx_bytes_delta'))
@@ -350,7 +474,7 @@ def scenario_totals(model, stress, samples, resources, run_id):
                                   'status': 'complete' if len(valid) == len(matched) else 'partial',
                                   'coverage_ms': sum(row['sample_interval_ms'] for row in valid),
                                   'source': 'resource_samples.jsonl measured UID deltas'}
-            elif not samples:
+            elif not samples and traffic_phase == 'measured':
                 recorded = resources.get('scenario_summaries', {}).get(case_id, {})
                 value = recorded.get('network_uid_total_bytes_delta_sum')
                 coverage = recorded.get('network_uid_coverage_ms')
@@ -379,10 +503,11 @@ def scenario_totals(model, stress, samples, resources, run_id):
                     aggregate = aggregate_window({**window, 'rows': [row]})
                     metrics[channel] = {'value': aggregate['observed_total_bytes'], 'status': aggregate['status'],
                                         'missing_components': aggregate['missing_components'], 'duration_ms': window['duration_ms'],
-                                        'availability_reason': '; '.join(dict.fromkeys(
+                                        'phase': traffic_phase, 'scope': window['scope'], 'unit': 'bytes',
+                                        'availability_reason': window.get('availability_reason') or '; '.join(dict.fromkeys(
                                             row[direction]['availability_reason'] for direction in ('tx', 'rx')
                                             if row[direction]['availability_reason'])) or None,
-                                        'source': 'FTDiagnostics measured TX + RX bodies'}
+                                        'source': 'FTDiagnostics ' + traffic_phase + ' TX + RX bodies'}
                 else:
                     metrics[channel] = unavailable('No unambiguous measured SDK window')
             case_label = label if case_id == scenario else str(case_id).replace('sdk_light', 'light').replace('sdk_medium', 'medium')
@@ -392,9 +517,11 @@ def scenario_totals(model, stress, samples, resources, run_id):
                            'repetition': event.get('repetition'), 'metrics': metrics, 'uid_rate': uid_rate})
     # Retain the historical UID fields; the cross-platform projection is additive.
     for group in result:
+        for metric in group['metrics'].values():
+            metric.setdefault('phase', traffic_phase)
         if (model.get('identity') or {}).get('platform') != 'ios':
             group['metrics']['network_total'] = {**group['metrics']['uid'], 'scope': 'application_uid',
-                                                 'unit': 'bytes', 'phase': 'measured'}
+                                                 'unit': 'bytes', 'phase': traffic_phase}
             group['network_rate'] = group['uid_rate']
         else:
             if group['case_id'] is None or case_counts[group['case_id']] != 1:
@@ -402,9 +529,17 @@ def scenario_totals(model, stress, samples, resources, run_id):
                 group['network_rate'] = unavailable_rate()
                 continue
             matched = [row for row in samples if row.get('scenario') == group['case_id']
-                       and row.get('phase') == 'measured' and row.get('run_id', run_id) == run_id]
+                       and row.get('phase') in phases and row.get('run_id', run_id) == run_id]
             metric, rate = ios_total_traffic(samples, matched, simulator=model.get('simulator') is True)
             group['metrics']['network_total'], group['network_rate'] = metric, rate
+            metric['phase'] = traffic_phase
+        if traffic_phase == LIFECYCLE_PHASE and group['case_id'] is not None:
+            drain_samples = [row for row in samples if row.get('scenario') == group['case_id']
+                             and row.get('phase') == 'drain' and row.get('run_id', run_id) == run_id]
+            if not drain_samples:
+                metric = group['metrics']['network_total']
+                if number(metric.get('value')):
+                    metric.update(status='partial', reason='Upload drain resource samples unavailable; measured traffic is a known subtotal')
     return result
 
 
@@ -512,7 +647,7 @@ def process_sampling_note(lang):
 def traffic_totals_chart(model, lang):
     # The normalized model keeps canonical missing scenarios with reasons, but
     # a per-run chart should not draw cases that this run never executed.
-    groups = [group for group in model.get('scenario_totals', []) if group.get('case_id') is not None]
+    groups = [group for group in traffic_groups(model) if group.get('case_id') is not None]
     host_network = any(total_metric(group['metrics']).get('scope') == 'host_physical_interfaces' for group in groups)
     preview_note = ('合成数据预览，仅验证展示，不作为性能结论。' if lang == 'zh' else 'Synthetic preview only; not performance evidence. ') if model.get('synthetic') else ''
     if any(total_metric(group['metrics']).get('collector') == 'macos_nettop_pid_v1' for group in groups):
@@ -521,7 +656,7 @@ def traffic_totals_chart(model, lang):
         title = '本次运行流量：总网络流量 / RUM / Log / Replay' if lang == 'zh' else 'Traffic in this run: Total network / RUM / Log / Replay'
     else:
         title = '各场景总流量对比：总网络流量 / RUM / Log / Replay' if lang == 'zh' else 'Scenario traffic totals: Total network / RUM / Log / Replay'
-    return {'title': ('宿主网卡背景观测与 SDK HTTP 正文' if lang == 'zh' else 'Host interface background observations and SDK HTTP bodies') if host_network else title,
+    chart = {'title': ('宿主网卡背景观测与 SDK HTTP 正文' if lang == 'zh' else 'Host interface background observations and SDK HTTP bodies') if host_network else title,
             'host_network': host_network,
             'labels': [group['label'] for group in groups], 'unit': 'bytes',
             'note': preview_note + '; '.join(group['label'] + ': ' + traffic_scope_label(total_metric(group['metrics']), lang) for group in groups) + '. ' + traffic_scope_note(lang) + ' ' + ('仅展示本次运行实际执行的场景；每组均为正式测量阶段的发送 + 接收。总网络流量包含该采集范围内全部收发；RUM、Log、Replay 是 SDK HTTP 正文字节，统计范围不同，不能相加后与总网络流量作等式对照。SDK 字节按请求完成时刻归属，采样边界也略有差异。≥ 表示仅已知部分，N/A 表示实际执行场景没有有效观测；baseline 未观测到 SDK 字节时保留 N/A。'
@@ -531,6 +666,22 @@ def traffic_totals_chart(model, lang):
                         'partial': [(total_metric(group['metrics']) if key == 'uid' else group['metrics'][key])['status'] == 'partial' for group in groups]}
                        for key, label, color in (('uid', traffic_scope_label({'scope': 'host_physical_interfaces'}, lang) if host_network else '总网络流量' if lang == 'zh' else 'Total network', '#64748b'), ('rum', 'RUM', '#0891b2'),
                                                  ('log', 'Log', '#059669'), ('replay', 'Replay', '#7c3aed'))]}
+    return apply_traffic_span(chart, groups, lang)
+
+
+def apply_traffic_span(chart, groups, lang):
+    """Label the actual projected window without changing numeric observations."""
+    if any(total_metric(group['metrics']).get('phase') == LIFECYCLE_PHASE for group in groups):
+        replacements = (('measured-phase', 'measurement-through-drain'),
+                        ('Measured-phase', 'Measurement-through-drain'),
+                        ('per-run measured totals', 'per-run measurement-through-drain totals'),
+                        ('正式测量阶段', '正式测量与上传排空阶段'),
+                        ('各轮正式测量总量', '各轮测量与排空总量'))
+        for old, new in replacements:
+            chart['note'] = chart.get('note', '').replace(old, new)
+        chart['note'] = ('统计窗口：正式测量开始至上传排空结束，不含预热。' if lang == 'zh' else
+                         'Traffic window: measurement start through upload-drain end, excluding warmup. ') + chart.get('note', '')
+    return chart
 
 
 def traffic_display_charts(chart, scenarios, lang):
@@ -557,6 +708,21 @@ def traffic_display_charts(chart, scenarios, lang):
     return [uid, sdk]
 
 
+def sdk_body_metric(model, case_id):
+    """Project the shared aggregate, without summing channel or group medians."""
+    phase = LIFECYCLE_PHASE if 'lifecycle_windows' in model else 'measured'
+    windows = [window for window in model.get('lifecycle_windows', model.get('windows', []))
+               if window.get('phase') == phase and window.get('case_id') == case_id]
+    window = windows[0] if len(windows) == 1 else {}
+    aggregate = window.get('aggregate', {})
+    return {'value': aggregate.get('observed_total_bytes'),
+            'status': aggregate.get('status', 'unavailable'), 'unit': 'bytes',
+            'phase': phase, 'scope': 'sdk_transport_body_bytes_caller_process',
+            'collector': window.get('source'),
+            'availability_reason': ('No unambiguous SDK body-byte observation' if not window else
+                                    '; '.join(aggregate.get('missing_components', [])) or window.get('error'))}
+
+
 def aggregate_traffic_repetitions(rows, deltas, groups):
     """Use the report's configuration groups, after validating each run's pair.
 
@@ -577,39 +743,41 @@ def aggregate_traffic_repetitions(rows, deltas, groups):
         if any(row['scenario'] != group['scenario'] for row, _ in members):
             continue
         metric_inputs, series = {}, {}
-        for key in ('uid', 'rum', 'log', 'replay'):
+        for key in ('uid', 'rum', 'log', 'replay', 'sdk_http_body'):
             metrics = [row['metrics'].get(key, {}) for row, _ in members]
             scopes = {metric.get('scope', 'sdk_transport_body_bytes_caller_process' if key != 'uid' else None)
                       for metric in metrics if number(metric.get('value'))}
-            compatible = (len(scopes) == 1 and None not in scopes
+            phases = {metric.get('phase', 'measured') for metric in metrics}
+            compatible = (len(scopes) == 1 and None not in scopes and len(phases) == 1
                           and len({metric.get('collector') for metric in metrics}) == 1
                           and all(metric.get('unit', 'bytes') == 'bytes'
-                                  and metric.get('phase', 'measured') == 'measured' for metric in metrics))
+                                  and metric.get('phase', 'measured') in ('measured', LIFECYCLE_PHASE) for metric in metrics))
             observed = [metric for metric in metrics if number(metric.get('value'))
                         and metric.get('status') in ('complete', 'partial')] if compatible else []
             series[key] = [metric['value'] for metric in observed]
-            metric_inputs[key] = (observed, next(iter(scopes)) if len(scopes) == 1 else None, compatible)
+            metric_inputs[key] = (observed, next(iter(scopes)) if len(scopes) == 1 else None, compatible,
+                                  next(iter(phases)) if len(phases) == 1 else None)
         # Do not subtract the two group medians: that can yield a different delta.
         series['delta'] = [delta for _, delta in members if delta is not None] if metric_inputs['uid'][2] else []
         statistics = repeated_metrics(series)
         metrics = {}
-        for key, (observed, scope, compatible) in metric_inputs.items():
+        for key, (observed, scope, compatible, phase) in metric_inputs.items():
             stats = statistics[key]
             partial = sum(metric['status'] == 'partial' for metric in observed)
-            reasons = sorted({row['metrics'].get(key, {}).get('availability_reason')
+            reasons = sorted({row['metrics'].get(key, {}).get('availability_reason') or row['metrics'].get(key, {}).get('reason')
                               for row, _ in members} - {None, ''})
-            metrics[key] = {'value': stats['median'], 'unit': 'bytes', 'phase': 'measured', 'scope': scope,
+            metrics[key] = {'value': stats['median'], 'unit': 'bytes', 'phase': phase, 'scope': scope,
                             'status': 'unavailable' if not observed else 'partial' if partial else 'complete',
                             'statistics': stats, 'expected_repetitions': len(identifiers),
                             'partial_repetitions': partial,
-                            'availability_reason': None if observed else '; '.join(reasons) or (
+                            'availability_reason': '; '.join(reasons) if observed and partial else None if observed else '; '.join(reasons) or (
                                 'No compatible observed totals' if compatible else 'Missing or incompatible traffic scope, unit or phase')}
             if any(metric.get('collector') == 'macos_nettop_pid_v1' for metric in observed):
                 metrics[key]['collector'] = 'macos_nettop_pid_v1'
                 metrics[key]['window_observations'] = [
                     {'run_id': row['run_id'], **{field: row['metrics'][key].get(field) for field in
-                     ('coverage_ms', 'boundary_offsets_ms', 'observed_start_ms', 'observed_end_ms')}}
-                    for row, _ in members if row['metrics'].get(key, {}).get('status') == 'complete']
+                     ('coverage_ms', 'boundary_offsets_ms', 'observed_start_ms', 'observed_end_ms', 'missing_tail_ms')}}
+                    for row, _ in members if row['metrics'].get(key, {}).get('status') in ('complete', 'partial')]
         delta_stats = statistics['delta']
         rates = {}
         for key in ('avg', 'max'):
@@ -658,7 +826,7 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
     rows = []
     for record in records:
         model = record.get('model') or {}
-        groups = [group for group in model.get('scenario_totals', []) if group.get('case_id') is not None]
+        groups = [group for group in traffic_groups(model) if group.get('case_id') is not None]
         if not groups:
             groups = [{'scenario': record.get('scenario'), 'case_id': None, 'metrics': {}}]
         for group in groups:
@@ -673,7 +841,8 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
                          'upload_status': (record.get('upload_settlement') or {}).get('status'),
                          'matrix_order': case_order.get(record['run_id'], record.get('matrix_order')),
                          'network_rate': group.get('network_rate', group.get('uid_rate', {})),
-                         'metrics': {**(group.get('metrics') or {}), 'uid': total_metric(group.get('metrics') or {})}})
+                         'metrics': {**(group.get('metrics') or {}), 'uid': total_metric(group.get('metrics') or {}),
+                                     'sdk_http_body': sdk_body_metric(model, group.get('case_id'))}})
     if not rows:
         return None
     rows.sort(key=lambda row: row['matrix_order'] if isinstance(row['matrix_order'], int) else float('inf'))
@@ -697,7 +866,8 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
                     and current.get('scope') != 'host_physical_interfaces'
                     and current.get('scope') is not None and current.get('scope') == reference.get('scope')
                     and current.get('unit', 'bytes') == reference.get('unit', 'bytes') == 'bytes'
-                    and current.get('phase', 'measured') == reference.get('phase', 'measured') == 'measured'
+                    and current.get('phase', 'measured') == reference.get('phase', 'measured')
+                    and current.get('phase', 'measured') in ('measured', LIFECYCLE_PHASE)
                     and current.get('collector') == reference.get('collector')
                     and number(current.get('value')) and number(reference.get('value'))):
                 delta = current['value'] - reference['value']
@@ -735,14 +905,19 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
         value = metric.get('value')
         label = (('≥ ' if metric.get('status') == 'partial' else '')
                 + (f'{value:,} B' if exact else traffic_byte_label(value))) if number(value) else 'N/A'
-        reason = metric.get('availability_reason') if not number(value) else None
-        reason = reason or (metric.get('reason') if not number(value) else None)
+        missing_or_partial = not number(value) or metric.get('status') == 'partial'
+        reason = metric.get('availability_reason') if missing_or_partial else None
+        reason = reason or (metric.get('reason') if missing_or_partial else None)
         if reason == 'No completed upload in this window; transferred bytes are unknown':
             reason = tr(reason, '此窗口无上传完成记录，传输字节数未知；请查看排空阶段及全程数据')
+        elif reason == 'No completed upload in measured phase; completed uploads are recorded in drain':
+            reason = tr(reason, '测量阶段未发生已完成上传；上传数据已记录在下方 SDK 分阶段流量的排空阶段。')
         windows = metric.get('window_observations', [metric] if metric.get('boundary_offsets_ms') else [])
         timing = '; '.join(tr('observed ', '观测 ') + f"{window['coverage_ms'] / 1000:.3f} s"
                            + tr(', boundary offsets ', '，起止偏移 ')
                            + '/'.join(f'{offset:.1f}' for offset in window['boundary_offsets_ms']) + ' ms'
+                           + (tr(', missing drain tail ', '，缺少排空尾部 ') + f"{window['missing_tail_ms']:.1f} ms"
+                              if number(window.get('missing_tail_ms')) and window['missing_tail_ms'] > 0 else '')
                            for window in windows)
         return (label + repetition_detail(metric.get('statistics'), metric.get('expected_repetitions'), exact)
                 + ('; ' + reason if reason else '') + ('; ' + timing if timing else ''))
@@ -760,6 +935,8 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
         result = [[row['label'].replace('\n', ' / '),
                    (tr('Median across runs', '各轮中位数') if row['state'] == 'repeated' else tr('Observed', '已观测'))
                    + '; ' + traffic_scope_label(row['metrics']['uid'], lang)
+                   + (tr('; measurement + drain', '；正式测量 + 上传排空')
+                      if row['metrics']['uid'].get('phase') == LIFECYCLE_PHASE else tr('; measured only', '；仅正式测量'))
                    + (tr('; upload settlement: ', '；上传排空：') + str(row['upload_status']) if row.get('upload_status') else ''),
                    *(cell(row['metrics'].get(key, {}), exact=exact) for key, _, _ in definitions)] for row in rows]
         for index, cells in enumerate(result):
@@ -818,22 +995,6 @@ def matrix_traffic_presentation(records, lang, case_order=None, case_labels=None
             'rows': table_rows(), 'exact_rows': table_rows(exact=True)}
     view.update(network_summary_presentation(rows, deltas, lang))
     return view
-
-
-def apply_traffic_span(chart, groups, lang):
-    """Label the actual projected window without changing numeric observations."""
-    if any(total_metric(group['metrics']).get('phase') == LIFECYCLE_PHASE for group in groups):
-        replacements = (('measured-phase', 'measurement-through-drain'),
-                        ('Measured-phase', 'Measurement-through-drain'),
-                        ('per-run measured totals', 'per-run measurement-through-drain totals'),
-                        ('正式测量阶段', '正式测量与上传排空阶段'),
-                        ('各轮正式测量总量', '各轮测量与排空总量'))
-        for old, new in replacements:
-            chart['note'] = chart.get('note', '').replace(old, new)
-        chart['note'] = ('统计窗口：正式测量开始至上传排空结束，不含预热。' if lang == 'zh' else
-                         'Traffic window: measurement start through upload-drain end, excluding warmup. ') + chart.get('note', '')
-    return chart
-
 
 
 def network_summary_presentation(rows, deltas, lang):
@@ -930,9 +1091,9 @@ def network_summary_presentation(rows, deltas, lang):
 
 
 def uid_network_chart(model, lang):
-    groups = [group for group in model.get('scenario_totals', []) if group.get('case_id') is not None]
+    groups = [group for group in traffic_groups(model) if group.get('case_id') is not None]
     host_network = any(total_metric(group['metrics']).get('scope') == 'host_physical_interfaces' for group in groups)
-    return {'title': ('宿主机物理网卡流速（不含回环）' if lang == 'zh' else 'Host physical-interface rates (excludes loopback)') if host_network else '场景总网络流速' if lang == 'zh' else 'Scenario Total Network Rates',
+    chart = {'title': ('宿主机物理网卡流速（不含回环）' if lang == 'zh' else 'Host physical-interface rates (excludes loopback)') if host_network else '场景总网络流速' if lang == 'zh' else 'Scenario Total Network Rates',
             'labels': [group['label'] for group in groups], 'unit': 'B/s',
             'note': traffic_scope_note(lang) + ' ' + ('仅展示本次运行实际执行的场景。正式测量阶段的总网络收发流速；均值按有效采样时长加权，峰值为采样区间峰值。预热不计入，缺失数据为 N/A。'
                      if lang == 'zh' else 'Only cases executed in this run are shown. Measured-phase total network TX + RX rates. Means are weighted by valid sampling duration; peaks are sampling-interval peaks. Warmup is excluded; missing observations are N/A.'),
@@ -941,16 +1102,18 @@ def uid_network_chart(model, lang):
                        for key, label, color in (
                            ('avg', ('宿主网卡平均流速' if lang == 'zh' else 'Host interface avg') if host_network else '总网络平均流速' if lang == 'zh' else 'Total network avg', '#0891b2'),
                            ('max', ('宿主网卡流速峰值' if lang == 'zh' else 'Host interface max') if host_network else '总网络流速峰值' if lang == 'zh' else 'Total network max', '#be123c'))]}
+    return apply_traffic_span(chart, groups, lang)
 
 
 def comparison_charts(model, lang):
     """One SDK total and average per measured SDK case; repeats stay independent."""
     def tr(en, zh):
         return zh if lang == 'zh' else en
-    sdk_case_ids = {group.get('case_id') for group in model.get('scenario_totals', [])
+    sdk_case_ids = {group.get('case_id') for group in traffic_groups(model)
                     if str(group.get('scenario')).startswith('sdk_') and group.get('case_id') is not None}
-    windows = [window for window in model['windows']
-               if window.get('phase') == 'measured' and window.get('case_id') in sdk_case_ids]
+    phase = LIFECYCLE_PHASE if 'lifecycle_windows' in model else 'measured'
+    windows = [window for window in model.get('lifecycle_windows', model['windows'])
+               if window.get('phase') == phase and window.get('case_id') in sdk_case_ids]
     labels, aggregates = [], []
     for window in windows:
         case = str(window['case_id'])
@@ -964,10 +1127,14 @@ def comparison_charts(model, lang):
         'Measured phase only. SDK traffic combines observed sent and received HTTP body bytes across all channels. * means a known subtotal: missing bytes are not treated as zero. N/A means no usable observation. Repetitions remain separate.',
         '仅统计各场景正式测量阶段。SDK 流量合并所有通道已观测到的发送和接收正文。* 表示数据不完整、仅为已知部分，缺失字节不按零计算；N/A 表示无有效观测。各次重复运行分别展示。')
     charts = []
+    if phase == LIFECYCLE_PHASE:
+        note = note.replace('Measured phase only.', 'Measurement start through upload-drain end; warmup excluded.').replace('仅统计各场景正式测量阶段。', '统计正式测量开始至上传排空结束，不含预热。')
     for key, unit, title in (
             ('observed_total_bytes', 'bytes', tr('SDK traffic by test scenario', '各测试场景 SDK 流量总量')),
             ('observed_average_bytes_per_second', 'B/s', tr('Average SDK traffic rate by test scenario', '各测试场景 SDK 平均流速'))):
         detail = tr('Average rate = observed traffic / window duration; attributed at completion, not instantaneous speed.', '平均流速 = 已观测流量 ÷ 测量时长；按请求完成时刻归属，不代表瞬时流速。') if unit == 'B/s' else tr('Totals are attributed at request completion and depend on the recorded window duration.', '总量按请求完成时刻归属，受记录的测量窗口时长影响。')
+        if phase == LIFECYCLE_PHASE:
+            detail = detail.replace('测量时长', '测量与排空窗口时长').replace('测量窗口时长', '测量与排空窗口时长')
         charts.append({'title': title, 'labels': labels, 'unit': unit, 'note': note + ' ' + detail,
                        'series': [{'label': tr('Observed SDK traffic (TX + RX)', 'SDK 已观测流量（收 + 发）')
                                    if unit == 'bytes' else tr('Observed average rate', 'SDK 已观测平均流速'),

@@ -37,6 +37,29 @@ class IOSNetworkReportTests(unittest.TestCase):
              patch('generate_ios_network_report.summarize', return_value=self.analysis):
             return generate(self.matrix, self.root / 'output', lang=lang)
 
+    def test_diagnostics_and_process_counters_are_visible_without_proxy(self):
+        self.analysis['groups'][0]['group_id'] = 'group-light'
+        model = {'lifecycle_windows': [{'case_id': 'sdk_light', 'phase': 'measured_and_drain',
+                    'source': 'synthetic diagnostics', 'aggregate': {'observed_total_bytes': 140,
+                        'status': 'complete', 'missing_components': []}}],
+                 'lifecycle_scenario_totals': [{'case_id': 'sdk_light', 'scenario': 'sdk_light',
+                    'metrics': {'network_total': {'value': 2000, 'status': 'complete', 'scope': 'process',
+                                    'phase': 'measured_and_drain', 'collector': 'synthetic_pid'},
+                                'rum': {'value': 140, 'status': 'complete', 'phase': 'measured_and_drain'}}}]}
+        self.analysis['sdk_traffic'] = [{'run_id': 'fixture-run', 'scenario': 'sdk_light', 'model': model}]
+        report = self.generate(lang='en')
+        result = json.loads((report.parent / 'network_summary.json').read_text())
+        self.assertEqual(result['sdk_upload_availability'], 'complete_http_body_observation')
+        self.assertEqual(result['proxy_availability'], 'not_collected_in_source_runs')
+        self.assertEqual(result['rows'][0]['sdk_upload_bytes'], 140)
+        self.assertEqual(result['rows'][0]['combined_app_network_bytes'], 2000)
+        self.assertIn('measurement', report.read_text())
+        model['lifecycle_windows'][0]['aggregate']['status'] = 'partial'
+        report = self.generate(lang='en')
+        result = json.loads((report.parent / 'network_summary.json').read_text())
+        self.assertIsNone(result['rows'][0]['sdk_upload_bytes'])
+        self.assertEqual(result['rows'][0]['sdk_http_body_observation']['value'], 140)
+
     def test_proxy_is_partial_evidence_in_all_eight_sections(self):
         self.run.update(sdk_version='unified-1', session_replay_version='unified-1', diagnostics_version='unified-1')
         proxy = {'schema_version': 1, 'source': 'mitmproxy_external_forwarding_proxy',

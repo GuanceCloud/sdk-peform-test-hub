@@ -24,6 +24,9 @@ class ResourceSampler {
     private final long startedElapsedMs;
     private final int cpuCoreCount;
     private final int uid;
+    private final FrameSampler frames;
+    private final WorkloadHTTPMetrics httpMetrics;
+    private JSONObject previousHTTP;
     private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
     private final Object lock = new Object();
     private final ResourceStats overallStats = new ResourceStats();
@@ -43,7 +46,14 @@ class ResourceSampler {
     private long startTotalTxBytes;
 
     ResourceSampler(Context context, RunStore store, long startedWallMs) {
+        this(context, store, startedWallMs, new WorkloadHTTPMetrics());
+    }
+
+    ResourceSampler(Context context, RunStore store, long startedWallMs, WorkloadHTTPMetrics httpMetrics) {
         this.appContext = context.getApplicationContext();
+        this.frames = new FrameSampler(appContext);
+        this.httpMetrics = httpMetrics;
+        try { previousHTTP = httpMetrics.snapshot(); } catch (JSONException ignored) { }
         this.store = store;
         this.startedWallMs = startedWallMs;
         this.startedElapsedMs = SystemClock.elapsedRealtime();
@@ -62,6 +72,7 @@ class ResourceSampler {
     }
 
     void start() {
+        frames.start();
         sample();
         executor.scheduleAtFixedRate(this::sampleSafely, SAMPLE_INTERVAL_MS, SAMPLE_INTERVAL_MS, TimeUnit.MILLISECONDS);
     }
@@ -71,6 +82,7 @@ class ResourceSampler {
             sample();
             currentScenario = PerfConfig.isBlank(scenario) ? "unknown" : scenario;
             currentPhase = "setup";
+            resetObservers();
             lastElapsedMs = SystemClock.elapsedRealtime();
             lastProcessCpuMs = Process.getElapsedCpuTime();
             lastUidRxBytes = supportedBytes(TrafficStats.getUidRxBytes(uid));
@@ -84,6 +96,7 @@ class ResourceSampler {
         synchronized (lock) {
             sample();
             currentPhase = phase;
+            resetObservers();
             lastElapsedMs = SystemClock.elapsedRealtime();
             lastProcessCpuMs = Process.getElapsedCpuTime();
             lastUidRxBytes = supportedBytes(TrafficStats.getUidRxBytes(uid));
@@ -101,6 +114,7 @@ class ResourceSampler {
             Thread.currentThread().interrupt();
         }
         sample();
+        frames.stop();
         synchronized (lock) {
             JSONObject summary = overallStats.toJson(cpuCoreCount);
             try {
@@ -138,7 +152,7 @@ class ResourceSampler {
 
     private void sampleLocked() {
         final JSONObject raw;
-        try { raw = NativeResourceProbe.snapshot(store.getRunDir()); }
+        try { raw = NativeResourceProbe.snapshot(appContext, store.getRunDir()); }
         catch (JSONException error) { return; }
         long nowElapsedMs = raw.optLong("elapsed_realtime_ms");
         long nowCpuMs = raw.optLong("cpu_process_ms");
@@ -216,7 +230,23 @@ class ResourceSampler {
             json.put("network_total_tx_bytes_per_sec", totalTxBytesPerSec);
             json.put("thread_count", threadCount);
             json.put("fd_count", fdCount);
+            JSONObject http = httpMetrics.snapshot();
+            JSONObject observations = WorkloadHTTPMetrics.observations(http, previousHTTP, elapsedDeltaMs);
+            java.util.Iterator<String> observedKeys = observations.keys();
+            while (observedKeys.hasNext()) { String key = observedKeys.next(); json.put(key, observations.get(key)); }
+            previousHTTP = http;
+            JSONObject frame = frames.snapshot().put("run_id", store.getRunId()).put("scenario", scenario)
+                    .put("phase", currentPhase).put("time_ms", json.get("time_ms"))
+                    .put("elapsed_ms", json.get("elapsed_ms")).put("sample_interval_ms", elapsedDeltaMs);
+            store.appendJsonLine("frame_samples.jsonl", frame);
             JSONObject availability = raw.getJSONObject("metric_availability");
+            availability.put("network_workload", new JSONObject().put("status", "unavailable")
+                    .put("source", "OkHttp_EventListener").put("scope", "headers + encoded body")
+                    .put("reason", "Encoded header byte counts are unavailable; body observations are recorded separately"));
+            availability.put("network_workload_body", new JSONObject()
+                    .put("status", json.isNull("network_workload_body_bytes_per_sec") ? "unavailable" : "measured")
+                    .put("source", "OkHttp_EventListener_requestBodyEnd_responseBodyEnd")
+                    .put("scope", "completed workload network exchanges including redirects; encoded body only; excludes headers, SDK uploads, socket/TLS overhead and in-flight bytes"));
             java.util.Iterator<String> keys = json.keys();
             while (keys.hasNext()) {
                 String key = keys.next();
@@ -239,6 +269,8 @@ class ResourceSampler {
                 scenarioBucket = new ResourceStats();
                 scenarioStats.put(scenario, scenarioBucket);
             }
+            overallStats.addObserved(json, elapsedDeltaMs);
+            scenarioBucket.addObserved(json, elapsedDeltaMs);
             overallStats.add(cpuTotalPct, cpuSingleCorePct, pssKb, privateDirtyKb,
                     javaHeapUsedBytes, nativeHeapAllocatedBytes, runDirBytes, diskUsableBytes,
                     uidRxDelta, uidTxDelta, uidRxBytesPerSec, uidTxBytesPerSec,
@@ -252,15 +284,21 @@ class ResourceSampler {
         }
     }
 
+    private void resetObservers() {
+        frames.resetPhase();
+        httpMetrics.setPhase(currentScenario + ":" + currentPhase);
+        try { previousHTTP = httpMetrics.snapshot(); } catch (JSONException ignored) { previousHTTP = null; }
+    }
+
     private static long supportedBytes(long value) {
         return value == TrafficStats.UNSUPPORTED ? -1L : value;
     }
 
-    private static long deltaBytes(long previous, long current) {
-        if (previous < 0 || current < 0) {
+    static long deltaBytes(long previous, long current) {
+        if (previous < 0 || current < previous) {
             return -1L;
         }
-        return Math.max(0L, current - previous);
+        return current - previous;
     }
 
     private static double bytesPerSecond(long bytes, long elapsedMs) {
@@ -271,6 +309,23 @@ class ResourceSampler {
     }
 
     static class ResourceStats {
+        private final LinkedHashMap<String, double[]> observed = new LinkedHashMap<>();
+        private static final String[] OBSERVED = {"memory_resident_bytes", "disk_sdk_database_bytes",
+                "disk_sdk_event_cache_bytes", "disk_sdk_file_datastore_bytes",
+                "network_workload_rx_body_bytes_per_sec", "network_workload_tx_body_bytes_per_sec",
+                "network_workload_body_bytes_per_sec"};
+        void addObserved(JSONObject row, long interval) {
+            for (String key : OBSERVED) {
+                Object value = row.opt(key);
+                if (!(value instanceof Number) || interval <= 0) continue;
+                double number = ((Number) value).doubleValue();
+                if (Double.isNaN(number) || Double.isInfinite(number) || number < 0) continue;
+                double[] stats = observed.get(key);
+                if (stats == null) { stats = new double[4]; observed.put(key, stats); }
+                stats[0] += number * interval; stats[1] += interval;
+                stats[2] = Math.max(stats[2], number); stats[3]++;
+            }
+        }
         int sampleCount;
         long coverageMs, uidCoverageMs, totalCoverageMs, threadCoverageMs, fdCoverageMs;
         double threadSum, fdSum;
@@ -398,6 +453,13 @@ class ResourceSampler {
                             || (sampleCount == 0 && (key.startsWith("cpu_process_") || key.startsWith("memory_") || key.startsWith("disk_")))) {
                         json.put(key, JSONObject.NULL);
                     }
+                }
+                for (String key : OBSERVED) {
+                    double[] values = observed.get(key);
+                    json.put(key + "_avg", values == null ? JSONObject.NULL : values[0] / values[1]);
+                    json.put(key + "_max", values == null ? JSONObject.NULL : values[2]);
+                    json.put(key + "_coverage_ms", values == null ? 0 : (long) values[1]);
+                    json.put(key + "_sample_count", values == null ? 0 : (long) values[3]);
                 }
             } catch (JSONException ignored) {
             }

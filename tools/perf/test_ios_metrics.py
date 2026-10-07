@@ -63,10 +63,9 @@ class CollectionReportTests(unittest.TestCase):
                                 'network_workload_bytes_per_sec_peak': {'max': 456},
                                 'fd_count_peak': {'max': 24}}), None, None]
         text = grid('resources', scenario_rows(groups))
-        self.assertIn('baseline: 123.00 B/s', text)
-        self.assertIn('baseline: 456.00 B/s', text)
+        self.assertNotIn('Scenario Workload HTTP Network', text)
         self.assertIn('baseline: 24.00', text)
-        self.assertIn('Excludes SDK uploads', text)
+        self.assertIn('File descriptor counts', text)
 
     def test_receipts_filter_phases_runs_deduplicate_and_do_not_infer_ingestion(self):
         body = (f'logging,run_id={RUN},perf_phase=measured index=1i,producer=0i,message="secret" 1\n'
@@ -114,6 +113,10 @@ class NativeCollectionTests(unittest.TestCase):
 @implementation Task
 @end
 int main(int argc, const char **argv) { @autoreleasepool {
+    NSDictionary *process = [PerfSystemMetrics processSnapshot];
+    CHECK([process[@"disk_sdk_event_cache_bytes"] isEqual:process[@"disk_sdk_database_bytes"]]);
+    CHECK([process[@"sdk_event_cache_files"][@"total_bytes"] isEqual:process[@"disk_sdk_event_cache_bytes"]]);
+    CHECK([process[@"sdk_event_cache_files"][@"storage_types"] isEqual:@[@"sqlite"]]);
     NSNumber *before = [PerfSystemMetrics fileDescriptorCount]; CHECK([before isKindOfClass:NSNumber.class]);
     int one=open("/dev/null", O_RDONLY), two=dup(one); CHECK(one>=0 && two>=0);
     CHECK([[PerfSystemMetrics fileDescriptorCount] integerValue] == before.integerValue+2);

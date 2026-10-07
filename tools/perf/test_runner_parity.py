@@ -21,6 +21,17 @@ def arguments(extra):
 
 
 class RunnerParityTests(unittest.TestCase):
+    def test_android_sample_timing_diagnostic_is_explicit_and_defaults_off(self):
+        from runner_cli import add_android_arguments
+        parser = argparse.ArgumentParser()
+        add_common_arguments(parser, default_platform='android')
+        add_android_arguments(parser)
+        for extra, enabled in (([], 'false'), (['--sample-timings'], 'true')):
+            args = normalize(parser, parser.parse_args([
+                '--target', 'simulator', '--device', 'emulator-5554', *extra]))
+            command = android_runner.intent_arguments(args, android_runner.profile_for(args), 'identity', {})
+            self.assertEqual(command[command.index('diagnostic_sample_timings') + 1], enabled)
+
     def test_compare_tier_selection_uses_shared_arguments(self):
         self.assertEqual(arguments(['--mode', 'compare', '--tiers', 'light']).tiers, ['light'])
         for extra in (['--tiers', 'light'], ['--mode', 'compare', '--tiers', 'light', 'light'],

@@ -322,12 +322,49 @@ Metrics must follow these rules:
   labeling all of them actual FPS. Record frame timing, jank definitions, and refresh rate.
 - Identify network scope: workload requests, SDK transport, process/UID, or device.
   Separate disk occupancy from actual I/O.
+  Common SDK event-cache occupancy (`disk_sdk_event_cache_bytes`) measures logical
+  file sizes of the SDK event store, including retained history and storage
+  metadata. Record storage types and components: Android FileDataStore tree plus
+  SQLite/WAL/SHM/journal, iOS SQLite/WAL/SHM/journal. Keep SQLite-only occupancy
+  (`disk_sdk_database_bytes`) separate. Exclude Replay files, host outputs,
+  in-memory queues and cumulative write counters. Do not initialize SDK storage
+  to measure an SDK-off baseline. Incomplete or bounded-out scans remain null;
+  historical SQLite observations do not establish historical event-cache totals.
+  Workload HTTP includes SDK-added Trace headers but excludes independent SDK
+  uploads; label this distinction explicitly. Per-run network-rate timeline
+  legends show duration-weighted measured means, never an unlabeled final sample.
+  Concatenated multi-run rate series use labels rather than pooling unlike runs.
+  Cumulative-counter legends identify the final observed counter, not transferred
+  bytes. Preserve true zero-transfer intervals and break curves at missing
+  observations. Use decimal B/KB/MB/GB consistently for traffic presentation,
+  retaining raw byte values and observation coverage in evidence.
 - Record sample, SDK call-fragment, and HTTP duration scopes separately; do not
   combine them into a purported single-API latency.
+- Format disk capacity with decimal B/KB/MB/GB/TB units, choosing a readable
+  chart-wide unit from valid absolute values. Memory charts use binary
+  B/KiB/MiB/GiB/TiB units. Axes, legends and tooltips agree on each chart's
+  display unit. Disk evidence tables use the decimal family across HTML, Word
+  and native exports. Preserve raw values, signed growth, nulls and thresholds.
 - Include units in time fields and use monotonic clocks for durations. Record
   quantile algorithms and sample counts.
 - Weight steady-state resource means by valid measured-phase duration. Show peaks,
   sampling intervals, and coverage alongside means.
+  Native iOS CPU peaks use `fixed_duration_windows_v1`: integrate recorded
+  interval-average CPU into complete, non-overlapping windows at the recorded
+  `measurement.sample_interval_ms`, aligned to the first measured interval's
+  start. This is an estimate from sampled CPU counters, not an instantaneous
+  hardware maximum. Short phase-boundary intervals contribute by duration;
+  incomplete or uncovered windows do not produce a peak. Preserve raw interval
+  maxima, window size, complete-window count/coverage and incomplete duration in
+  report evidence. Duration-weighted CPU means retain every valid interval.
+  Primary native iOS CPU timelines use the same complete-window calculation;
+  incomplete windows and uncovered intervals remain gaps. Overlay CPU windows
+  relative to each run's first measured interval start. Their legend values are
+  explicitly scoped duration-weighted means, or series labels when several runs
+  share one series; never present the final boundary sample as a run result.
+  Keep original interval samples available as evidence.
+  Untimed historical data retain an explicitly labeled legacy interval maximum;
+  never infer a cadence or change acceptance thresholds to obtain a result.
 - Show repeated-run medians, min–max, and valid run counts. Preserve failed and
   unexecuted cases in execution manifests and raw artifacts, outside comparison
   reports. Produce a comparison report only when at least one workload completed
@@ -411,6 +448,40 @@ do not fabricate data across gaps. Avoid misleading percentages when baselines
 approach zero. Version thresholds by device tier, case, and metric definition.
 Compare releases only for matching targets; mark conclusions inconclusive when
 measurement noise prevents a defensible decision.
+
+Shared matrix HTML and Word CLIs provide a versioned project default acceptance
+policy, resolved from the recorded platform, device model and configuration IDs.
+The initial `1.0.0` engineering budgets are completed throughput at least 95% of
+target, paired all-core CPU increase at most 5 pp, paired native PSS/footprint
+increase at most 20 MiB, and Cocos render callback FPS change at least -5%.
+Maintain the templates in the owning project's `configs/acceptance-defaults.json`
+and the exact metric definitions in the shared acceptance catalog. These are
+project budgets, not an official SDK SLA or calibrated business requirements.
+Save resolved device/case profiles with run/report artifacts. Explicit custom
+profiles override defaults; data-only reporting remains available explicitly.
+
+Default selection never relaxes validity, physical Release, non-synthetic,
+process/storage isolation or declared delivery requirements. Require three
+independent rounds and at least 54 seconds of measured coverage per rule and
+round; paired rules require three distinct matched baselines and coverage on
+both sides. Required absent metrics remain inconclusive. Throughput completion
+rules reject legacy attempted-count fallback. Separately describe observed
+values within/outside a budget and the evidence-backed verdict; numerical
+compliance alone cannot promote an inconclusive acceptance result.
+
+Reports may provide a separate engineering threshold result for the recorded
+environment. The default primary presentation is `--assessment-scope engineering`;
+`--assessment-scope acceptance` selects the formal verdict. Engineering results
+reuse the evaluated metric rules and require completed usable workloads, the
+declared delivery policy, matching targets, independent analytical comparisons,
+repetitions and per-run coverage. They do not require physical clean-storage
+isolation, and therefore cannot establish physical-device SDK overhead acceptance.
+Keep the formal normalized verdict unchanged and visible separately. Missing
+required metrics, reused baselines, or ranges crossing a threshold remain
+inconclusive. Do not change limits or move upload-tail observations into the
+measured phase to obtain a result. Record the selected scope and both results in
+the shared model, and use the same assessment in every output format.
+
 Use one short case label (`C1 baseline`, `C2 sdk_light`, and so on) consistently
 across a matrix report's charts and summary tables. Put the label-to-configuration
 mapping, including target load, phase durations, thread count, Replay state, and
@@ -436,80 +507,65 @@ and its raw evidence in detail tables.
 ### Traffic report presentation contract
 
 This contract applies to Android, iOS, Cocos, and every new host that reports
-network or SDK transport traffic. Normalize each traffic fact once with a raw
-numeric value, semantic unit (`bytes` or `B/s`), phase, scope, case/run identity,
-coverage, and availability/status reason. Do not scale values or concatenate a
-display unit in the normalized model. UID/process traffic, workload traffic, and
-SDK HTTP body traffic have different scopes and must remain separate series.
+network or SDK transport traffic. Normalize each fact once with a raw numeric
+value, semantic unit (`bytes` or `B/s`), phase, scope, case/run identity, coverage,
+and availability reason. UID/process traffic, workload HTTP, device interfaces,
+and SDK HTTP body observations remain separate diagnostic facts; they are not
+interchangeable or an accounting equality.
 
-- Use the shared chart presentation in `tools/perf/report_presentation.py` for
-  SDK/total-network traffic charts. Format each axis tick, bar label, tooltip, and overview
-  card independently as B, KB, MB, or GB using 1000-based conversion and a space
-  before the unit. Rates add `/s`. Plot height and normalized values remain in
-  raw bytes or B/s; mixed display units must never affect comparisons. Preserve
-  `≥` for known partial values and N/A for missing observations. Never append the
-  semantic word `bytes` to an unscaled chart value. Matrix traffic evidence tables
-  use the same per-value B/KB/MB/GB conversion in HTML and Word, preserving signed
-  differences, partial markers, and N/A. HTML cells retain exact byte counts with
-  a `B` unit in hover text; normalized evidence retains the original numeric bytes.
-  Other detailed traffic tables retain exact byte counts with a `B` unit.
-- A matrix report places total network and SDK HTTP body traffic in one scenario
-  comparison chart, with a single labeled left byte axis shared by every series.
-  Total network means measured-phase TX + RX in the collector's actual scope:
-  Android application UID, an available process counter, or iOS physical device
-  interfaces (including other applications). Label the scope explicitly in charts
-  and evidence tables. UID is the Android implementation, not the cross-platform
-  metric name. Workload HTTP and SDK bodies cannot substitute for total traffic.
-  Integrate recorded interval rates over their sampling durations, or difference
-  contiguous counters; never sum absolute counters. Preserve missing intervals,
-  counter resets and interface changes as unavailable/partial observations.
-  Total network covers all completed baseline and SDK cases; RUM, Log, and Replay
-  bars appear for SDK cases only. Add a signed total-network difference bar after
-  each SDK case's total bar, subtracting its validated paired baseline total only
-  when scopes match and both observations are complete. Device-wide differences
-  remain exploratory device observations, not isolated SDK overhead. Missing or
-  ineligible pairs and incomplete observations produce N/A, never a fabricated
-  zero or a difference between partial subtotals. Keep the same delta in the HTML
-  evidence and Word table. Shared scales allow byte-magnitude comparisons, but
-  total network and SDK scopes do not form an accounting equality.
-  On an iOS simulator, physical-interface counters belong to the host and
-  exclude loopback traffic. Label them as host background observations, preserve
-  the measured bytes, and omit their baseline-difference bar; the evidence table
-  must explain why the difference is unavailable. Do not call these observations
-  application total traffic or compare them as SDK overhead. Process-scoped
-  counters, when actually available, retain their own scope and pairing rules.
-  Simulator PID TCP/UDP collection may restore application totals including
-  loopback. Validate run/launch/PID identity, preserve raw counters, and use the
-  same collector in each pair. For periodically sampled counters, disclose
-  cadence, boundary-selection policy, actual observed duration and offsets;
-  never interpolate bytes or claim exact phase-aligned packet accounting.
-  Reject missing boundary coverage, counter resets and collector errors instead
-  of substituting background or HTTP-body totals. Boundary offset can include
-  upload-tail traffic and limits the precision of exploratory paired differences.
-  Baseline SDK-channel observations remain in the evidence
-  table, never as comparison bars. Keep distinct loads and Replay variants separate;
-  never pool unmatched conditions. Preserve the relative manifest order and case
-  identity of completed runs. Unexecuted and invalid runs remain in execution
-  evidence but are not projected into report charts or tables. A partially observed
-  value from a completed workload retains its known-subtotal marker.
-- Repeated matrix comparisons use the same configuration groups and case labels
-  for traffic and resource charts. Plot the median of per-run measured traffic
-  totals, not the sum of repetitions. Compute each eligible traffic delta against
-  its validated run-level baseline first, then take the median of those deltas;
-  do not subtract group medians. Preserve per-metric observed/expected counts,
-  min/max, partial markers and unavailable states in the shared evidence table.
-  Do not pool incompatible scopes, units or phases. Keep the individual completed
-  runs in manifest order in the evidence appendix, including all baseline channels.
-- The charts and Word overview table consume the same normalized case and metric
-  projection. Numbers, phases, missingness and partial markers must agree for
-  every displayed case. The Word table retains all cases and channels, including
-  SDK-off baseline evidence. Whole-session cards include warmup and drain only when
-  labeled as such; measured-phase comparison bars do not silently mix phases.
-- New platform adapters must pass shared valid, missing, and partial traffic
-  fixtures through single-run and matrix HTML and Word entry points. Verify that
-  unexecuted cases do not appear in report presentations.
-  Contract tests must inspect rendered units and labels as well as the JSON
-  model, so a valid numeric model with an invalid chart still fails validation.
+- Render total application traffic (TX + RX), its eligible paired baseline
+  difference and RUM/Log/Replay SDK HTTP body bytes together on one byte axis,
+  plus average/peak observed application bandwidth. SDK channels appear only for
+  SDK-enabled cases and retain their distinct HTTP body scope. Use the shared
+  `network_summary_presentation` projection for HTML and Word. Omit workload HTTP,
+  separate SDK direction/channel detail, per-phase transport tables, proxy details and
+  network counter timelines from rendered reports. Preserve these observations,
+  including SDK-off baseline channel evidence, in raw artifacts and companion
+  JSON. Keep delivery and correctness evidence in its existing report sections.
+- Format traffic with decimal B/KB/MB/GB/TB units using 1000-based conversion and
+  a space before the unit; bandwidth adds `/s`. Retain raw bytes/B/s in the model.
+  Preserve signed differences, true zeros, N/A reasons and `>=`/`≥` known-subtotal
+  markers. HTML and Word must agree on units, phase, scope and availability.
+  Memory uses the separate binary unit family; display conversion never changes
+  recorded values, normalized statistics, baseline eligibility or thresholds.
+- For exports with recorded upload-drain boundaries, primary traffic and
+  bandwidth cover measured-work start through upload-drain end, excluding warmup.
+  Keep measured-only observations separately in companion evidence. Historical
+  exports without drain boundaries retain an explicitly labeled measured-only
+  window. Difference original cumulative snapshots once; do not add overlapping
+  windows, sum absolute counters, interpolate bytes or replace missing data with
+  zero. CPU, memory, frames and throughput keep their measured-phase windows.
+- Application totals require application UID or validated process observations.
+  Device-wide or host physical-interface counters cannot substitute for missing
+  application traffic or produce an application baseline difference. Preserve
+  their actual scope in diagnostic JSON. On iOS simulators these host-interface
+  counters exclude loopback. Available PID TCP/UDP counters may include loopback
+  after run/launch/PID identity validation; both cases use the same collector.
+- Disclose cadence, observed duration, boundary offsets, sample counts and
+  coverage. Counter resets, missing directions, internal gaps and collector errors
+  remain unavailable/partial. A historical export ending before drain end retains
+  its validated subtotal and missing-tail reason, but cannot provide a paired
+  delta. A settled new runner collects a counter at or after drain end before
+  stopping its process. Sampling offsets limit exploratory comparison precision.
+- Repeated comparisons preserve configuration groups, case labels and manifest
+  identities. Plot medians of per-run traffic totals, duration-weighted bandwidth
+  means and sampled bandwidth peaks, with observed/expected counts and min/max.
+  Compute each eligible traffic difference against its recorded, rate-matched
+  baseline first, then take the median of those differences; never subtract group
+  medians or pool incompatible scopes or phases. Missing/ineligible pairs and
+  incomplete observations produce N/A differences, never fabricated zeros.
+- Preserve true observed zero separately from absent, not-yet-available,
+  unsupported and not-applicable observations. An SDK-off baseline has no SDK
+  upload operation; an empty queue or successful HTTP request does not establish
+  uploaded event counts. Completed usable workloads alone enter comparison
+  presentations. Invalid, interrupted or unexecuted runs stay in the execution
+  manifest and raw evidence. Known partial values keep their subtotal marker.
+- New adapters pass valid, zero, missing, not-applicable and partial fixtures
+  through maintained single-run, matrix HTML and Word entry points. Check the
+  normalized facts and rendered units/labels, eligible paired differences,
+  section order and unchanged formal verdict. A correct JSON model cannot excuse
+  a misleading chart. Document preserved native/legacy presentation gaps; a
+  migrated shared generator does not certify existing App or historical reports.
 
 ## 7. New Project Acceptance
 
@@ -524,8 +580,9 @@ pending verification is not a pass:
   historical fixtures remain readable.
 - The same fixture produces consistent numbers, statuses, comparisons, and section
   order in HTML, Word, and in-app reports where provided.
-- Traffic fixtures render the shared matrix case order and B/KiB/MiB units in
-  HTML, with the same raw byte values and N/A/partial states in Word tables.
+- Traffic fixtures render the shared matrix case order and decimal
+  B/KB/MB/GB/TB units in HTML, with the same raw byte values, true zeros,
+  not-applicable reasons and N/A/partial states in Word tables.
 - Reject mismatched baselines. Missing values stay missing, absent thresholds cannot
   pass, and coupled configuration differences are not attributed to one module.
 - Complete build/export smoke checks. Formal performance conclusions additionally

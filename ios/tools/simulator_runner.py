@@ -179,7 +179,7 @@ def run_case(args, profile, source_environment=None):
     mode_args = ['--network-probe'] if args.network_probe else ['--compatibility'] if args.compatibility else []
     launch_output = command('xcrun', 'simctl', 'launch', '--terminate-running-process', args.device, BUNDLE,
             '--config', str(profile_path), '--scenario', args.scenario, '--baseline-rate', str(args.baseline_rate), '--autostart', *mode_args, env=environment)
-    from process_network import ProcessNetworkCollector
+    from process_network import ProcessNetworkCollector, collection_end_ms
     try:
         pid = int(launch_output.rsplit(':', 1)[1].strip())
     except (IndexError, ValueError) as error:
@@ -218,8 +218,7 @@ def run_case(args, profile, source_environment=None):
         if directory and (directory / 'stress.jsonl').exists():
             try:
                 events = [json.loads(line) for line in (directory / 'stress.jsonl').read_text().splitlines() if line.strip()]
-                through_ms = next((event['time_ms'] for event in reversed(events)
-                                   if event.get('phase') == 'complete'), None)
+                through_ms = collection_end_ms(events, (summary or {}).get('run_id'))
             except (ValueError, KeyError):
                 pass
         collector.stop(through_ms=through_ms)

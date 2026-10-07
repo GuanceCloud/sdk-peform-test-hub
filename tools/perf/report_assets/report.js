@@ -8,12 +8,12 @@
     ? JSON.parse(originalContent.textContent) : null;
   const initialLocalizedContent = serverLocalized ? localizedContent.innerHTML : null;
   const initialLocalizedTitle = serverLocalized ? document.title : null;
-  const eligible = "h1,h2,h3,h4,p,div,strong,summary,th,td,span,small,a,button,text,figcaption,title";
+  const eligible = "h1,h2,h3,h4,p,div,strong,summary,dt,dd,li,th,td,span,small,a,button,text,figcaption,title";
   function revealEvidence() {
     let id;
     try { id = decodeURIComponent(location.hash.slice(1)); } catch (_) { return; }
     const target = document.getElementById(id);
-    if (!target || !target.closest(".matrix-report")) return;
+    if (!target || !target.closest(".matrix-report,.assessment-card")) return;
     for (let node = target; node; node = node.parentElement) {
       if (node.tagName === "DETAILS") node.open = true;
     }
@@ -23,6 +23,16 @@
     if (lang === "en") return value;
     const trimmed = value.trim();
     if (dictionary[trimmed]) return value.replace(trimmed, dictionary[trimmed]);
+    if (trimmed.includes(": ")) {
+      const split = trimmed.lastIndexOf(": ");
+      const suffix = trimmed.slice(split + 2);
+      if (dictionary[suffix]) return value.replace(trimmed, trimmed.slice(0, split + 2) + dictionary[suffix]);
+    }
+    for (const prefix of ["Execution or measurement is not verified for ",
+      "Delivery policy is not verified for ", "Strict comparison eligibility is unverified for "]) {
+      if (trimmed.startsWith(prefix) && dictionary[prefix.trim()])
+        return value.replace(trimmed, dictionary[prefix.trim()] + " " + trimmed.slice(prefix.length));
+    }
     if (trimmed.includes(" | ")) {
       const parts = trimmed.split(" | ");
       const translated = parts.map(part => {
@@ -74,6 +84,9 @@
       if (!originals.has(document.querySelector("title"))) originals.set(document.querySelector("title"), document.title);
       document.title = translate(originals.get(document.querySelector("title")), lang);
     }
+    document.querySelectorAll("[data-review-en][data-review-zh]").forEach(el => {
+      el.textContent = lang === "zh" ? el.dataset.reviewZh : el.dataset.reviewEn;
+    });
     document.querySelectorAll(".scroll").forEach(el => {
       el.setAttribute("tabindex", "0"); el.setAttribute("role", "region");
       el.setAttribute("aria-label", lang === "zh" ? "可横向滚动的数据表" : "Scrollable data table");
@@ -82,7 +95,7 @@
   }
   window.addEventListener("hashchange", revealEvidence);
   document.addEventListener("click", event => {
-    const link = event.target.closest(".matrix-report a[href^='#']");
+    const link = event.target.closest(".matrix-report a[href^='#'],.assessment-card a[href^='#']");
     if (link && link.hash === location.hash) revealEvidence();
   });
   document.querySelectorAll("[data-lang]").forEach(button => button.addEventListener("click", () => setLanguage(button.dataset.lang)));

@@ -1,6 +1,22 @@
 {
   "schema_version": 1,
   "metrics": {
+    "cpu_process_pct_total_delta": {
+      "version": "1", "unit": "pp", "scope": "measured_process_all_active_cores_sdk_minus_baseline",
+      "method": "median_of_independent_paired_differences", "platforms": ["android", "ios", "cocos"]
+    },
+    "memory_pss_kb_delta": {
+      "version": "1", "unit": "KiB", "scope": "measured_android_process_pss_sdk_minus_baseline",
+      "method": "median_of_independent_paired_differences", "platforms": ["android", "cocos"]
+    },
+    "memory_phys_footprint_bytes_delta": {
+      "version": "1", "unit": "bytes", "scope": "measured_ios_physical_footprint_sdk_minus_baseline",
+      "method": "median_of_independent_paired_differences", "platforms": ["ios", "cocos"]
+    },
+    "render_fps_relative_pct": {
+      "version": "1", "unit": "%", "scope": "measured_render_callbacks_relative_to_matched_baseline",
+      "method": "median_of_independent_paired_relative_changes", "platforms": ["cocos"]
+    },
     "throughput_ratio": {
       "version": "1",
       "unit": "ratio",

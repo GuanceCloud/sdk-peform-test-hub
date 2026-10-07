@@ -25,13 +25,18 @@
         vm_deallocate(mach_task_self(), (vm_address_t)threads, threadCount * sizeof(thread_t));
     }
     NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    id database = documents ? [self databaseBytesAtURL:[documents URLByAppendingPathComponent:@"ZYFMDB.sqlite"]] : NSNull.null;
     return @{@"cpu_core_count":@(NSProcessInfo.processInfo.activeProcessorCount),
         @"cpu_process_ms":cpu >= 0 ? @(cpu*1000) : NSNull.null,
         @"memory_phys_footprint_bytes":memoryAvailable ? @(vm.phys_footprint) : NSNull.null,
         @"memory_resident_bytes":memoryAvailable ? @(vm.resident_size) : NSNull.null,
         @"thread_count":threadsAvailable ? @(threadCount) : NSNull.null,
         @"fd_count":self.fileDescriptorCount,
-        @"disk_sdk_database_bytes":[self databaseBytesAtURL:[documents URLByAppendingPathComponent:@"ZYFMDB.sqlite"]]};
+        @"disk_sdk_database_bytes":database,
+        @"disk_sdk_event_cache_bytes":database,
+        @"sdk_event_cache_files":@{@"storage_types":@[@"sqlite"], @"total_bytes":database,
+            @"relative_path":@"Documents/ZYFMDB.sqlite + WAL/SHM/journal",
+            @"retained_history_included":@YES, @"snapshot_atomic":@NO}};
 }
 + (id)fileDescriptorCount {
     DIR *directory = opendir("/dev/fd");

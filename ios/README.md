@@ -74,6 +74,9 @@ the drain phase. The host synchronizes the RUM/logger producers and flushes the
 in-memory log batch before checking the database. Three readable empty samples
 with no discarded/rejected batches end the run as `completed`; the version 4
 upload boundary records `queue_empty` and `next_round_blocked=false`.
+The blocked flag is exported as a canonical JSON boolean. Shared readers retain
+compatibility with the earlier schema-3 alpha.8 numeric-zero encoding without
+changing raw history or relaxing queue/transport checks.
 `delivery_status=unknown` in the raw summary is conservative; shared reports
 evaluate SDK upload success and complete queue settlement to confirm upload.
 Storage is retained and the next exploratory single case may start in a fresh process. Discarded batches or a configured timeout end as `failed`, retain
@@ -112,8 +115,8 @@ they are exploratory and are not retroactively converted into isolated results.
 Simulator device-interface traffic still includes unrelated host activity; clean
 test storage does not make Device Network an SDK-only traffic measurement.
 The matrix report's Time Series includes a combined Device Network chart for
-baseline → sdk_light → sdk_medium in each repetition, using the light-load
-baseline and a shared RX/TX scale. These aligned measured phases show environment
+the recorded scenarios in each repetition, using the light-load baseline when
+available and a shared RX/TX scale. These aligned measured phases show environment
 traffic changes; run boundaries remain separate and do not represent continuous
 wall-clock time. Per-run interface charts remain available in the network details.
 
@@ -206,6 +209,8 @@ counters and identity metadata. It measures application traffic independently of
 SDK diagnostics, including workload requests and HTTP headers. Closed connection
 counts are retained by the continuous subscription. The runner stops only its
 observer on failure; pending SDK uploads retain their application process.
+For settled runs, it waits for a counter at or after `drain_complete` before
+stopping the observer and terminating the application.
 
 The shared HTML/Word traffic chart uses these process counters for totals and
 matched baseline differences. Sampling is 1 Hz: both phase boundaries use the
@@ -215,6 +220,28 @@ bodies. OS counter update latency and sampled boundaries limit precision, and
 these are not link-layer wire-byte measurements. If macOS denies network-statistic
 access, the collector error is retained and process traffic is unavailable.
 Physical-device and historical exports keep their existing measurement scope.
+
+Shared host reports also project validated PID samples into process RX/TX
+timelines. They retain original counter timestamps and measured-window boundary
+offsets; app resource samples are not rewritten or filled by interpolation.
+The visible SDK phase table separates warmup, measured work, upload drain and
+the whole diagnostic session. If Log/RUM uploads complete only during drain,
+measured body bytes remain unavailable with that reason, while the drain and
+whole-session observations remain visible. SDK-off baseline channels are not
+applicable. Primary traffic totals now span measured-work start through upload
+drain end, excluding warmup; they use one cumulative counter difference. The
+original measured-only model remains available alongside
+`lifecycle_scenario_totals` and `lifecycle_windows`. Old PID captures that stop
+before drain end retain a partial observed subtotal, not a complete total or
+paired delta. Do not substitute upload-tail bytes for measured-phase traffic.
+
+Simulator comparison reports default to a scoped engineering threshold result.
+The shared defaults require three independent baseline/SDK pairs, sufficient
+coverage and the declared upload policy. The formal physical-device acceptance
+result remains separate. Reproduce a report through
+`tools/perf/generate_matrix_report.py --matrix <matrix.json> --output <directory>
+--lang zh --acceptance-policy default --assessment-scope engineering`.
+Use `--assessment-scope acceptance` when requesting the formal acceptance view.
 
 `GuanceSDK/Diagnostics` in version `1.6.8-alpha.8` supplies the public
 `FTDiagnostics` lifecycle and local export API. `PerfSDKDiagnostics` starts it on
@@ -240,12 +267,11 @@ retained cached work. A window rate is an average over the window. Missing bytes
 remain unavailable; no counter, stop return or exported summary proves backend
 ingestion. Last-observed diagnostic backlog cannot replace a current queue probe.
 
-The SDK-off baseline does not start FTDiagnostics on iOS. It emits an explicit
-`status=not_required` envelope with null summary/duration rather than zero traffic.
-Thus iOS SDK-on differences include diagnostics overhead. Android currently runs
-its diagnostics collector in both baseline and SDK-on cases. Report this
-instrumentation difference when interpreting costs; it is not evidence of an
-absolute Android-versus-iOS SDK cost difference.
+The diagnostics collector runs in both SDK-off baseline and SDK-on cases, matching
+Android's activation policy. Baseline still does not initialize the business SDK
+or start its upload observer. Fixed collector costs may partly cancel in pairs;
+activity-dependent diagnostics costs remain. Historical `status=not_required`
+envelopes stay readable and are not interpreted as zero traffic.
 
 Cocos iOS reuses these same maintained Objective-C implementations:
 
@@ -923,7 +949,7 @@ Their SVG chart and metric-card primitives live beside that asset. App Full
 comparison reports use the shared offline language controls,
 overview cards and chart styling. They include throughput,
 completion ratio, API latency, resource comparisons and measured trends.
-The three-scenario charts share `tools/perf/ios_report_charts.json`, including
+The comparison charts share `tools/perf/ios_report_charts.json`, including
 series, colors, units and explanatory notes. The app also retains detailed
 sample/SDK/HTTP timing charts and tables. The chart contract defines these slots:
 
@@ -935,17 +961,17 @@ sample/SDK/HTTP timing charts and tables. The chart contract defines these slots
 - Timelines: both CPU denominators, footprint/RSS, process network, device
   network, run output size and thread/FD counts.
 
-All stress and resource charts use the fixed `baseline`, `sdk_light`,
-`sdk_medium` order; overhead charts use `sdk_light`, `sdk_medium`. Uncollected
-process/device network and FD series retain their slots, legends and explicit
+Stress and resource charts show only recorded scenarios, ordered `baseline`,
+`sdk_light`, then `sdk_medium`; overhead charts show recorded SDK scenarios.
+Uncollected process/device network and FD series retain their slots, legends and explicit
 N/A explanations. HTTP workload bytes never stand in for process traffic.
 SDK event counts represent generated calls, not confirmed server ingestion.
-The Scenario Comparison section places `baseline`, `sdk_light`, and `sdk_medium`
-side by side in the same CPU and memory charts, with mean and peak bars for each
-scenario. CPU uses the all-active-cores denominator; memory uses iOS physical
-footprint, not Android PSS. Mean bars are medians of per-run duration-weighted
+The Scenario Comparison section places the recorded scenarios side by side in
+the same CPU and memory charts, with mean and peak bars for each scenario. A
+light-only comparison omits `sdk_medium`. CPU uses the all-active-cores
+denominator; memory uses iOS physical footprint, not Android PSS. Mean bars are medians of per-run duration-weighted
 means; peak bars are the highest measured sample across completed runs. Warmup
-and incomplete runs do not contribute. Missing stages or metrics stay N/A.
+and incomplete runs do not contribute. Missing metrics for recorded stages stay N/A.
 
 Full comparison collects two SDK-off loads. The main chart's `baseline` is the
 light-load SDK-off configuration; the medium-load baseline remains in detailed
@@ -958,7 +984,7 @@ both all-core and one-core values. FPS values in the summary describe
 CADisplayLink callbacks. Native paired deltas remain
 exploratory same-process comparisons, not fresh-install acceptance evidence.
 
-Timelines align the measured phases of the three scenarios into one plot per
+Timelines align the measured phases of the recorded scenarios into one plot per
 repetition, with colored scenario bands and source run IDs. This axis omits
 warmup, cooldown and gaps; it is not wall-clock time. Every run boundary breaks
 the curve, and samples are never averaged or interpolated across runs. Host
@@ -1046,6 +1072,7 @@ duration-weighted means, sampled peaks and coverage in `resource_summary.json`:
 | `network_total_rx_bytes_per_sec`, `network_total_tx_bytes_per_sec` | `getifaddrs(AF_LINK)` deltas over `en*`/`pdp_ip*` physical interfaces. Includes other apps; excludes VPN, loopback and peer-to-peer interfaces to avoid duplicate accounting. |
 | `network_workload_rx_bytes_per_sec`, `network_workload_tx_bytes_per_sec`, `network_workload_bytes_per_sec` | Workload `NSURLSessionTaskMetrics`, headers plus encoded body across transactions/redirects. Charged on task completion; excludes SDK uploads, socket/TLS overhead and in-flight traffic. |
 | `disk_sdk_database_bytes` | Logical size of `Documents/ZYFMDB.sqlite` plus `-wal`, `-shm`, `-journal`, source layout checked against GuanceSDK **1.6.8-alpha.8**. Excludes Replay storage and in-memory queues. No database records are read. |
+| `disk_sdk_event_cache_bytes` | SDK event-cache logical occupancy. This SDK uses the same SQLite + WAL/SHM/journal files as the database component. Records `sdk_event_cache_files` with storage type `sqlite`, including retained history; excludes Replay, host outputs and memory queues. No fallback is applied to historical exports without the new field. |
 | `collector_duration_ms` | Time spent gathering each resource sample; useful for observing measurement overhead. |
 
 Raw resource rows retain interface counters, workload byte counters, transaction
@@ -1195,6 +1222,25 @@ the shared model for versioned runs and retains its historical templates through
 
 ## Verification
 
+CPU peak reports use complete windows at the recorded sampling interval
+(`measurement.sample_interval_ms`, normally 1000 ms). The shared report core
+integrates interval-average CPU counters into these windows before taking each
+run's maximum and the median across runs. Phase transitions can produce very
+short extra samples; their duration contributes to the windows and to the CPU
+mean, but their raw interval maximum is not a comparable one-second peak.
+Report evidence retains raw maxima, window size, count, coverage and incomplete
+duration. Historical runs with recorded cadence and elapsed times are normalized
+in memory; their original exports remain unchanged. Untimed legacy peaks retain
+the original interval scope. This affects reported CPU peaks, not CPU mean
+acceptance thresholds or the measured/drain phase boundary.
+
+To regenerate a saved matrix with this interpretation:
+
+```sh
+python3 tools/perf/generate_matrix_report.py --matrix <matrix.json> \
+  --output perf-results/ios/<report-run>/report --lang zh
+```
+
 ```sh
 cd ios/FTPerfTestApp
 xcodebuild -workspace FTPerfTestApp.xcworkspace -scheme FTPerfTestApp \
@@ -1294,3 +1340,27 @@ storage and records carryover in the process boundary. Rebuild the app to consum
 this launch evidence. Completed workloads with unfinished delivery export
 `upload_pending`; write or workload failures remain failures.
 See the [shared policy and limitations](../tools/perf/README.md#starting-after-unfinished-uploads).
+
+### Common native observation alignment
+
+Workload transaction metrics retain header and encoded-body components separately.
+The common `network_workload_{rx,tx}_body_bytes_per_sec` fields compare the
+observable body scope with Android; header-plus-body observations remain separate.
+Receipt/completion gaps and missing transaction observations stay unavailable;
+byte counters cover completed metric receipts and exclude pending request bytes. Physical-device
+process traffic remains unavailable when no process observer exists; device-wide
+traffic is separate environment evidence, not application traffic.
+
+CADisplayLink callback FPS uses the sum of valid foreground callback intervals,
+with preferred 60 callbacks/s and a 25 ms slow-interval threshold. Foreground
+transitions and phases reset the previous callback. This observation does not
+establish presented frames or Replay recording FPS.
+
+UIKit compatibility runs include the same version-1 public Log, RUM
+view/action/resource/error, Trace header and Replay module probe identities as
+Android. Disabled APIs skip, exceptions fail, and enabled Trace requires at least
+one returned header. The RUM resource API probe submits synthetic content without
+issuing a network request. UIKit, WKWebView, recording-context, association and
+privacy cases retain their own evidence levels. Shared host/native reporting
+preserves observed and pending statuses and separates API return/module presence
+from independently unverified delivery.

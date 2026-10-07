@@ -76,7 +76,7 @@ static id PerfBuildIdentity(void) {
 }
 - (void)compat:(NSString *)caseID status:(NSString *)status reason:(NSString *)reason {
     NSDictionary *row = @{@"run_id":self.store.runID, @"case_id":caseID, @"name":caseID, @"status":status, @"reason":reason,
-                          @"start_time_ms":PerfWallTime(), @"duration_ms":@0, @"details":@{}};
+                          @"start_time_ms":PerfWallTime(), @"duration_ms":@0, @"compatibility_contract_version":@1, @"details":@{}};
     [self.compatibility addObject:row]; [self.store append:@"compatibility.jsonl" object:row];
 }
 - (void)start:(PerfConfig *)config scenario:(NSString *)scenario baselineRate:(NSInteger)baselineRate {
@@ -155,7 +155,7 @@ static id PerfBuildIdentity(void) {
         @"capabilities":@{@"sdk_inner_log":@{@"status":@"unavailable", @"reason":@"No public log-to-file callback integrated"}}
     } mutableCopy];
     self.metadata[@"measurement_contract"] = @{
-        @"version":@1, @"collector_version":@"ios-p0-v1",
+        @"version":@1, @"collector_version":@"ios-p0-v2", @"diagnostics_activation":@"baseline_and_sdk_on",
         @"cpu_total_denominator":@"cpu_core_count", @"resource_phase":@"measured",
         @"resource_aggregation":@"duration_weighted", @"scheduler":PerfLoadScheduler.identity,
         @"sample_unit":@"producer_iteration_attempt", @"event_count_scope":@"generated_calls_not_delivery",
@@ -374,7 +374,7 @@ static id PerfBuildIdentity(void) {
     return @{@"version":@4, @"run_id":self.store.runID,
         @"workload_end_time_ms":self.workloadEnded ?: NSNull.null,
         @"status":state, @"policy":@"progress_aware_queue_drain_v1",
-        @"next_round_blocked":@(self.hasStartedSDK && !settled),
+        @"next_round_blocked":(self.hasStartedSDK && !settled) ? @YES : @NO,
         @"consecutive_empty_samples":@(self.emptySamples), @"required_empty_samples":self.uploadPolicy[@"empty_samples"] ?: @3,
         @"timeout_seconds":self.uploadPolicy[@"hard_seconds"] ?: @300,
         @"drain_policy":self.uploadPolicy ?: PerfUploadPolicy(),

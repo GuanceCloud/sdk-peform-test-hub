@@ -69,6 +69,14 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(evidence['run_id'], 'android-direct-fixture')
             self.assertEqual(evidence['report_status']['verdict'], 'inconclusive')
 
+    def test_disk_evidence_uses_decimal_capacity_and_retains_raw_bytes(self):
+        self.assertEqual(format_bytes(147700000000, decimal=True),
+                         '147,700,000,000 bytes (147.7 GB)')
+        rendered = table([{'metric': 'disk_usable_bytes', 'median': 147700000000}],
+                         [('metric', 'Metric'), ('median', 'Median')])
+        self.assertIn('147,700,000,000 bytes (147.7 GB)', rendered)
+        self.assertNotIn('GiB', rendered)
+
     def test_byte_display_keeps_raw_values_and_binary_units(self):
         for value, expected in [(0, '0 bytes (0 B)'), (1023, '1,023 bytes (1,023 B)'),
                                 (1024, '1,024 bytes (1 KiB)'), (1048576, '1,048,576 bytes (1 MiB)'),
@@ -272,7 +280,8 @@ class ReportTests(unittest.TestCase):
             generate(root)
             text = (root / 'report.html').read_text()
             self.assertIn('SDK Compatibility Evidence', text)
-            self.assertIn('Report verdict:', text)
+            self.assertIn('Performance conclusion', text)
+            self.assertIn('Acceptance rules not configured', text)
             self.assertEqual(json.loads((root / 'report_summary.json').read_text())['report_status']['verdict'], 'inconclusive')
             self.assertIn('bridge_present', text)
             self.assertIn('not acceptance passed', text)

@@ -10,6 +10,52 @@ from report_assets.svg_charts import (build_traffic_chart, build_grouped_bar_cha
 
 ASSETS = Path(__file__).parent / 'report_assets'
 STYLE = (ASSETS / 'report.css').read_text(encoding='utf-8')
+CPU_TIMELINE_NOTE = ('CPU curves use complete windows at the recorded sampling interval, matching the CPU peak calculation. '
+                     'Short boundary intervals contribute by duration; incomplete windows and gaps are not plotted as CPU values. '
+                     'CPU legend values are duration-weighted measured means. Raw interval samples and maxima remain in evidence. '
+                     'Historical series without recorded window timing are labeled legacy interval samples.')
+CPU_KEYS = ('cpu_process_pct_total', 'cpu_process_pct_single_core')
+NETWORK_TIMELINE_NOTE = ('Rate legends show duration-weighted measured means; counter legends show the last observed cumulative count. '
+                         'Curves retain zero-transfer intervals and break at missing samples. '
+                         'Workload HTTP includes SDK-added Trace headers, but excludes SDK upload requests and socket/TLS overhead.')
+NETWORK_RATE_KEYS = ('network_workload_rx_bytes_per_sec', 'network_workload_tx_bytes_per_sec',
+                     'network_total_rx_bytes_per_sec', 'network_total_tx_bytes_per_sec')
+NETWORK_DEVICE_NOTE = ('Rate legends show duration-weighted measured means. Curves retain zero-transfer intervals and break at missing samples. '
+                       'Physical-interface traffic covers all processes on the observed interfaces and is an environment reference, not an app total.')
+NETWORK_COUNTER_NOTE = ('Counter legends show the last observed cumulative count, not measured-window transferred bytes. '
+                        'Missing samples remain gaps. Total process traffic includes workload requests and SDK uploads within the recorded collector scope; '
+                        'its measurement-through-drain totals are shown separately.')
+
+
+def network_timeline_note(key, native_platform=None):
+    if key.startswith('network_total_'):
+        return NETWORK_DEVICE_NOTE + (' Native iOS physical-interface traffic excludes loopback.' if native_platform == 'ios' else '')
+    if key.startswith('network_process_'):
+        return NETWORK_COUNTER_NOTE
+    return NETWORK_TIMELINE_NOTE if key.startswith('network_') else ''
+
+
+def cpu_window_rows(rows, keys):
+    """Project independent segments through the shared CPU window calculation."""
+    from portable_report_core import cpu_timeline
+    segments = {}
+    for row in rows:
+        segments.setdefault(row.get('segment_id', row.get('run_id')), []).append(row)
+    projected, legacy = [], False
+    for samples in segments.values():
+        view = cpu_timeline(samples, keys)
+        points = {}
+        for key, metric in view.items():
+            legacy |= metric.get('peak_aggregation') == 'legacy_interval_max'
+            for sample in metric['samples']:
+                point = points.setdefault(sample['elapsed_ms'], {**{field: samples[0][field] for field in
+                         ('run_id', 'scenario', 'case_label', 'segment_id', 'segment_start_ms', 'segment_end_ms')
+                         if field in samples[0]}, 'phase': 'measured',
+                         'elapsed_ms': sample['elapsed_ms'], 'sample_interval_ms': sample['sample_interval_ms'],
+                         **{key: None for key in keys}})
+                point[key] = sample['value']
+        projected.extend(points[time] for time in sorted(points))
+    return projected, legacy
 UPLOAD_ACCEPTANCE_NOTE = ('Upload is normal when SDK uploads succeed and observed queues drain without rejection or discard. '
                           'Backend ingestion receipts are not required for this test. '
                           'Performance verdicts are evaluated separately; no recovery attempt means recovery was not performed.')
@@ -57,7 +103,7 @@ def sdk_versions_text(run):
     return '\n'.join(f'{name}: {version if version not in (None, "") else "N/A"}'
                      for name, version in sdk_version_entries(run)) or 'N/A'
 
-_TRANSLATABLE_TAGS = frozenset(('h1', 'h2', 'h3', 'h4', 'p', 'div', 'strong', 'summary',
+_TRANSLATABLE_TAGS = frozenset(('h1', 'h2', 'h3', 'h4', 'p', 'div', 'strong', 'summary', 'dt', 'dd', 'li',
                                 'th', 'td', 'span', 'small', 'a', 'button', 'text',
                                 'figcaption', 'title'))
 _VOID_TAGS = frozenset(('area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
@@ -69,6 +115,17 @@ def _translate_report_text(value, dictionary):
     if not trimmed:
         return value
     translated = dictionary.get(trimmed)
+    if translated is None and ': ' in trimmed:
+        prefix, suffix = trimmed.rsplit(': ', 1)
+        if suffix in dictionary:
+            translated = prefix + ': ' + dictionary[suffix]
+    if translated is None:
+        for prefix in ('Execution or measurement is not verified for ',
+                       'Delivery policy is not verified for ',
+                       'Strict comparison eligibility is unverified for '):
+            if trimmed.startswith(prefix) and prefix.strip() in dictionary:
+                translated = dictionary[prefix.strip()] + ' ' + trimmed[len(prefix):]
+                break
     if translated is None and ' | ' in trimmed:
         parts = []
         prefixes = (('Different or missing measurement contract ', '测量契约字段不同或缺失：'),
@@ -175,16 +232,18 @@ def finite(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def format_bytes(value):
-    """Plain text: preserve the byte value and append a binary-unit reading."""
+def format_bytes(value, decimal=False):
+    """Preserve raw bytes and append the metric family's readable unit."""
     if not finite(value):
         return 'N/A'
     raw = int(value) if isinstance(value, float) and value.is_integer() else value
     scaled = value
-    for unit in ('B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB'):
-        if abs(scaled) < 1024 or unit == 'EiB':
+    base = 1000 if decimal else 1024
+    units = ('B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB') if decimal else ('B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB')
+    for unit in units:
+        if abs(scaled) < base or unit == units[-1]:
             break
-        scaled /= 1024
+        scaled /= base
     readable = f'{scaled:,.2f}'.rstrip('0').rstrip('.')
     return f'{raw:,} bytes ({readable} {unit})'
 
@@ -273,11 +332,11 @@ def report_reason_text(reasons, lang='en'):
         for prefix, translated in prefixes:
             if reason.startswith(prefix):
                 return translated + reason[len(prefix):]
-        return reason
+        return _translate_report_text(reason, translations)
     return '；'.join(translate(reason) for reason in reasons)
 
 
-def status_cards(dimensions, lang='en'):
+def status_cards(dimensions, lang='en', *, include_verdict=True):
     """Show the four normalized statuses without deriving them in a renderer."""
     labels = {
         'en': ('Execution', 'Measurement', 'Delivery', 'Verdict'),
@@ -288,7 +347,81 @@ def status_cards(dimensions, lang='en'):
     keys = ('execution', 'measurement', 'delivery', 'verdict')
     values = [dimensions.get(key) or 'N/A' for key in keys]
     values = [status_value(value, lang) for value in values]
-    return cards([(label, value, '') for label, value in zip(labels[lang], values)])
+    return cards([(label, value, '') for label, value in zip(labels[lang], values)
+                  if include_verdict or label != labels[lang][-1]])
+
+
+def assessment_details(status, lang='en'):
+    """Localized shared presentation of an already-normalized report status."""
+    from portable_report_core import report_assessment
+    if lang not in ('en', 'zh'):
+        raise ValueError('Language must be en or zh')
+    details = report_assessment(status or {})
+    if lang == 'zh':
+        dictionary = json.loads((ASSETS / 'translations.json').read_text())
+        for key in ('headline', 'gate', 'conclusion', 'primary_reason', 'usage', 'formal_conclusion', 'scope_note'):
+            details[key] = _translate_report_text(details[key], dictionary)
+        for key in ('reasons', 'next_steps'):
+            details[key] = [_translate_report_text(value, dictionary) for value in details[key]]
+    return details
+
+
+DEFAULT_ACCEPTANCE_NOTE = ('Project default thresholds are engineering budgets, not an official SDK SLA. '
+                           'Device and cases are matched automatically; evidence requirements remain mandatory.')
+ASSESSMENT_COLUMNS = [('case', 'Case'), ('metric', 'Metric'), ('limit', 'Threshold'),
+                      ('median', 'Measured median'), ('range', 'Observed range'),
+                      ('repetitions', 'Valid / required repetitions'), ('coverage', 'Minimum / required coverage'),
+                      ('observation', 'Value comparison'), ('result', 'Rule result')]
+
+
+def assessment_rule_rows(details, lang='en', case_labels=None):
+    dictionary = json.loads((ASSETS / 'translations.json').read_text()) if lang == 'zh' else {}
+    return [{'case': (case_labels or {}).get(rule['case_id'], rule['case_id']),
+             **{key: _translate_report_text(str(value), dictionary)
+                for key, value in rule['display'].items()}}
+            for rule in details['rule_rows']]
+
+
+def assessment_card(status, lang='en', *, evidence_href='#section-evidence', case_labels=None):
+    details = assessment_details(status, lang)
+    dictionary = json.loads((ASSETS / 'translations.json').read_text()) if lang == 'zh' else {}
+    label = lambda value: html.escape(_translate_report_text(value, dictionary))
+    esc = lambda value: html.escape(str(value), quote=True)
+    reasons = ''.join('<li>' + esc(reason) + '</li>' for reason in details['reasons'])
+    steps = ''.join('<li>' + esc(step) + '</li>' for step in details['next_steps'])
+    rule_rows = assessment_rule_rows(details, lang, case_labels)
+    findings = [row for rule, row in zip(details['rule_rows'], rule_rows)
+                if rule.get('observed_relation') in ('outside_limit', 'crosses_limit')]
+    findings_html = ('<div class="assessment-findings"><strong>' + label('Observed metric findings') + '</strong><ul>'
+                     + ''.join('<li><span data-no-i18n>' + esc(row['case']) + '</span> · <span>'
+                               + esc(row['metric']) + '</span>: ' + esc(row['median']) + ' (<span>'
+                               + label('Threshold') + '</span> ' + esc(row['limit']) + ') · <span>'
+                               + esc(row['observation']) + '</span></li>' for row in findings)
+                     + '</ul></div>') if findings else ''
+    rules_table = ('<h4>' + label('Threshold rule results') + '</h4><div class="scroll"><table><thead><tr>'
+                   + ''.join('<th>' + label(title) + '</th>' for _, title in ASSESSMENT_COLUMNS)
+                   + '</tr></thead><tbody>'
+                   + ''.join('<tr>' + ''.join('<td>' + esc(row[key]) + '</td>' for key, _ in ASSESSMENT_COLUMNS)
+                             + '</tr>' for row in rule_rows) + '</tbody></table></div>') if rule_rows else ''
+    policy_note = ('<p class="muted">' + label(DEFAULT_ACCEPTANCE_NOTE) + '</p>') if details['uses_project_defaults'] else ''
+    rule = ('<p class="assessment-rule"><span>' + label('Rule version') + '</span>: '
+            + '<span data-no-i18n>' + esc(details['rule']) + '</span></p>') if details['rule'] else ''
+    return ('<section class="assessment-card assessment-' + details['tone'] + '" aria-labelledby="performance-assessment-title">'
+            '<div class="assessment-heading"><h3 id="performance-assessment-title">' + label('Performance conclusion') + '</h3>'
+            '<span class="assessment-badge">' + esc(details['headline']) + '</span></div>'
+            '<dl class="assessment-status"><div><dt>' + label('Acceptance status') + '</dt><dd>' + esc(details['gate']) + '</dd></div>'
+            '<div><dt>' + label('Performance verdict') + '</dt><dd>' + esc(details['conclusion']) + '</dd></div>'
+            '<div><dt>' + label('Formal physical-device acceptance') + '</dt><dd>' + esc(details['formal_conclusion']) + '</dd></div></dl>'
+            '<p class="assessment-scope">' + esc(details['scope_note']) + '</p>' + rule + policy_note
+            + '<p class="assessment-reason"><span>' + label('Reason') + '</span>: <span>' + esc(details['primary_reason']) + '</span></p>'
+            '<p class="muted">' + esc(details['usage']) + '</p>'
+            + findings_html
+            + '<div class="assessment-links"><a href="' + esc(evidence_href) + '">' + label('View metrics and source evidence') + '</a>'
+            '<a href="#assessment-details">' + label('View assessment details') + '</a></div>'
+            '<details id="assessment-details"><summary>' + label('Assessment details') + '</summary>'
+            + rules_table
+            + ('<ul>' + reasons + '</ul>' if reasons else '<p>' + esc(details['primary_reason']) + '</p>')
+            + '<h4>' + label('Next steps') + '</h4><ol>' + steps + '</ol></details></section>')
 
 
 def chart_grid(charts, missing='N/A — no valid measurements recorded.'):
@@ -309,7 +442,7 @@ def traffic_byte_label(value, rate=False):
         return 'N/A'
     scaled = value
     unit = 'B'
-    for candidate in ('KB', 'MB', 'GB'):
+    for candidate in ('KB', 'MB', 'GB', 'TB', 'PB', 'EB'):
         if abs(scaled) < 1000:
             break
         scaled /= 1000
@@ -318,17 +451,27 @@ def traffic_byte_label(value, rate=False):
 
 
 def chart_unit(unit, values):
-    """Choose one binary unit for the whole chart, including negative deltas."""
-    # Normalized metric units are semantic; chart labels use display units.
-    # Accept them here so a new report entry point cannot render raw "bytes".
-    unit = {'bytes': ' B', 'B/s': ' B/s'}.get(unit, unit)
+    """Choose one display unit from the chart's valid absolute values."""
     known = [abs(value) for value in values if finite(value)]
-    if unit == ' MiB' and known and max(known) < 1:
-        return (' KiB', 1024) if max(known) >= 1 / 1024 else (' B', 1048576)
-    if unit in (' B', ' B/s') and known and max(known) >= 1024:
+    if unit == ' MiB':
+        if not known or not max(known):
+            return unit, 1
+        peak, base = max(known) * 1048576, 1024
+        units = ('B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB')
+        source_bytes = 1048576
+        suffix = ''
+    elif unit in ('storage_bytes', 'bytes', ' B', 'B/s', ' B/s'):
+        peak, base = max(known, default=0), 1000
+        units = ('B', 'KB', 'MB', 'GB', 'TB', 'PB', 'EB')
+        source_bytes = 1
         suffix = '/s' if unit.endswith('/s') else ''
-        return (' MiB' + suffix, 1/1048576) if max(known) >= 1048576 else (' KiB' + suffix, 1/1024)
-    return unit, 1
+    else:
+        return unit, 1
+    index = 0
+    while peak >= base and index + 1 < len(units):
+        peak /= base
+        index += 1
+    return ' ' + units[index] + suffix, source_bytes / base ** index
 
 
 def bars(title, labels, series, unit, note='', show_missing=False, wide=False):
@@ -391,33 +534,47 @@ RESOURCE_CHARTS = [
     ('memory_private_dirty_kb', 'Private dirty memory', ' MiB', 1 / 1024),
     ('thread_count', 'Threads', '', 1),
     ('fd_count', 'File descriptors', '', 1),
-    ('disk_sdk_database_bytes', 'SDK SQLite + sidecars', ' MiB', 1 / 1048576),
-    ('disk_run_dir_bytes', 'Run directory', ' MiB', 1 / 1048576),
-    ('network_workload_rx_bytes_per_sec', 'Workload HTTP RX (excludes SDK)', ' B/s', 1),
-    ('network_workload_tx_bytes_per_sec', 'Workload HTTP TX (excludes SDK)', ' B/s', 1),
+    ('disk_sdk_event_cache_bytes', 'SDK event cache occupancy', 'storage_bytes', 1),
+    ('disk_sdk_database_bytes', 'SDK SQLite + sidecars', 'storage_bytes', 1),
+    ('disk_run_dir_bytes', 'Run directory', 'storage_bytes', 1),
+    ('network_workload_rx_bytes_per_sec', 'Workload HTTP RX (excludes SDK uploads)', ' B/s', 1),
+    ('network_workload_tx_bytes_per_sec', 'Workload HTTP TX (excludes SDK uploads)', ' B/s', 1),
     ('network_total_rx_bytes_per_sec', 'Device physical interfaces RX', ' B/s', 1),
     ('network_total_tx_bytes_per_sec', 'Device physical interfaces TX', ' B/s', 1),
-    ('network_process_rx_bytes', 'Process RX counter', ' MiB', 1 / 1048576),
-    ('network_process_tx_bytes', 'Process TX counter', ' MiB', 1 / 1048576),
+    ('network_process_rx_bytes', 'Process RX counter', ' B', 1),
+    ('network_process_tx_bytes', 'Process TX counter', ' B', 1),
 ]
 
 
 def timelines(data):
+    from portable_report_core import cpu_timeline, weighted_metrics
     charts = []
     rows = sorted([row for row in data['resource_samples'] if row.get('phase') == 'measured'
                    and finite(row.get('elapsed_ms'))], key=lambda row: row['elapsed_ms'])
+    cpu = cpu_timeline(data['resource_samples'], CPU_KEYS)
+    network = weighted_metrics(data['resource_samples'], NETWORK_RATE_KEYS)
     for key, label, unit, scale in RESOURCE_CHARTS + [
-            ('disk_run_dir_bytes', 'Run directory size', ' MiB', 1 / 1048576),
-            ('disk_usable_bytes', 'Free disk space', ' MiB', 1 / 1048576)]:
+            ('disk_run_dir_bytes', 'Run directory size', 'storage_bytes', 1),
+            ('disk_usable_bytes', 'Free disk space', 'storage_bytes', 1)]:
         if key.startswith('network_'):
             continue
-        clean = [{**row, key: row.get(key) if finite(row.get(key)) else None} for row in rows]
+        selected = (data.get('process_network_samples') or rows) if key.startswith('network_process_') else rows
+        clean = [{**row, key: row.get(key) if finite(row.get(key)) else None} for row in selected]
+        if key in CPU_KEYS:
+            clean = [{'elapsed_ms': sample['elapsed_ms'], key: sample['value']} for sample in cpu[key]['samples']]
         traffic = unit in (' B', ' B/s')
         unit, factor = (unit, 1) if traffic else chart_unit(unit, [row[key] * scale for row in clean if row[key] is not None])
         charts.append(build_time_series_chart(label, clean,
-                      [{'key': key, 'label': label, 'color': '#2563eb', 'scale': scale * factor}],
+                      [{'key': key, 'label': label + (' · legacy interval samples' if key in CPU_KEYS and cpu[key]['peak_aggregation'] == 'legacy_interval_max' else ''),
+                        'color': '#2563eb', 'scale': scale * factor,
+                        **({'legend_value': cpu[key]['avg'], 'break_on_missing': True} if key in CPU_KEYS else {}),
+                        **({'legend_value': network[key]['avg'], 'legend_stat': 'Measured mean', 'break_on_missing': True}
+                           if key in NETWORK_RATE_KEYS else
+                           {'legend_stat': 'Last observed counter', 'break_on_missing': True} if key.startswith('network_') else {})}],
                       (lambda value, unit=unit: traffic_byte_label(value, unit.endswith('/s'))) if traffic
-                      else (lambda value, unit=unit: chart_number(value, unit))))
+                      else (lambda value, unit=unit: chart_number(value, unit)),
+                      note=network_timeline_note(key, (data.get('run') or {}).get('native_platform')
+                                                 or (data.get('run') or {}).get('platform'))))
     frame_rows = []
     for row in data['frame_samples']:
         duration, count = row.get('foreground_duration_ms'), row.get('frame_count')
@@ -427,7 +584,14 @@ def timelines(data):
     charts.append(build_time_series_chart('Render FPS', sorted(frame_rows, key=lambda row: row['elapsed_ms']),
                   [{'key': 'render_fps', 'label': 'Observed FPS per sample window', 'color': '#16a34a'}],
                   lambda value: f'{value:,.1f} FPS'))
-    return chart_grid(charts, 'N/A — no measured samples with recorded elapsed times.')
+    return '<p class="data-note">' + CPU_TIMELINE_NOTE + '</p>' + chart_grid(charts, 'N/A — no measured samples with recorded elapsed times.')
+
+
+def _resource_timeline_rows(rows, key):
+    process = [row for row in rows if row.get('source') == 'process-network/samples.jsonl']
+    if key.startswith('network_process_') and process:
+        return process
+    return [row for row in rows if row.get('source') != 'process-network/samples.jsonl']
 
 
 def comparison_timelines(runs):
@@ -435,9 +599,10 @@ def comparison_timelines(runs):
     palette = ('#2563eb', '#f97316', '#16a34a', '#7c3aed', '#be123c', '#0891b2', '#a16207', '#475569')
     native_platforms = {(data.get('run') or {}).get('native_platform') or (data.get('run') or {}).get('platform')
                         for _, data in runs}
-    prepared = []
+    from portable_report_core import cpu_timeline, weighted_metrics
+    prepared, cpu_views, network_views = [], {}, {}
     for index, (label, data) in enumerate(runs):
-        samples = [row for source in ('resource_samples', 'frame_samples')
+        samples = [row for source in ('resource_samples', 'frame_samples', 'process_network_samples')
                    for row in data.get(source, [])
                    if row.get('phase') == 'measured' and finite(row.get('elapsed_ms'))]
         if not samples:
@@ -447,6 +612,19 @@ def comparison_timelines(runs):
                             for row in data.get('resource_samples', [])
                             if row.get('phase') == 'measured' and finite(row.get('elapsed_ms'))],
                            key=lambda row: row['elapsed_ms'])
+        # Let the shared core validate every measured interval. Dropping rows
+        # without elapsed times would hide invalid timing from window checks.
+        raw_resources = data.get('resource_samples', [])
+        cpu = cpu_timeline(raw_resources, CPU_KEYS)
+        network_views[label] = weighted_metrics(raw_resources, NETWORK_RATE_KEYS)
+        cpu_views[label] = {}
+        for key, metric in cpu.items():
+            cpu_origin = metric.get('window_origin_ms')
+            cpu_origin = cpu_origin if finite(cpu_origin) else origin
+            cpu_views[label][key] = {**metric, 'rows': [
+                {'run_id': (data.get('run') or {}).get('run_id'), 'phase': 'measured',
+                 'elapsed_ms': sample['elapsed_ms'] - cpu_origin, key: sample['value']}
+                for sample in metric['samples']]}
         frames = []
         for row in data.get('frame_samples', []):
             duration, count = row.get('foreground_duration_ms'), row.get('frame_count')
@@ -454,13 +632,20 @@ def comparison_timelines(runs):
                     and finite(duration) and duration > 0 and finite(count)):
                 frames.append({**row, 'elapsed_ms': row['elapsed_ms'] - origin,
                                'render_fps': count * 1000 / duration})
+        process = sorted([{**row, 'elapsed_ms': row['elapsed_ms'] - origin}
+                          for row in data.get('process_network_samples', [])
+                          if row.get('phase') == 'measured' and finite(row.get('elapsed_ms'))],
+                         key=lambda row: row['elapsed_ms'])
+        # These sparse rows contain only PID counters. Never copy them into app
+        # resource samples or interpolate values across the two collectors.
+        resources.extend(process)
         prepared.append((label, palette[index % len(palette)], resources,
                          sorted(frames, key=lambda row: row['elapsed_ms']),
                          data.get('run', {}).get('scenario')))
 
     charts = []
     for key, title, unit, scale in RESOURCE_CHARTS + [
-            ('disk_usable_bytes', 'Free disk space', ' MiB', 1 / 1048576)]:
+            ('disk_usable_bytes', 'Free disk space', 'storage_bytes', 1)]:
         if key.startswith('network_'):
             continue
         if key == 'memory_pss_kb' and 'android' not in native_platforms:
@@ -472,20 +657,35 @@ def comparison_timelines(runs):
                   if finite(row.get(key))]
         traffic = unit in (' B', ' B/s')
         unit, factor = (unit, 1) if traffic else chart_unit(unit, values)
-        series = [{'key': key, 'label': label, 'color': color, 'rows': rows,
+        series = [{'key': key, 'label': label, 'color': color,
+                   'rows': cpu_views[label][key]['rows'] if key in CPU_KEYS else _resource_timeline_rows(rows, key),
+                   **({'legend_value': cpu_views[label][key]['avg'], 'break_on_missing': True,
+                       'label': label + (' · legacy interval samples' if cpu_views[label][key]['peak_aggregation'] == 'legacy_interval_max' else '')}
+                      if key in CPU_KEYS else {}),
+                   **({'legend_value': network_views[label][key]['avg'], 'legend_stat': 'Measured mean', 'break_on_missing': True}
+                      if key in NETWORK_RATE_KEYS else
+                      {'legend_stat': 'Last observed counter', 'break_on_missing': True} if key.startswith('network_') else {}),
                    'scale': scale * factor} for label, color, rows, _, scenario in prepared
                   if key != 'disk_sdk_database_bytes' or scenario != 'baseline']
+        x_label = 'Time since first measured sample (s)'
+        if key in CPU_KEYS:
+            origins = [finite(cpu_views[label][key].get('window_origin_ms')) for label, *_ in prepared]
+            if origins and all(origins):
+                x_label = 'Time since first measured interval start (s)'
+            elif any(origins):
+                x_label = 'Time since measured origin (see series scope) (s)'
         charts.append(build_time_series_chart(title, [], series,
                       (lambda value, unit=unit: traffic_byte_label(value, unit.endswith('/s'))) if traffic
                       else (lambda value, unit=unit: chart_number(value, unit)),
                       show_missing=key != 'disk_sdk_database_bytes',
-                      x_label='Time since first measured sample (s)'))
+                      x_label=x_label,
+                      note=network_timeline_note(key, 'ios' if native_platforms == {'ios'} else None)))
     charts.append(build_time_series_chart('Render FPS', [], [
         {'key': 'render_fps', 'label': label, 'color': color, 'rows': frames}
         for label, color, _, frames, _ in prepared],
         lambda value: f'{value:,.1f} FPS', show_missing=True,
         x_label='Time since first measured sample (s)'))
-    return chart_grid(charts, 'N/A — no measured samples with recorded elapsed times.')
+    return '<p class="data-note">' + CPU_TIMELINE_NOTE + '</p>' + chart_grid(charts, 'N/A — no measured samples with recorded elapsed times.')
 
 
 def stress_chart_data(labels, metrics, targets, lang='en', scenarios=None):
@@ -541,15 +741,19 @@ def resource_charts(labels, metrics, delta=False, paired_metrics=None,
     charts = list(prepend_charts or [])
     paired_metrics = paired_metrics or []
 
-    def annotations(key, unit, scale=1):
-        suffix = ' pp' if unit == '%' else unit
+    def annotations(key, unit, scale=1, relative=False):
+        suffix = ' pp' if unit == '%' and not relative else unit
         result = []
         for row in paired_metrics:
             value = row.get(key)
             if finite(value):
                 scaled = value * scale
                 sign = '+' if scaled > 0 else ''
-                result.append('Δ ' + sign + chart_number(scaled, suffix))
+                # Near-zero relative changes are shown as a bound, with exact
+                # values retained in evidence. This is display precision only.
+                display_unit, factor = chart_unit(suffix, [scaled])
+                result.append('Δ |change| <0.01%' if relative and 0 < abs(scaled) < .01
+                              else 'Δ ' + sign + chart_number(scaled * factor, display_unit))
             else:
                 result.append(None)
         return result
@@ -572,7 +776,7 @@ def resource_charts(labels, metrics, delta=False, paired_metrics=None,
             {'label': name, 'color': color, 'values': [row.get(key + '_max') for row in metrics]}
             for key, name, color in (('cpu_process_pct_total', 'All active cores', '#2563eb'),
                                      ('cpu_process_pct_single_core', 'One core', '#7c3aed'))], '%',
-            'Per-run measured peaks, median across runs. CPU denominators remain separate.', wide=cpu_wide))
+            'Per-run measured CPU peaks use complete windows at the recorded sampling interval when timing is available, then the median across runs. Short boundary samples are integrated by duration; raw interval maxima and incomplete-window coverage remain in evidence. Historical untimed peaks retain their recorded interval scope. CPU denominators remain separate.', wide=cpu_wide))
 
     for key, title, unit, scale in RESOURCE_CHARTS:
         if key in ('cpu_process_pct_total', 'cpu_process_pct_single_core'):
@@ -593,12 +797,17 @@ def resource_charts(labels, metrics, delta=False, paired_metrics=None,
                            'values': [row[key + '_max'] * scale if finite(row.get(key + '_max')) else None for row in metrics]})
         charts.append(bars(title + (' delta vs baseline' if delta else ''), labels,
                       series,
-                      ' pp' if delta and unit == '%' else unit))
+                      ' pp' if delta and unit == '%' else unit,
+                      'SDK database file size includes retained files unless the run records a clean storage reset. A baseline with SDK initialization disabled can still contain old cache files; paired file-size changes are not isolated SDK allocations.'
+                      if key == 'disk_sdk_database_bytes' else
+                      'SDK event cache occupancy measures logical file sizes: Android FileDataStore tree plus SQLite/sidecars; iOS SQLite/sidecars. Includes retained history and storage metadata; excludes Replay, host outputs and memory queues. Samples are not atomic; missing or bounded-out scans remain N/A. Paired changes are not isolated new SDK allocations.'
+                      if key == 'disk_sdk_event_cache_bytes' else ''))
     key = 'render_fps_relative_pct' if delta else 'render_fps'
     charts.append(bars('Render FPS change vs baseline' if delta else 'Render FPS', labels,
                   [{'label': 'Paired relative change' if delta else 'Per-run FPS · median across runs',
                     'color': '#16a34a', 'values': [row.get(key) for row in metrics],
-                    'annotations': annotations('render_fps_relative_pct', '%') if not delta else []}],
-                  '%' if delta else ' FPS'))
+                    'annotations': annotations('render_fps_relative_pct', '%', relative=True) if not delta else []}],
+                  '%' if delta else ' FPS',
+                  'Δ is a paired relative percentage change. |change| <0.01% is a display bound; exact values remain in evidence.'))
     return chart_grid(charts, 'N/A — no eligible paired measurements. See the baseline exclusions below.' if delta
                       else 'N/A — no metrics meet measured coverage requirements.')

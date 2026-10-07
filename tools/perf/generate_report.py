@@ -11,7 +11,7 @@ import sys
 
 from report_presentation import throughput_availability, UPLOAD_ACCEPTANCE_NOTE, sdk_versions_text
 from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows
-from report_presentation import bars, byte_field, cards, chart_grid, document, format_bytes, status_cards, stress_charts, timelines
+from report_presentation import assessment_card, bars, byte_field, cards, chart_grid, document, format_bytes, status_cards, stress_charts, timelines
 from report_sections import SECTIONS, assemble_sections
 from replay_evidence import replay_statistics, replay_table
 from sdk_traffic import traffic_record, render_report as sdk_traffic_report
@@ -23,7 +23,7 @@ from portable_report_core import (weighted_metrics, paired_deltas, strict_pair_p
                                   replay_pair_reasons, frame_timings, report_status,
                                   workload_throughput)
 
-from report_details import (extra_metrics, observation_summary, scenario_table, timing_table,
+from report_details import (extra_metrics, observation_summary, event_cache_evidence, scenario_table, timing_table,
                             events_table, disk_table, network_table, timing_details, cocos_scene_statistics, cocos_scene_table)
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,7 +38,12 @@ METRICS = {
     'memory_private_dirty_kb': ('Private dirty memory', 'KiB'),
     'thread_count': ('Threads', 'count'),
     'fd_count': ('File descriptors', 'count'),
+    'disk_sdk_event_cache_bytes': ('SDK event cache occupancy', 'bytes'),
     'disk_sdk_database_bytes': ('SDK SQLite + sidecars', 'bytes'),
+    'disk_sdk_file_datastore_bytes': ('Android FileDataStore occupancy', 'bytes'),
+    'network_workload_body_bytes_per_sec': ('Workload HTTP encoded body RX + TX', 'B/s'),
+    'network_workload_rx_body_bytes_per_sec': ('Workload HTTP encoded body RX', 'B/s'),
+    'network_workload_tx_body_bytes_per_sec': ('Workload HTTP encoded body TX', 'B/s'),
     'network_workload_bytes_per_sec': ('Workload HTTP RX + TX', 'B/s'),
     'network_workload_rx_bytes_per_sec': ('Workload HTTP RX', 'B/s'),
     'network_workload_tx_bytes_per_sec': ('Workload HTTP TX', 'B/s'),
@@ -116,7 +121,9 @@ def redact(value):
             normalized = key.lower().replace('_', '')
             private = any(word in normalized for word in ('token', 'appid', 'requesturl', 'datakiturl', 'datawayurl', 'headers', 'body'))
             # Measured body byte counts and presence booleans are useful evidence.
-            result[key] = '[redacted]' if private and not key.endswith(('_present', '_bytes')) else redact(item)
+            measured = key in METRICS or any(key == metric + suffix for metric in METRICS
+                                           for suffix in ('_avg', '_max', '_coverage_ms', '_sample_count', '_delta', '_relative_pct', '_avg_delta', '_max_delta'))
+            result[key] = '[redacted]' if private and not measured and not key.endswith(('_present', '_bytes')) else redact(item)
         return result
     if isinstance(value, list):
         return [redact(item) for item in value]
@@ -189,6 +196,16 @@ def load_run(path):
     for name, rows in artifact_rows.items():
         if any(row.get('run_id') != run['run_id'] for row in rows):
             raise ValueError(f'{name}: rows from another run are not comparable')
+    # Historical native iOS collectors recorded cadence in run.json but forced
+    # short extra samples at phase changes. Add the recorded cadence only to
+    # this in-memory projection, keeping the source samples unchanged.
+    interval = run.get('requested_config', {}).get('measurement', {}).get('sample_interval_ms')
+    samples = artifact_rows['resource_samples']
+    if (run.get('platform') == 'ios' and contract(run).get('version') == 1
+            and numeric(interval) and interval > 0
+            and samples and all(numeric(row.get('elapsed_ms')) for row in samples)):
+        artifact_rows['resource_samples'] = [dict({'cpu_peak_window_ms': interval}, **row) for row in samples]
+        normalization_sources.append('run.json:requested_config.measurement.sample_interval_ms (CPU peak windows)')
     summary = read_json(path / 'summary.json', {'status': 'missing'})
     if not isinstance(summary, dict):
         raise ValueError('summary.json must contain an object')
@@ -237,7 +254,16 @@ def load_run(path):
                               sum(row.get('phase') == 'complete' for row in artifact_rows['stress']),
                               diagnostic_error, next((row.get('uploaded_count') for row in artifact_rows['stress']
                                                       if row.get('phase') == 'complete'), None))
+    process_rows, process_reason = [], None
+    if report_identity(run)['platform'] == 'ios':
+        from process_network_evidence import load_process_network, process_network_timeline
+        evidence = load_process_network(path, run)
+        if evidence is not None:
+            process_rows, process_reason = process_network_timeline(
+                evidence, artifact_rows['stress'], run, artifact_rows['resource_samples'])
+            normalization_sources.extend(['process-network/metadata.json', 'process-network/samples.jsonl'])
     return {'run': run, 'identity': report_identity(run), 'summary': summary,
+            'process_network_samples': process_rows, 'process_network_unavailable_reason': process_reason,
             'uploaded_events': uploads, 'normalization_sources': normalization_sources, **artifact_rows}
 
 
@@ -325,7 +351,7 @@ def table(rows, columns):
         value = row.get(key)
         if key == 'sdk_versions':
             return '<br>'.join(display(line) for line in str(value or 'N/A').splitlines())
-        return html.escape(format_bytes(value)) if is_bytes and numeric(value) else display(value)
+        return html.escape(format_bytes(value, decimal=str(metric if byte_field(metric) else key).startswith(('disk_', 'network_', 'http_')))) if is_bytes and numeric(value) else display(value)
     body = ''.join('<tr>' + ''.join(f'<td>{cell(row, key)}</td>' for key, _ in columns) + '</tr>' for row in rows)
     return f'<div class="scroll"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
 
@@ -353,6 +379,7 @@ def generate(path, baseline_path=None, lang="en"):
                                          **duration_statistics(row, run.get('platform'))}
                                         for row in data['stress'] if row.get('phase') == 'complete'],
                 'disk_statistics': observation_summary(data['resource_samples']),
+                'sdk_event_cache_evidence': event_cache_evidence(data['resource_samples']),
                 'cocos_scene_statistics': cocos_scene_statistics(data['frame_samples']) if run.get('platform') == 'cocos' else {},
                 'aggregation': 'single_run_duration_weighted_mean_and_peak', 'run_id': run['run_id'], 'resource_statistics': resources, 'frame_statistics': frames, 'comparison': pair,
                 'workload_status': summary.get('workload_status', summary.get('status')),
@@ -387,9 +414,8 @@ def generate(path, baseline_path=None, lang="en"):
     if not compatibility_only:
         groups['performance'] += ['<h3>Resource costs by phase</h3>', '<p class="muted">' + PHASE_NOTE + '</p>', table(phase_resource_rows([evidence]), PHASE_COLUMNS)]
     groups['summary'] += [f'<p class="muted"><span>Run</span>: <span data-no-i18n>{display(run["run_id"])}</span> · <span>Status</span>: <strong>{display(status)}</strong></p>',
-                          status_cards(evidence['status_dimensions'], 'en'),
-                          '<p><strong>Report verdict:</strong> <span>' + display(evidence['report_status']['verdict']) +
-                          '</span> · <span>' + display(' | '.join(evidence['report_status']['reasons'])) + '</span></p>',
+                          status_cards(evidence['status_dimensions'], 'en', include_verdict=False),
+                          assessment_card(evidence['report_status']),
                           '<div class="data-note">Simulator/debug runs are functional evidence only. Missing measurements are N/A. API returns and workload HTTP success do not prove SDK ingestion.</div>']
     if (run.get('process_boundary') or {}).get('policy') == 'forced_preserved_process_v1':
         from pending_uploads import CARRYOVER_REASON
@@ -430,7 +456,7 @@ def generate(path, baseline_path=None, lang="en"):
             ('Android PSS' if android_memory else 'Physical footprint',
              format_bytes(pss * 1024 if numeric(pss) else None) if android_memory else format_bytes(footprint),
              'Android PSS and iOS physical footprint are different measures; platforms are never pooled.' if android_memory else 'Distinct from resident memory and Android PSS'),
-            ('Render FPS', display(frames['render_fps']), 'Frames / recorded foreground duration'),
+            ('Frame callback FPS', display(frames['render_fps']), 'Observed callback intervals; not presented frames'),
             ('Run status', status, 'Completion does not establish performance acceptance')]),
             '<nav><a href="#overview">Scenario Overview</a><a href="#stress">Stress Evidence</a><a href="#resources">Resource Evidence</a><a href="#compatibility">Compatibility</a><a href="#raw">Raw Tables</a><a href="#json">Raw JSON</a></nav>']
         groups['performance'].append('<h3 id="stress">Stress Evidence</h3>')
@@ -490,7 +516,7 @@ def generate(path, baseline_path=None, lang="en"):
             table([{'metric': key, **value} for key, value in pair['deltas'].items() if not key.startswith('network_')], [('metric', 'Metric'), ('absolute', 'Absolute delta'), ('relative_pct', 'Relative %')])]
         groups['performance'] += ['<h3>Disk Evidence</h3>', disk_table(metrics),
             '<h3>Request and delivery status</h3>', network_table(metrics),
-            '<h3>Time Series</h3>', '<p class="muted">Measured phase only. Legend values are the last sample, not the run average.</p>', resource_timeline,
+            '<h3>Time Series</h3>', '<p class="muted">Measured phase only. CPU legends show duration-weighted means; other legends show the last sample.</p>', resource_timeline,
             '<h3>Frame Timing</h3>', table([frames], [(key, key) for key in frames])]
         groups['specialized'] += ['<h3>Replay Evidence</h3>', table(data['replay_samples'], [(key, key) for key in ('phase', 'capture_target_fps', 'capture_attempt_count', 'image_saved_count', 'observed_saved_fps', 'observation_window_ms', 'image_payload_bytes', 'segment_payload_bytes', 'recorded_duration_ms', 'availability')]),
             '<p class="muted">Replay image bytes, segment bytes and process traffic have different scopes. Missing native recorder counters are not estimated from configured limits.</p>']

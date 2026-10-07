@@ -8,6 +8,8 @@ import argparse
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import re
+import zlib
 from pathlib import Path
 import threading
 import time
@@ -44,22 +46,90 @@ class Fixture(BaseHTTPRequestHandler):
                      'trace_header_present': any(key.lower() in ('x-datadog-trace-id', 'traceparent', 'x-b3-traceid') for key in self.headers)})
         self.reply(200, self.body)
 
+    max_body_bytes = 16 * 1024 * 1024
+
+    def request_body(self):
+        """Read complete bounded HTTP framing before acknowledging a body.
+
+        SDK streaming compression uses chunked transfer rather than a content
+        length. Receipt bytes exclude chunk framing and retain compressed size.
+        """
+        transfer = self.headers.get('Transfer-Encoding', '').strip().lower()
+        lengths = self.headers.get_all('Content-Length', [])
+        if transfer:
+            if transfer != 'chunked' or lengths:
+                raise ValueError('unsupported or ambiguous request framing')
+            chunks, total = [], 0
+            while True:
+                line = self.rfile.readline(65537)
+                if len(line) > 65536 or not line.endswith(b'\r\n'):
+                    raise ValueError('invalid chunk header')
+                size_text = line[:-2].split(b';', 1)[0]
+                if not re.fullmatch(rb'[0-9a-fA-F]+', size_text):
+                    raise ValueError('invalid chunk size')
+                size = int(size_text, 16)
+                if total + size > self.max_body_bytes:
+                    raise OverflowError('request body exceeds collector limit')
+                if not size:
+                    # Consume bounded trailers, but never retain their contents.
+                    trailer_bytes = 0
+                    while True:
+                        trailer = self.rfile.readline(65537)
+                        trailer_bytes += len(trailer)
+                        if trailer_bytes > 65536 or not trailer.endswith(b'\r\n'):
+                            raise ValueError('invalid chunk trailer')
+                        if trailer == b'\r\n':
+                            return b''.join(chunks)
+                        if b':' not in trailer:
+                            raise ValueError('invalid chunk trailer')
+                data = self.rfile.read(size)
+                if len(data) != size or self.rfile.read(2) != b'\r\n':
+                    raise ValueError('incomplete chunk')
+                chunks.append(data)
+                total += size
+        if len(lengths) != 1 or not re.fullmatch(r'[0-9]+', lengths[0]):
+            raise ValueError('a single content length or chunked framing is required')
+        length = int(lengths[0])
+        if length > self.max_body_bytes:
+            raise OverflowError('request body exceeds collector limit')
+        data = self.rfile.read(length)
+        if len(data) != length:
+            raise ValueError('incomplete request body')
+        return data
+
+    def resource_check_body(self, data):
+        encoding = self.headers.get('Content-Encoding', 'identity').strip().lower()
+        if encoding == 'identity':
+            return data
+        windows = {'gzip': (16 + zlib.MAX_WBITS,),
+                   'deflate': (zlib.MAX_WBITS, -zlib.MAX_WBITS)}.get(encoding)
+        if windows is None:
+            raise ValueError('unsupported resource check encoding')
+        for window in windows:
+            try:
+                decoder = zlib.decompressobj(window)
+                decoded = decoder.decompress(data, self.max_body_bytes + 1)
+                if len(decoded) > self.max_body_bytes or decoder.unconsumed_tail:
+                    raise ValueError('decoded resource check exceeds collector limit')
+                if not decoder.eof or decoder.unused_data:
+                    raise ValueError('incomplete or trailing compressed resource check')
+                return decoded
+            except zlib.error:
+                continue
+        raise ValueError('invalid compressed resource check')
+
     def do_POST(self):
         try:
-            length = int(self.headers.get('Content-Length', '0'))
-        except ValueError:
-            self.reply(400, b'{}')
-            return
-        if length < 0 or length > 16*1024*1024:
+            data = self.request_body()
+        except (ValueError, OverflowError) as error:
             self.close_connection = True
-            self.reply(413, b'{}')
+            self.reply(413 if isinstance(error, OverflowError) else 400, b'{}')
             return
-        data = self.rfile.read(length)
         replay_check = urlsplit(self.path).path == '/v1/check/rum/replay_assets'
         response = b'{"code":200}'
         if replay_check:
             try:
-                payload = json.loads(data)
+                payload = json.loads(self.resource_check_body(data))
                 files = payload.get('files') if isinstance(payload, dict) else None
                 if not isinstance(files, list) or not files or any(not isinstance(item, str) or not item for item in files):
                     raise ValueError('expected nonempty resource identifiers')

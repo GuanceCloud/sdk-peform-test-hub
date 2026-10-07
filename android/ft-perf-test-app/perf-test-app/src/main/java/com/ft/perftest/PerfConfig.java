@@ -24,6 +24,7 @@ class PerfConfig {
     boolean useFileDataStore = true;
     boolean autoSync = true;
     boolean enableSdkDebugLog = true;
+    boolean diagnosticSampleTimings = false;
     boolean compress = true;
     boolean allowDestructive = false;
     float logSamplingRate = 1f;
@@ -159,6 +160,7 @@ class PerfConfig {
         useFileDataStore = intent.getBooleanExtra("enable_file_datastore", useFileDataStore);
         autoSync = intent.getBooleanExtra("auto_sync", autoSync);
         enableSdkDebugLog = intent.getBooleanExtra("enable_sdk_debug_log", enableSdkDebugLog);
+        diagnosticSampleTimings = intent.getBooleanExtra("diagnostic_sample_timings", false);
         compress = intent.getBooleanExtra("compress", compress);
         allowDestructive = intent.getBooleanExtra("allow_destructive", allowDestructive);
         logSamplingRate = getFloatExtra(intent, "log_sampling_rate", logSamplingRate);
@@ -271,6 +273,7 @@ class PerfConfig {
         json.put("use_file_datastore", useFileDataStore);
         json.put("auto_sync", autoSync);
         json.put("enable_sdk_debug_log", enableSdkDebugLog);
+        json.put("android_diagnostics", new JSONObject().put("sample_timings", diagnosticSampleTimings));
         json.put("page_size", pageSize);
         json.put("sync_sleep_time_ms", syncSleepTimeMs);
         json.put("compress", compress);

@@ -51,8 +51,20 @@
       "resident_bytes"
     ],
     "frames": "CADisplayLink_callbacks",
-    "sdk_transport": "optional_run_scoped_receipts",
-    "missing_metric_policy": "null_with_reason"
+    "sdk_transport": "FTDiagnostics_HTTP_body_bytes_at_request_completion",
+    "missing_metric_policy": "null_with_reason",
+    "diagnostics_activation": "baseline_and_sdk_on",
+    "frames_duration_scope": "sum_of_foreground_callback_intervals",
+    "application_network": "optional_simulator_nettop_PID; physical_process_counter_unavailable",
+    "workload_http": "NSURLSessionTaskMetrics_headers_and_encoded_body; separate_components",
+    "sdk_database": "SQLite_plus_WAL_SHM_journal_logical_size",
+    "compatibility_contract_version": 1,
+    "sdk_event_cache": "SQLite_plus_WAL_SHM_journal_logical_size",
+    "sdk_event_cache_excludes": [
+      "replay",
+      "host_outputs",
+      "memory_queues"
+    ]
   },
   "limitations": [
     "Physical-device performance acceptance is pending.",

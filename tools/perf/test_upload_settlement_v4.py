@@ -85,6 +85,26 @@ class UploadSettlementV4Tests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 require_settled_upload(run, {**original, 'workload_status': 'interrupted'}, [success])
 
+    def test_known_ios_boxed_false_keeps_every_settlement_gate(self):
+        run = {'run_id': RUN, 'platform': 'ios', 'schema_version': 3,
+               'sdk_version': '1.6.8-alpha.8', 'scenario': 'sdk_light'}
+        value = boundary()
+        value['next_round_blocked'] = 0
+        value['queue_snapshot']['database_record_count'] = value['queue_snapshot'].pop('storage_record_count')
+        original = json.dumps(value)
+        self.assertTrue(settled_v4(RUN, value, run))
+        require_settled_upload(run, {'run_id': RUN, 'status': 'completed',
+                                    'workload_status': 'completed', 'upload_completion': value})
+        self.assertEqual(json.dumps(value), original)
+        for key, replacement in (('platform', 'android'), ('schema_version', 2), ('sdk_version', 'unknown')):
+            self.assertFalse(settled_v4(RUN, value, {**run, key: replacement}))
+        for key in ('database_record_count', 'inflight_request_count', 'upload_rejected_count'):
+            changed = json.loads(original); changed['queue_snapshot'][key] = 1
+            self.assertFalse(settled_v4(RUN, changed, run))
+        for flag in (1, True, None, '0'):
+            changed = json.loads(original); changed['next_round_blocked'] = flag
+            self.assertFalse(settled_v4(RUN, changed, run))
+
 
 if __name__ == '__main__':
     unittest.main()

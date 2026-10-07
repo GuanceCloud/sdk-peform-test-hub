@@ -1,4 +1,3 @@
-import argparse
 import copy
 import json
 from pathlib import Path
@@ -70,7 +69,13 @@ class DeviceMatrixTests(unittest.TestCase):
         self.enterContext(patch.object(device,'select_device'))
         self.enterContext(patch.object(device,'check_app'))
         self.report=self.enterContext(patch.object(scheduler,'report_run'))
-        self.aggregate=self.enterContext(patch.object(scheduler.subprocess,'run',return_value=argparse.Namespace(returncode=0)))
+        real_run=scheduler.subprocess.run
+        def run_report(command,*args,**kwargs):
+            # Mock only the aggregate CLI; normalization must still run the real Node core.
+            if len(command)>1 and command[1]==str(ROOT/'tools/perf/generate_matrix_report.py'):
+                return scheduler.subprocess.CompletedProcess(command,0)
+            return real_run(command,*args,**kwargs)
+        self.aggregate=self.enterContext(patch.object(scheduler.subprocess,'run',side_effect=run_report))
         self.enterContext(patch('builtins.print'))
         self.core=unittest.mock.Mock()
 

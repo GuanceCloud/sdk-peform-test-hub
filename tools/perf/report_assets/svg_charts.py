@@ -78,7 +78,7 @@ def scenario_bands(rows, x_min, x_max, left, top, plot_width, plot_height):
 
 
 def build_time_series_chart(title, rows, series, y_formatter, include_zero=True,
-                            show_missing=False, x_label=None):
+                            show_missing=False, x_label=None, note=''):
     all_points = []
     prepared = []
     for item in series:
@@ -145,9 +145,24 @@ def build_time_series_chart(title, rows, series, y_formatter, include_zero=True,
     for item, points in prepared:
         if not points:
             continue
-        coords = " ".join(f"{x_pos(x):.1f},{y_pos(y):.1f}" for x, y in points)
         color = item["color"]
-        parts.append(f'<polyline fill="none" stroke="{color}" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round" points="{coords}"/>')
+        segments = [points]
+        if item.get('break_on_missing'):
+            segments, current = [], []
+            for row in item.get('rows', rows):
+                x = numeric_value(row, 'elapsed_ms', .001)
+                y = numeric_value(row, item['key'], item.get('scale', 1.0))
+                if x is None or y is None:
+                    if current:
+                        segments.append(current)
+                        current = []
+                else:
+                    current.append((x, y))
+            if current:
+                segments.append(current)
+        for segment in segments:
+            coords = " ".join(f"{x_pos(x):.1f},{y_pos(y):.1f}" for x, y in segment)
+            parts.append(f'<polyline fill="none" stroke="{color}" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round" points="{coords}"/>')
         if points:
             x, y = points[-1]
             parts.append(f'<circle cx="{x_pos(x):.1f}" cy="{y_pos(y):.1f}" r="3.2" fill="{color}"/>')
@@ -156,12 +171,21 @@ def build_time_series_chart(title, rows, series, y_formatter, include_zero=True,
     for item, points in prepared:
         if not points and not show_missing:
             continue
-        last_value = y_formatter(points[-1][1]) if points else 'N/A'
+        if 'legend_value' in item:
+            value = numeric_value({'value': item['legend_value']}, 'value', item.get('scale', 1.0))
+            last_value = y_formatter(value) if value is not None else 'N/A'
+        else:
+            last_value = y_formatter(points[-1][1]) if points else 'N/A'
         parts.append(
             f'<span><i style="background:{item["color"]}"></i>'
-            f'{html.escape(item["label"])} <strong>{html.escape(last_value)}</strong></span>'
+            f'{html.escape(item["label"])} '
+            + (f'<small>{html.escape(item["legend_stat"])}</small> ' if item.get('legend_stat') else '')
+            + f'<strong>{html.escape(last_value)}</strong></span>'
         )
-    parts.append("</div></div>")
+    if note:
+        parts.append(f'</div><p class="chart-note">{html.escape(note)}</p></div>')
+    else:
+        parts.append("</div></div>")
     return "\n".join(parts)
 
 

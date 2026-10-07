@@ -87,6 +87,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        FrameSampler.setForeground(true);
         mainHandler.post(recoveryPoll);
         startReplayAnimation();
     }
@@ -94,6 +95,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
+        FrameSampler.setForeground(false);
         mainHandler.removeCallbacks(recoveryPoll);
         Choreographer.getInstance().removeFrameCallback(replayAnimation);
         super.onPause();

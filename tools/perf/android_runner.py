@@ -37,6 +37,7 @@ def intent_arguments(args, profile, launch_id, environment):
               '--ez', 'target_simulator', str(args.target == 'simulator').lower()]
     if getattr(args, 'process_boundary', None):
         result += ['--es', 'process_boundary', json.dumps({**args.process_boundary, 'launch_id': launch_id})]
+    result += ['--ez', 'diagnostic_sample_timings', str(bool(getattr(args, 'sample_timings', False))).lower()]
     for key, value in profile['workload'].items():
         result += ['--ei', key, str(value)]
     result += ['--ei', 'baseline_rate_per_second', str(args.baseline_rate)]

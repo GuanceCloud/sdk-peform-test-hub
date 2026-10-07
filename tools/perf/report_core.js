@@ -7,14 +7,92 @@ var FTPerfReportCore = (function () {
     return typeof value === 'number' && Number.isFinite(value);
   }
 
-  function weightedMetrics(rows, keys) {
+  function cpuWindowPeak(rows, key, rawPeak, includeSamples) {
+    var measured = rows.filter(function (row) { return row && row.phase === 'measured'; });
+    var configured = measured.filter(function (row) { return finite(row.cpu_peak_window_ms) && row.cpu_peak_window_ms > 0; });
+    if (!configured.length) {
+      var legacy = {max: rawPeak, raw_interval_max: rawPeak,
+        peak_aggregation: 'legacy_interval_max', peak_window_ms: null};
+      if (includeSamples) {
+        legacy.samples = measured.filter(function (row) { return finite(row.elapsed_ms); }).map(function (row) {
+          return {elapsed_ms: row.elapsed_ms, value: finite(row[key]) && row[key] >= 0 ? row[key] : null,
+            sample_interval_ms: finite(row.sample_interval_ms) ? row.sample_interval_ms : null};
+        });
+        legacy.window_origin_ms = null;
+      }
+      return legacy;
+    }
+    var windowMs = configured[0].cpu_peak_window_ms, bins = Object.create(null);
+    var invalid = configured.length !== measured.length || configured.some(function (row) {
+      return row.cpu_peak_window_ms !== windowMs;
+    }) || measured.some(function (row) {
+      return !finite(row.elapsed_ms) || !finite(row.sample_interval_ms) || row.sample_interval_ms <= 0;
+    });
+    var result = {max: null, raw_interval_max: rawPeak,
+      peak_aggregation: 'fixed_duration_windows_v1', peak_window_ms: windowMs,
+      peak_sample_count: 0, peak_coverage_ms: 0, peak_incomplete_duration_ms: 0,
+      peak_availability_reason: null};
+    if (includeSamples) { result.samples = []; result.window_origin_ms = null; }
+    if (invalid) {
+      result.peak_availability_reason = 'Missing or conflicting CPU window timing';
+      return result;
+    }
+    measured = measured.slice().sort(function (a, b) { return a.elapsed_ms - b.elapsed_ms; });
+    var origin = measured[0].elapsed_ms - measured[0].sample_interval_ms;
+    if (includeSamples) result.window_origin_ms = origin;
+    var previousEnd = origin, validDuration = 0, tolerance = Math.max(1e-6, windowMs * 1e-9);
+    for (var r = 0; r < measured.length; r++) {
+      var row = measured[r], end = row.elapsed_ms, start = end - row.sample_interval_ms;
+      if (start < previousEnd - tolerance) {
+        result.peak_availability_reason = 'Overlapping CPU sample intervals';
+        return result;
+      }
+      previousEnd = end;
+      if (!finite(row[key]) || row[key] < 0) continue;
+      validDuration += row.sample_interval_ms;
+      // The recorded CPU value is an average over this interval. Integrate it
+      // into equal-duration windows; never treat a millisecond phase-boundary
+      // average as comparable to a full cadence window. Gaps stay uncovered.
+      while (start < end - tolerance) {
+        var index = Math.floor((start - origin + tolerance) / windowMs);
+        var until = Math.min(end, origin + (index + 1) * windowMs);
+        var duration = until - start;
+        if (duration <= 0) break;
+        var bin = bins[index] || (bins[index] = {duration: 0, weighted: 0});
+        bin.duration += duration; bin.weighted += row[key] * duration;
+        start = until;
+      }
+    }
+    var previousIndex = -1;
+    Object.keys(bins).map(Number).sort(function (a, b) { return a - b; }).forEach(function (index) {
+      var bin = bins[index];
+      if (includeSamples) {
+        if (index > previousIndex + 1) result.samples.push({
+          elapsed_ms: origin + (previousIndex + 2) * windowMs, value: null, sample_interval_ms: windowMs});
+        result.samples.push({elapsed_ms: Math.min(previousEnd, origin + (index + 1) * windowMs),
+          value: Math.abs(bin.duration - windowMs) <= tolerance ? bin.weighted / bin.duration : null,
+          sample_interval_ms: windowMs, coverage_ms: bin.duration});
+        previousIndex = index;
+      }
+      if (Math.abs(bin.duration - windowMs) > tolerance) return;
+      var value = bin.weighted / bin.duration;
+      result.max = result.max === null ? value : Math.max(result.max, value);
+      result.peak_sample_count += 1;
+    });
+    result.peak_coverage_ms = result.peak_sample_count * windowMs;
+    result.peak_incomplete_duration_ms = Math.max(0, validDuration - result.peak_coverage_ms);
+    if (result.max === null) result.peak_availability_reason = 'No complete CPU sampling windows';
+    return result;
+  }
+
+  function weightedMetrics(rows, keys, includeCPUWindows) {
     if (!Array.isArray(rows) || !Array.isArray(keys)) {
       throw new TypeError('weightedMetrics requires rows and keys arrays');
     }
     var result = {};
     keys.forEach(function (key) {
       if (typeof key !== 'string' || !key) throw new TypeError('metric key must be a string');
-      var weighted = 0, coverage = 0, peak = null, count = 0;
+      var weighted = 0, coverage = 0, peak = null, count = 0, anchor = null;
       var reasons = Object.create(null);
       rows.forEach(function (row) {
         if (!row || typeof row !== 'object') return;
@@ -24,14 +102,16 @@ var FTPerfReportCore = (function () {
         if (row.phase !== 'measured') return;
         var value = row[key], interval = row.sample_interval_ms;
         if (!finite(value) || value < 0 || !finite(interval) || interval <= 0) return;
-        weighted += value * interval;
+        // Accumulate deviations so constant counters remain exactly constant.
+        if (anchor === null) anchor = value;
+        weighted += (value - anchor) * interval;
         coverage += interval;
         peak = peak === null ? value : Math.max(peak, value);
         count += 1;
       });
       var reasonList = Object.keys(reasons).sort();
       result[key] = {
-        avg: coverage > 0 ? weighted / coverage : null,
+        avg: coverage > 0 ? anchor + weighted / coverage : null,
         max: peak,
         sample_count: count,
         coverage_ms: coverage,
@@ -40,8 +120,19 @@ var FTPerfReportCore = (function () {
         availability_reason: coverage > 0 ? null :
           (reasonList.length ? reasonList.join('; ') : 'No valid measured samples')
       };
+      if (key === 'cpu_process_pct_total' || key === 'cpu_process_pct_single_core') {
+        var cpuPeak = cpuWindowPeak(rows, key, peak, includeCPUWindows);
+        Object.keys(cpuPeak).forEach(function (field) { result[key][field] = cpuPeak[field]; });
+      }
     });
     return result;
+  }
+
+  function cpuTimeline(rows, keys) {
+    if (!Array.isArray(keys) || keys.some(function (key) {
+      return key !== 'cpu_process_pct_total' && key !== 'cpu_process_pct_single_core';
+    })) throw new TypeError('cpuTimeline requires CPU metric keys');
+    return weightedMetrics(rows, keys, true);
   }
 
   function frameTimings(cases) {
@@ -196,8 +287,14 @@ var FTPerfReportCore = (function () {
   // Transport acceptance for this test: SDK upload success and a fully observed
   // empty queue boundary. Backend ingestion is outside this test's scope.
   function transportConfirmed(run, boundary) {
+    // Historical native schema-3 alpha.8 exported NSNumber(int) 0 for this
+    // false flag. Interpret that exact producer shape without mutating raw data
+    // or relaxing any policy, queue, identity or successful-transport checks.
+    var legacyIOSFalse = boundary && run.platform === 'ios' && run.schema_version === 3 &&
+      run.sdk_version === '1.6.8-alpha.8' && boundary.version === 4 &&
+      boundary.policy === 'progress_aware_queue_drain_v1' && boundary.next_round_blocked === 0;
     if (!boundary || !run.run_id || boundary.run_id !== run.run_id ||
-        boundary.status !== 'queue_empty' || boundary.next_round_blocked !== false) return false;
+        boundary.status !== 'queue_empty' || (boundary.next_round_blocked !== false && !legacyIOSFalse)) return false;
     var queues = boundary.queue_snapshot;
     if (!queues || queues.readable !== true || queues.empty !== true ||
         !Number.isInteger(queues.upload_success_count) || queues.upload_success_count <= 0) return false;
@@ -514,11 +611,17 @@ var FTPerfReportCore = (function () {
         names[rule.metric_id] = true;
         var fact = metrics[rule.metric_id];
         var reason = null, verdict = 'inconclusive';
-        if (!fact || typeof fact !== 'object' || Array.isArray(fact) ||
-            !fact.definition || typeof fact.definition !== 'object' ||
-            ['version', 'unit', 'scope', 'method'].some(function (key) {
-              return fact.definition[key] !== rule.definition[key];
-            })) {
+        var definitionValid = !!fact && typeof fact === 'object' && !Array.isArray(fact) &&
+            !!fact.definition && typeof fact.definition === 'object' &&
+            ['version', 'unit', 'scope', 'method'].every(function (key) {
+              return fact.definition[key] === rule.definition[key];
+            });
+        var rangeValid = definitionValid && finite(fact.median) && finite(fact.min) && finite(fact.max) &&
+          fact.min <= fact.median && fact.median <= fact.max;
+        var relation = !rangeValid ? 'unavailable' : rule.operator === 'max' ?
+          (fact.max <= rule.limit ? 'within_limit' : fact.min > rule.limit ? 'outside_limit' : 'crosses_limit') :
+          (fact.min >= rule.limit ? 'within_limit' : fact.max < rule.limit ? 'outside_limit' : 'crosses_limit');
+        if (!definitionValid) {
           reason = 'Metric definition or observation is unavailable';
         } else if (!finite(fact.median) || !finite(fact.min) || !finite(fact.max) ||
                    fact.min > fact.median || fact.median > fact.max ||
@@ -529,11 +632,8 @@ var FTPerfReportCore = (function () {
                    !finite(fact.minimum_run_coverage_ms) ||
                    fact.minimum_run_coverage_ms < rule.min_coverage_ms_per_run) {
           reason = 'Distinct valid repetitions, range or per-run coverage are insufficient';
-        } else if (rule.operator === 'max') {
-          verdict = fact.max <= rule.limit ? 'pass' : fact.min > rule.limit ? 'fail' : 'inconclusive';
-          if (verdict === 'inconclusive') reason = 'Observed repeat range crosses the threshold';
         } else {
-          verdict = fact.min >= rule.limit ? 'pass' : fact.max < rule.limit ? 'fail' : 'inconclusive';
+          verdict = relation === 'within_limit' ? 'pass' : relation === 'outside_limit' ? 'fail' : 'inconclusive';
           if (verdict === 'inconclusive') reason = 'Observed repeat range crosses the threshold';
         }
         if (verdict === 'fail') reason = 'Observed repeat range violates the threshold';
@@ -542,11 +642,21 @@ var FTPerfReportCore = (function () {
           min: fact && finite(fact.min) ? fact.min : null,
           max: fact && finite(fact.max) ? fact.max : null,
           limit: rule.limit, operator: rule.operator,
+          observed_relation: relation,
+          valid_count: fact && Number.isInteger(fact.count) ? fact.count : 0,
+          min_valid_count: rule.min_valid_count,
+          minimum_run_coverage_ms: fact && finite(fact.minimum_run_coverage_ms) ? fact.minimum_run_coverage_ms : null,
+          min_coverage_ms_per_run: rule.min_coverage_ms_per_run,
           definition: rule.definition});
       });
       var verdict = caseReasons.length || rules.some(function (rule) { return rule.verdict === 'inconclusive'; }) ?
         'inconclusive' : rules.some(function (rule) { return rule.verdict === 'fail'; }) ? 'fail' : 'pass';
-      outcomes[caseID] = {verdict: verdict, reasons: caseReasons, rules: rules};
+      outcomes[caseID] = {verdict: verdict, reasons: caseReasons, rules: rules,
+        engineering_eligible: (target.synthetic === false ||
+          (target.synthetic == null && target.recorded_device_execution === true)) && status.execution === 'completed' &&
+          (status.measurement === 'valid' || status.measurement === 'exploratory') &&
+          status.delivery === policy.delivery_policy &&
+          (!policy.comparison_required || item.comparison_eligible === true || item.analytical_comparison_eligible === true)};
       if (caseReasons.length) reasons.push.apply(reasons, caseReasons);
       rules.forEach(function (rule) {
         if (rule.reason) reasons.push(caseID + ' / ' + rule.metric_id + ': ' + rule.reason);
@@ -637,7 +747,141 @@ var FTPerfReportCore = (function () {
         (version || blocked ? 'inconclusive' : 'not_applicable'),
       threshold_version: version, planned_count: planned, normalized_count: ids.length,
       excluded_count: excluded, reasons: reasons,
+      assessment_scope: 'engineering',
       acceptance_evaluation: evaluation};
+  }
+
+  function reportAssessment(status) {
+    // Preserve formal acceptance; derive a scoped engineering result from its
+    // evaluated numeric rules and explicit engineering eligibility.
+    status = status && typeof status === 'object' && !Array.isArray(status) ? status : {};
+    var evaluation = status.acceptance_evaluation;
+    var evaluated = !!evaluation && typeof evaluation === 'object' && !Array.isArray(evaluation);
+    var reasons = (Array.isArray(status.reasons) ? status.reasons : []).filter(function (reason, index, all) {
+      return typeof reason === 'string' && reason && all.indexOf(reason) === index;
+    });
+    var available = ['pass', 'fail', 'inconclusive', 'not_applicable'].indexOf(status.verdict) !== -1;
+    var version = evaluated ? evaluation.threshold_version : status.threshold_version;
+    var overlap = reasons.some(function (reason) { return reason.indexOf('Observed repeat range crosses the threshold') !== -1; });
+    var onlyOverlap = overlap && reasons.every(function (reason) { return reason.indexOf('Observed repeat range crosses the threshold') !== -1; });
+    var tone = !evaluated ? 'neutral' : status.verdict === 'pass' ? 'success' : status.verdict === 'fail' ? 'danger' : 'warning';
+    var gate = evaluated ? 'Evaluated with versioned rules' : version ? 'Acceptance evaluation unavailable' : 'Acceptance rules not configured';
+    var verdict = evaluated && status.verdict === 'pass' ? 'Performance acceptance passed' :
+      evaluated && status.verdict === 'fail' ? 'Performance acceptance failed' :
+      status.verdict === 'not_applicable' || !available ? 'No performance compliance verdict' : 'Cannot determine whether performance meets the limits';
+    var headline = evaluated ? (onlyOverlap && status.verdict === 'inconclusive' ? 'Results vary across the acceptance threshold' : verdict) :
+      status.execution === 'completed' ? 'Workload completed; performance acceptance not performed' : 'Performance acceptance not performed';
+    var primary = !evaluated ? (version ? 'Versioned threshold evaluation is unavailable' : 'No versioned acceptance thresholds configured') :
+      onlyOverlap && status.verdict === 'inconclusive' ? 'Observed repeat range crosses the threshold' : reasons[0];
+    if (!primary) primary = status.verdict === 'pass' ? 'All applicable acceptance rules passed using the recorded evidence' :
+      status.verdict === 'fail' ? 'Observed repeat range violates the threshold' : 'Review the unresolved conditions below';
+    var steps = [];
+    if (!evaluated) steps.push(version ? 'Run the shared acceptance evaluation for the recorded rules' :
+      'Configure versioned acceptance rules for this device and scenario');
+    if (status.execution !== 'completed') steps.push('Complete the missing or interrupted workload runs');
+    if (status.measurement !== 'valid') steps.push('Complete measurement validity evidence and the required repetitions');
+    if (reasons.some(function (reason) { return /Physical Release|target differs/.test(reason); }))
+      steps.push('Use the physical Release device required by the acceptance profile');
+    if (reasons.some(function (reason) { return /case set|threshold version differs/.test(reason); }))
+      steps.push('Align the report cases and rule version with the acceptance profile');
+    if (reasons.some(function (reason) { return /comparison|isolation/i.test(reason); }))
+      steps.push('Complete the comparison eligibility and isolation evidence listed below');
+    if (status.delivery === 'pending' || status.delivery === 'unknown') steps.push('Complete SDK upload settlement evidence');
+    if (overlap) steps.push('Collect additional matched repetitions to resolve the threshold overlap');
+    else if (reasons.some(function (reason) { return /repetitions|coverage|Metric definition/.test(reason); }))
+      steps.push('Collect the metric observations and coverage required by the declared rules');
+    if (evaluated && status.verdict === 'fail') steps.push('Review the metrics outside their declared limits');
+    if (!steps.length) steps.push('Review the evaluated rules and source evidence');
+    if (!available) {
+      headline = 'Performance assessment unavailable'; gate = 'Assessment evidence unavailable';
+      primary = 'No normalized report status is recorded'; tone = 'neutral';
+      steps = ['Generate the shared report analysis from the raw run evidence'];
+    }
+    var ruleRows = [];
+    var metricLabels = {
+      throughput_ratio: 'Completed throughput / target',
+      cpu_process_pct_total_delta: 'Process CPU increase vs baseline (all cores)',
+      memory_pss_kb_delta: 'PSS increase vs baseline',
+      memory_phys_footprint_bytes_delta: 'Footprint increase vs baseline',
+      render_fps_relative_pct: 'Render FPS change vs baseline'
+    };
+    function ruleDisplay(rule) {
+      var unit = (rule.definition || {}).unit;
+      var divisor = unit === 'bytes' ? 1048576 : unit === 'KiB' ? 1024 : unit === 'ratio' ? 0.01 : 1;
+      var shownUnit = unit === 'bytes' || unit === 'KiB' ? 'MiB' : unit === 'ratio' ? '%' : unit || '';
+      function number(value, scale, suffix) {
+        if (!finite(value)) return 'N/A';
+        value /= scale;
+        var text = value !== 0 && Math.abs(value) < .001 ? value.toPrecision(3) : value.toFixed(3).replace(/\.?0+$/, '');
+        return text + (suffix ? ' ' + suffix : '');
+      }
+      var relationLabels = {within_limit: 'Observed values are within the limit',
+        outside_limit: 'Observed values exceed the limit', crosses_limit: 'Observed range crosses the limit',
+        unavailable: 'Observation is unavailable'};
+      return {metric: metricLabels[rule.metric_id] || rule.metric_id,
+        limit: (rule.operator === 'min' ? '≥ ' : '≤ ') + number(rule.limit, divisor, shownUnit),
+        median: number(rule.median, divisor, shownUnit),
+        range: number(rule.min, divisor, shownUnit) + ' – ' + number(rule.max, divisor, shownUnit),
+        repetitions: (Number.isInteger(rule.valid_count) ? rule.valid_count : 'N/A') + ' / ' +
+          (Number.isInteger(rule.min_valid_count) ? rule.min_valid_count : 'N/A'),
+        coverage: number(rule.minimum_run_coverage_ms, 1000, 's') + ' / ' + number(rule.min_coverage_ms_per_run, 1000, 's'),
+        observation: relationLabels[rule.observed_relation] || 'Observation is unavailable',
+        result: rule.verdict === 'pass' ? 'Threshold rule passed' : rule.verdict === 'fail' ? 'Threshold rule failed' :
+          rule.reason === 'Observed repeat range crosses the threshold' ? 'Repeat to resolve variation' : 'Needs more evidence'};
+    }
+    if (evaluated && evaluation.cases && typeof evaluation.cases === 'object') {
+      Object.keys(evaluation.cases).forEach(function (caseID) {
+        var rules = evaluation.cases[caseID].rules;
+        (Array.isArray(rules) ? rules : []).forEach(function (rule) {
+          ruleRows.push(Object.assign({}, rule, {case_id: caseID, display: ruleDisplay(rule)}));
+        });
+      });
+    }
+    if (evaluated && status.verdict === 'inconclusive' && ruleRows.some(function (rule) {
+      return rule.observed_relation === 'outside_limit';
+    })) headline = 'Repeat testing required: observed limits were exceeded';
+    var formalConclusion = verdict;
+    var scope = status.assessment_scope || 'engineering';
+    if (scope !== 'engineering' && scope !== 'acceptance') throw new TypeError('Invalid assessment scope');
+    var engineeringReasons = [];
+    if (!evaluated || !ruleRows.length) engineeringReasons.push('No evaluated engineering threshold rules');
+    if (status.execution !== 'completed' || status.measurement === 'invalid' || !available)
+      engineeringReasons.push('Completed workloads with usable measurements are required');
+    // Existing numeric rules enforce definitions, independent repetitions and
+    // coverage. Physical clean-storage acceptance remains a separate decision.
+    reasons.forEach(function (reason) {
+      if (/target platform|device tier does not match|device model is not|case set|claimed threshold version|Delivery policy is not/.test(reason))
+        engineeringReasons.push(reason);
+    });
+    if (ruleRows.some(function (rule) { return rule.verdict === 'inconclusive'; }))
+      engineeringReasons.push('Required engineering rules need more evidence or repeat testing');
+    if (evaluated && Object.keys(evaluation.cases || {}).some(function (id) {
+      return evaluation.cases[id].engineering_eligible !== true;
+    })) engineeringReasons.push('Usable execution, delivery and analytical pairing evidence is required');
+    var engineeringVerdict = engineeringReasons.length ? 'inconclusive' :
+      ruleRows.some(function (rule) { return rule.verdict === 'fail'; }) ? 'fail' : 'pass';
+    var scopeNote = 'Engineering results apply to the recorded environment and workload; formal physical-device acceptance is separate';
+    if (scope === 'engineering' && evaluated && available) {
+      headline = engineeringVerdict === 'pass' ? 'Engineering threshold assessment passed' :
+        engineeringVerdict === 'fail' ? 'Engineering threshold assessment failed' : 'Engineering threshold assessment needs more evidence';
+      verdict = headline;
+      tone = engineeringVerdict === 'pass' ? 'success' : engineeringVerdict === 'fail' ? 'danger' : 'warning';
+      primary = engineeringVerdict === 'pass' ? 'All required engineering rules passed with sufficient repetitions and coverage' :
+        engineeringVerdict === 'fail' ? 'Required engineering rules exceeded their declared limits' : engineeringReasons[0];
+      if (engineeringVerdict === 'pass') steps = steps.filter(function (step) {
+        return step !== 'Complete measurement validity evidence and the required repetitions';
+      });
+    }
+    return {tone: tone, headline: headline, gate: gate, conclusion: verdict,
+      assessment_scope: scope, engineering_verdict: engineeringVerdict,
+      engineering_reasons: engineeringReasons, formal_conclusion: formalConclusion, scope_note: scopeNote,
+      rule_rows: ruleRows,
+      uses_project_defaults: evaluated && typeof evaluation.profile_id === 'string' && evaluation.profile_id.indexOf('project-default-') === 0,
+      rule: evaluated ? [evaluation.profile_id, version].filter(function (value) { return typeof value === 'string' && value; }).join(' · ') : version || null,
+      primary_reason: primary, reasons: reasons, next_steps: steps,
+      usage: status.measurement === 'exploratory' ? 'Available measurements support exploratory trend review' :
+        status.measurement === 'valid' ? 'Review the measured values and their recorded evidence' :
+          'Review raw evidence and unresolved measurement conditions'};
   }
 
   function stableStringify(value) {
@@ -864,6 +1108,14 @@ var FTPerfReportCore = (function () {
     var workloadKeys = ['rate_per_second', 'thread_count', 'enable_log',
       'enable_rum', 'enable_trace', 'duration_seconds'];
     function present(data, key) { return Object.prototype.hasOwnProperty.call(data, key); }
+    function sampleTimings(config) {
+      // Historical hosts predate this opt-in instrumentation and had it disabled.
+      if (!present(config, 'android_diagnostics')) return false;
+      var diagnostics = config.android_diagnostics;
+      if (!diagnostics || typeof diagnostics !== 'object' || Array.isArray(diagnostics)) return null;
+      if (!present(diagnostics, 'sample_timings')) return false;
+      return typeof diagnostics.sample_timings === 'boolean' ? diagnostics.sample_timings : null;
+    }
     function equal(a, b) {
       if (a === '@invalid-nonfinite' || b === '@invalid-nonfinite') return false;
       return stableStringify(a === undefined ? null : a) ===
@@ -887,6 +1139,12 @@ var FTPerfReportCore = (function () {
           reasons.push('Different or missing workload ' + key);
         }
       });
+      var at = sampleTimings(ac), bt = sampleTimings(bc);
+      if (at === null || bt === null) {
+        reasons.push('Invalid Android diagnostic sample timing flag');
+      } else if (at !== bt) {
+        reasons.push('Different Android diagnostic sample timing flag');
+      }
       var am = a.requested_config && a.requested_config.measurement || {};
       var bm = b.requested_config && b.requested_config.measurement || {};
       if (!finite(am.sample_interval_ms) || am.sample_interval_ms <= 0 ||
@@ -1140,12 +1398,50 @@ var FTPerfReportCore = (function () {
     return result;
   }
 
-  return {version: 1, uploadedEvents: uploadedEvents, weightedMetrics: weightedMetrics, frameTimings: frameTimings,
+  function compatibilityCases(rows) {
+    var statuses = ['passed', 'failed', 'unsupported', 'skipped', 'observed', 'pending', 'unknown'];
+    var counts = {}, aliases = {'sdk.init': 'compat.sdk.install'};
+    statuses.forEach(function (status) { counts[status] = 0; });
+    var probes = {
+      'compat.sdk.install': ['sdk.initialize', 'Public initialization returned without exception', 'api_return'],
+      'compat.log.api': ['log.write', 'Enabled public Log API returned without exception', 'api_return'],
+      'compat.rum.view': ['rum.view', 'Enabled public view start and stop returned without exception', 'api_return'],
+      'compat.rum.action': ['rum.action', 'Enabled public action API returned without exception', 'api_return'],
+      'compat.rum.resource.api': ['rum.resource', 'Enabled public resource start, add and stop returned for synthetic content', 'api_return'],
+      'compat.rum.error': ['rum.error', 'Enabled public non-crash error API returned without exception', 'api_return'],
+      'compat.trace.header': ['trace.headers', 'Enabled public Trace API returned at least one header', 'header_generation'],
+      'compat.session_replay.module': ['replay.module', 'Replay core module is present at runtime', 'module_presence']
+    };
+    var cases = rows.map(function (row) {
+      var result = Object.assign({}, row), probe = probes[aliases[row.case_id] || row.case_id];
+      result.status = statuses.indexOf(row.status) >= 0 ? row.status : 'unknown';
+      counts[result.status]++;
+      result.common_case_id = probe ? probe[0] : null;
+      result.pass_criterion = probe ? probe[1] : 'Platform-specific recorded probe';
+      result.evidence_scope = probe ? probe[2] : 'platform_probe';
+      result.delivery_status = 'unknown';
+      result.semantics_version = row.compatibility_contract_version === 1 ? 1 : null;
+      // Old console Log and automatic-resource cases remain distinct from the
+      // new public API probes. Recorded historical statuses are never rewritten.
+      if (row.case_id === 'compat.log.custom') result.evidence_scope = 'console_log_invocation';
+      if (row.case_id === 'compat.rum.resource') result.evidence_scope = 'automatic_resource_http';
+      if (row.case_id === 'replay.context' || row.case_id === 'replay.rum_context') result.evidence_scope = 'recording_context';
+      if (result.status === 'passed' && probe && probe[2] === 'header_generation') {
+        result.criterion_verified = !!(row.details && finite(row.details.header_count) && row.details.header_count > 0);
+      } else if (result.status === 'passed' && probe && probe[2] === 'module_presence') {
+        result.criterion_verified = !!(row.details && row.details.core === true);
+      } else result.criterion_verified = result.status === 'passed' && result.semantics_version === 1;
+      return result;
+    });
+    return {cases: cases, counts: counts, contract_version: 1};
+  }
+
+  return {version: 1, compatibilityCases: compatibilityCases, uploadedEvents: uploadedEvents, weightedMetrics: weightedMetrics, cpuTimeline: cpuTimeline, frameTimings: frameTimings,
     durationStatistics: durationStatistics,
     repeatedMetrics: repeatedMetrics,
     pairedDeltas: pairedDeltas, statusDimensions: statusDimensions,
     workloadValidity: workloadValidity, workloadThroughput: workloadThroughput,
-    evaluateAcceptance: evaluateAcceptance, reportStatus: reportStatus,
+    evaluateAcceptance: evaluateAcceptance, reportStatus: reportStatus, reportAssessment: reportAssessment,
     contractPairReasons: contractPairReasons, strictPairPrerequisites: strictPairPrerequisites,
     pairIdentityReasons: pairIdentityReasons, pairWorkloadReasons: pairWorkloadReasons,
     pairContextReasons: pairContextReasons, replayPairReasons: replayPairReasons};

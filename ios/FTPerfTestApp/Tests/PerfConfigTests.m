@@ -5,9 +5,34 @@
 #import "PerfRunner.h"
 #import "NetworkProbeRun.h"
 
+@interface PerfRunner (UploadBoundaryTest)
+- (NSDictionary *)uploadBoundary;
+@end
+
 @interface PerfConfigTests : XCTestCase
 @end
 @implementation PerfConfigTests
+- (void)testUploadBoundaryExportsCanonicalBlockedBoolean {
+    NSURL *parent = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+    RunStore *store = [[RunStore alloc] initWithRunID:@"test-upload-boundary" parentDirectory:parent];
+    PerfRunner *runner = [PerfRunner new];
+    [runner setValue:store forKey:@"store"];
+    [runner setValue:@{@"isolation_evidence":@{}} forKey:@"metadata"];
+    for (NSDictionary *state in @[@{@"sdk":@NO,@"drained":@NO,@"rejected":@0,@"blocked":@NO},
+                                   @{@"sdk":@YES,@"drained":@NO,@"rejected":@0,@"blocked":@YES},
+                                   @{@"sdk":@YES,@"drained":@YES,@"rejected":@0,@"blocked":@NO},
+                                   @{@"sdk":@YES,@"drained":@YES,@"rejected":@1,@"blocked":@YES}]) {
+        [runner setValue:state[@"sdk"] forKey:@"hasStartedSDK"];
+        [runner setValue:state[@"drained"] forKey:@"queueDrained"];
+        [runner setValue:@{@"upload_rejected_count":state[@"rejected"],@"http_400_count":@0} forKey:@"drainSnapshot"];
+        NSData *data = [NSJSONSerialization dataWithJSONObject:runner.uploadBoundary options:0 error:nil];
+        NSDictionary *decoded = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        NSNumber *flag = decoded[@"next_round_blocked"];
+        XCTAssertEqual(CFGetTypeID((__bridge CFTypeRef)flag), CFBooleanGetTypeID());
+        XCTAssertEqualObjects(flag, state[@"blocked"]);
+    }
+    [NSFileManager.defaultManager removeItemAtURL:parent error:nil];
+}
 - (void)testRUMNetworkProbeRequiresManualSamplingAndSafeWorkloadBase {
     NSMutableDictionary *profile = self.profile;
     profile[@"modules"] = [@{@"log":@NO, @"rum":@YES, @"trace":@YES, @"replay":@NO} mutableCopy];
@@ -304,7 +329,8 @@
     [self.fixtureStore write:@"run.json" object:@{@"config":@{@"duration_seconds":config.workload[@"duration_seconds"]}}];
     [self.fixtureStore append:@"stress.jsonl" object:@{@"phase":@"complete",@"scenario":scenario,@"duration_ms":@(duration),@"value":@3,@"error_count":@0,@"http_failure_count":@0}];
     NSMutableDictionary *metrics = [@{@"cpu_process_pct_single_core_avg": [scenario isEqual:@"baseline"] ? @10 : @15,@"cpu_process_pct_total_avg": [scenario isEqual:@"baseline"] ? @2 : @3,@"cpu_process_pct_total_max": [scenario isEqual:@"baseline"] ? @4 : @6,@"memory_phys_footprint_bytes_avg":@1048576,@"memory_phys_footprint_bytes_max":@2097152,@"fd_count_max":@20,@"network_workload_bytes_per_sec_avg":@100,@"network_workload_bytes_per_sec_max":@200} mutableCopy];
-    for (NSString *key in @[@"cpu_process_pct_single_core",@"cpu_process_pct_total",@"memory_phys_footprint_bytes",@"fd_count",@"network_workload_bytes_per_sec"]) metrics[[key stringByAppendingString:@"_coverage_ms"]] = @(duration);
+    metrics[@"thread_count_max"] = @10;
+    for (NSString *key in @[@"cpu_process_pct_single_core",@"cpu_process_pct_total",@"memory_phys_footprint_bytes",@"thread_count",@"fd_count",@"network_workload_bytes_per_sec"]) metrics[[key stringByAppendingString:@"_coverage_ms"]] = @(duration);
     [self.fixtureStore write:@"summary.json" object:@{@"status":self.fail ? @"failed" : @"completed",@"stress_generated_count":@3,@"resource_summary":@{@"summary":metrics}}];
 }
 @end
@@ -336,6 +362,47 @@
     XCTAssertEqualObjects([plan valueForKey:@"scenario"],(@[@"baseline",@"baseline",@"sdk_light",@"sdk_medium"]));
     XCTAssertEqualObjects(plan[2][@"baseline_case_id"],plan[0][@"case_id"]); XCTAssertEqualObjects(plan[3][@"baseline_case_id"],plan[1][@"case_id"]);
     XCTAssertEqualObjects(plan[2][@"rate"],plan[0][@"rate"]); XCTAssertEqualObjects(plan[3][@"rate"],plan[1][@"rate"]);
+}
+- (void)testRepeatedResourcePeaksUseMedianOfRunPeaks {
+    NSMutableDictionary *profile = [NSJSONSerialization JSONObjectWithData:
+        [NSJSONSerialization dataWithJSONObject:self.config.profile options:0 error:nil]
+        options:NSJSONReadingMutableContainers error:nil];
+    profile[@"workload"][@"repetitions"] = @2;
+    PerfComparisonFixture *comparison = [PerfComparisonFixture new];
+    XCTAssertTrue([comparison start:[PerfConfig fromDictionary:profile error:nil] error:nil]);
+    [self.created addObject:comparison.store.directory];
+    for (int i=0; i<10 && comparison.running; i++) [comparison tick];
+    NSDictionary *plan = [self json:[comparison.store.directory URLByAppendingPathComponent:@"comparison.json"]];
+    XCTAssertEqual([plan[@"cases"] count], 8);
+    BOOL changed = NO;
+    for (NSDictionary *entry in plan[@"cases"]) {
+        if (![entry[@"scenario"] isEqual:@"sdk_light"] || [entry[@"repetition"] integerValue] != 2) continue;
+        NSURL *url = [[comparison.store.directory URLByAppendingPathComponent:entry[@"path"]] URLByAppendingPathComponent:@"summary.json"];
+        NSMutableDictionary *summary = [NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:url]
+            options:NSJSONReadingMutableContainers error:nil];
+        summary[@"resource_summary"][@"summary"][@"cpu_process_pct_total_max"] = @10;
+        summary[@"resource_summary"][@"summary"][@"memory_phys_footprint_bytes_max"] = @4194304;
+        summary[@"resource_summary"][@"summary"][@"fd_count_max"] = @40;
+        summary[@"resource_summary"][@"summary"][@"network_workload_bytes_per_sec_max"] = @400;
+        summary[@"resource_summary"][@"summary"][@"thread_count_max"] = @30;
+        summary[@"resource_summary"][@"summary"][@"thread_count_coverage_ms"] = summary[@"resource_summary"][@"summary"][@"fd_count_coverage_ms"];
+        [[NSJSONSerialization dataWithJSONObject:summary options:0 error:nil] writeToURL:url atomically:YES];
+        changed = YES;
+    }
+    XCTAssertTrue(changed);
+    XCTAssertTrue([PerfComparison writeReportAtURL:comparison.store.directory error:nil]);
+    NSDictionary *report = [self json:[comparison.store.directory URLByAppendingPathComponent:@"comparison_summary.json"]];
+    for (NSDictionary *group in report[@"groups"]) if ([group[@"scenario"] isEqual:@"sdk_light"]) {
+        XCTAssertEqualObjects(group[@"cpu_total_pct_peak"], @8);
+        XCTAssertEqualObjects(group[@"cpu_peak"], @8);
+        XCTAssertEqualObjects(group[@"statistics"][@"cpu_total_pct_peak"][@"max"], @10);
+        XCTAssertEqualObjects(group[@"footprint_peak_bytes"], @3145728);
+        XCTAssertEqualObjects(group[@"fd_peak"], @30);
+        XCTAssertEqualObjects(group[@"network_rate_peak"], @300);
+        XCTAssertEqualObjects(group[@"thread_peak"], @20);
+        XCTAssertEqualObjects(group[@"statistics"][@"footprint_peak_bytes"][@"max"], @4194304);
+        XCTAssertEqualObjects(group[@"statistics"][@"fd_peak"][@"max"], @40);
+    }
 }
 - (void)testFullRunCreatesReportWithPairedDeltasAndNoCredentials {
     PerfComparisonFixture *comparison = [self startFixture];
