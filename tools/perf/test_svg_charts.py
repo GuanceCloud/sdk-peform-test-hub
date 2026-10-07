@@ -12,6 +12,17 @@ def large_panels(markup):
 
 
 class BarLayoutTests(unittest.TestCase):
+    def test_sparse_cards_can_share_a_row_but_dense_comparisons_need_full_width(self):
+        def chart(groups, channels=2, formatter=lambda value: f'{value:.2f}'):
+            return build_grouped_bar_chart('Comparison', [f'C{i} sdk_light' for i in range(groups)],
+                [{'label': f'Channel {i}', 'color': '#2563eb', 'values': [100]*groups}
+                 for i in range(channels)], formatter, show_missing=True, wide=True)
+        self.assertIn('chart-card-compact', chart(2))
+        self.assertIn('chart-card-compact', chart(3, channels=1))
+        self.assertIn('chart-card-wide', chart(4, channels=1))
+        self.assertIn('chart-card-wide', chart(2, channels=5, formatter=lambda value: f'{value:.2f} KB/s'))
+        self.assertIn('bar-panels-compact', chart(2))
+
     def test_every_case_is_retained_in_each_layout_with_one_shared_scale(self):
         labels = [f'C{i} sdk_light' for i in range(1,13)]
         series = [{'label':'CPU','color':'#2563eb','values':list(range(12))}]
@@ -20,7 +31,7 @@ class BarLayoutTests(unittest.TestCase):
         self.assertNotIn('min-width:',output)
         self.assertIn('data-bar-chart',output)
         scales=set()
-        for layout in ('large','medium','small'):
+        for layout in ('large','medium','compact','small'):
             block=output.split(f'bar-panels-{layout}">',1)[1].split('</div>\n</div>',1)[0]
             svgs=[ET.fromstring(s) for s in re.findall(r'<svg.*?</svg>',block,re.S)]
             values=[rect.attrib['data-value'] for svg in svgs for rect in svg.findall('rect')]

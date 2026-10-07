@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from test_svg_charts import large_panels
 
 from generate_report import generate, load_run
@@ -125,7 +126,7 @@ class ReportDetailTests(unittest.TestCase):
             paired_metrics=[{}, {'cpu_process_pct_total_delta': 18.2,
                                   'cpu_process_pct_single_core_delta': 72.8}])
         self.assertEqual(large_panels(chart).count('aria-label="Process CPU by denominator"'), 1)
-        self.assertIn('class="chart-card chart-card-wide"', chart)
+        self.assertIn('class="chart-card chart-card-compact"', chart)
         self.assertIn('All active cores', chart)
         self.assertIn('One core', chart)
         self.assertIn('Δ +18.20 pp', chart)
@@ -390,6 +391,50 @@ if __name__ == '__main__':
 
 
 class ReportImprovementTests(unittest.TestCase):
+    def test_peak_annotations_use_paired_differences_and_keep_zero_negative_and_missing(self):
+        from report_presentation import resource_charts
+        from report_assets.svg_charts import cocos_bar_layout
+        mib = 1048576
+        labels = ['C1 baseline', 'C2 sdk_light', 'C3 sdk_medium', 'C4 sdk_light']
+        metrics = [{'memory_native_heap_allocated_bytes': mean*mib,
+                    'memory_native_heap_allocated_bytes_max': peak*mib,
+                    'cpu_process_pct_total_max': cpu, 'cpu_process_pct_single_core_max': cpu*4}
+                   for mean, peak, cpu in ((10, 12, 8), (12, 20, 10), (9, 11, 7), (13, 21, 11))]
+        pairs = [{}, {'memory_native_heap_allocated_bytes_delta': 1.5*mib,
+                      'memory_native_heap_allocated_bytes_max_delta': 3*mib,
+                      'cpu_process_pct_total_max_delta': 0,
+                      'cpu_process_pct_single_core_max_delta': -4},
+                 {'memory_native_heap_allocated_bytes_delta': 0,
+                  'memory_native_heap_allocated_bytes_max_delta': -2*mib}, {}]
+        original = copy.deepcopy((metrics, pairs))
+        output = resource_charts(labels, metrics, paired_metrics=pairs, include_peaks=True,
+                                 native_platform='android')
+
+        def chart(markup, title):
+            return next(ET.fromstring(raw) for raw in re.findall(r'<svg.*?</svg>', markup, re.S)
+                        if ET.fromstring(raw).attrib['aria-label'] == title)
+
+        heap = chart(large_panels(output), 'Native heap allocated')
+        peaks = {rect.attrib['data-case']: rect.find('title').text for rect in heap.findall('rect')
+                 if rect.attrib['data-series'] == 'Per-run peak · median across runs'}
+        self.assertIn('Δ +3.00 MiB', peaks['C2 sdk_light'])  # Displayed peak medians differ by 8 MiB.
+        self.assertIn('Δ -2.00 MiB', peaks['C3 sdk_medium'])
+        self.assertNotIn('Δ', peaks['C1 baseline'])
+        self.assertNotIn('Δ', peaks['C4 sdk_light'])
+        cpu = chart(large_panels(output), 'Process CPU peaks by denominator')
+        titles = [rect.find('title').text for rect in cpu.findall('rect')]
+        self.assertTrue(any('All active cores' in title and 'Δ 0.00 pp' in title for title in titles))
+        self.assertTrue(any('One core' in title and 'Δ -4.00 pp' in title for title in titles))
+        self.assertEqual((metrics, pairs), original)
+        with cocos_bar_layout():
+            preserved = resource_charts(labels, metrics, paired_metrics=pairs, include_peaks=True,
+                                        native_platform='android')
+        legacy = chart(preserved, 'Native heap allocated')
+        legacy_peaks = [rect.find('title').text for rect in legacy.findall('rect')
+                        if 'Per-run peak · median across runs' in rect.find('title').text]
+        self.assertEqual(len(legacy_peaks), 4)
+        self.assertTrue(all('Δ' not in title for title in legacy_peaks))
+
     def test_gameplay_counters_remain_missing_for_history_and_render_real_counts(self):
         from report_details import extra_metrics, events_table, GAME_FIELDS
         missing = extra_metrics({}, {}, [], 'cocos')

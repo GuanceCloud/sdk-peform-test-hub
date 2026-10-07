@@ -595,6 +595,7 @@
   "Native heap allocated time series": "Native 堆已分配内存时间序列",
   "Private dirty memory time series": "私有脏页内存时间序列",
   "Orange Δ labels show paired median differences in per-run means against the linked baseline. Peak differences remain in data evidence; missing pairs have no Δ label.": "橙色 Δ 标注均值相对关联基线的配对差值中位数。峰值差值可在数据证据中核对；缺少配对时不显示 Δ。",
+  "Orange Δ labels show medians of per-run paired differences against the linked baseline, separately for means and peaks; missing pairs have no Δ label.": "橙色 Δ 分别标注均值和峰值相对关联基线的逐轮配对差值中位数；缺少有效配对时不显示 Δ。",
   "Per-run traffic values": "逐轮流量数值",
   "Performance conclusion": "性能结论",
   "Acceptance status": "验收状态",

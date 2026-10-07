@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import re
 from report_assets.svg_charts import (build_traffic_chart, build_grouped_bar_chart,
-                                      build_time_series_chart, metric_card)
+                                      build_time_series_chart, metric_card, uses_cocos_bar_layout)
 
 ASSETS = Path(__file__).parent / 'report_assets'
 STYLE = (ASSETS / 'report.css').read_text(encoding='utf-8')
@@ -740,6 +740,7 @@ def resource_charts(labels, metrics, delta=False, paired_metrics=None,
                     prepend_charts=None, cpu_wide=True, native_platform=None, include_peaks=False):
     charts = list(prepend_charts or [])
     paired_metrics = paired_metrics or []
+    show_peak_deltas = not uses_cocos_bar_layout()
 
     def annotations(key, unit, scale=1, relative=False):
         suffix = ' pp' if unit == '%' and not relative else unit
@@ -773,7 +774,8 @@ def resource_charts(labels, metrics, delta=False, paired_metrics=None,
 
     if include_peaks and not delta:
         charts.append(bars('Process CPU peaks by denominator', labels, [
-            {'label': name, 'color': color, 'values': [row.get(key + '_max') for row in metrics]}
+            {'label': name, 'color': color, 'values': [row.get(key + '_max') for row in metrics],
+             'annotations': annotations(key + '_max_delta', '%') if show_peak_deltas else []}
             for key, name, color in (('cpu_process_pct_total', 'All active cores', '#2563eb'),
                                      ('cpu_process_pct_single_core', 'One core', '#7c3aed'))], '%',
             'Per-run measured CPU peaks use complete windows at the recorded sampling interval when timing is available, then the median across runs. Short boundary samples are integrated by duration; raw interval maxima and incomplete-window coverage remain in evidence. Historical untimed peaks retain their recorded interval scope. CPU denominators remain separate.', wide=cpu_wide))
@@ -794,7 +796,8 @@ def resource_charts(labels, metrics, delta=False, paired_metrics=None,
                    'annotations': annotations(key + '_delta', unit, scale) if not delta else []}]
         if include_peaks and not delta and any(finite(row.get(key + '_max')) for row in metrics):
             series.append({'label': 'Per-run peak · median across runs', 'color': '#0d9488',
-                           'values': [row[key + '_max'] * scale if finite(row.get(key + '_max')) else None for row in metrics]})
+                           'values': [row[key + '_max'] * scale if finite(row.get(key + '_max')) else None for row in metrics],
+                           'annotations': annotations(key + '_max_delta', unit, scale) if show_peak_deltas else []})
         charts.append(bars(title + (' delta vs baseline' if delta else ''), labels,
                       series,
                       ' pp' if delta and unit == '%' else unit,

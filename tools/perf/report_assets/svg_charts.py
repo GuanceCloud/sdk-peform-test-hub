@@ -326,7 +326,7 @@ def _bar_panel(title, labels, prepared, formatter, formatted, indices, width, bo
 
 def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_missing=False, wide=False,
                             axis_label=None, empty_axes=False):
-    """Full-width bars; dense or narrow layouts use vertically stacked axes."""
+    """Sparse cards share a row; dense bars retain full-width Cartesian axes."""
     if uses_cocos_bar_layout():
         from report_assets.cocos_bar_charts import build_grouped_bar_chart as preserved
         return preserved(title, labels, series, y_formatter, note, show_missing, wide)
@@ -348,9 +348,19 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_mi
                          for item in prepared for value in item['values'])
     longest_label = max(max(len(line) for line in str(label).split('\n')) for label in labels)
     slot = max(100, longest_label*6+18, len(prepared)*(caption_length*5+10)+18)
-    parts = ['<div class="chart-card chart-card-wide" data-bar-chart>',
+    caption_width = max([_bar_text_width(_bar_caption(value, y_formatter, show_missing), 11)
+                         for item in prepared for value in item['values']]
+                        + [_bar_text_width(annotation, 10) for item in prepared
+                           for annotation in item.get('annotations', []) if annotation])
+    label_width = max(_bar_text_width(line, 12) for label in labels for line in str(label).split('\n'))
+    compact_slot = max(slot, label_width + 18, len(prepared)*(caption_width + 14) + 18)
+    axis_width = max(76, min(160, max(_bar_text_width(y_formatter(value), 12) for value in bounds[2]) + 18))
+    required_width = axis_width + 24 + len(labels)*compact_slot
+    card_layout = 'compact' if len(labels) <= 3 and required_width <= 500 else 'wide'
+    parts = [f'<div class="chart-card chart-card-{card_layout}" data-bar-chart '
+             f'data-bar-groups="{len(labels)}" data-bar-required-width="{required_width:.0f}">',
              f'<h4>{html.escape(title)}</h4>', '<div class="bar-chart-layout">']
-    for layout, width in (('large', 1100), ('medium', 720), ('small', 360)):
+    for layout, width in (('large', 1100), ('medium', 720), ('compact', 520), ('small', 360)):
         per_panel = min(6, max(1, (width-116)//slot))
         if per_panel > 1 and per_panel < len(labels):
             per_panel -= per_panel % 2

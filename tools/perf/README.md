@@ -33,8 +33,12 @@ statistics and assessment thresholds remain unchanged.
 
 ## Cartesian bar layout
 
-The shared native Android/iOS HTML single-run and matrix generators place bar
-comparisons across the full report width. Every panel retains X/Y axes, readable
+The shared native Android/iOS HTML single-run and matrix generators place sparse
+bar comparisons side by side when the containing chart grid is at least 960 CSS
+pixels wide. A card qualifies when it shows at most three configuration groups
+and its estimated axis, label, series and caption width fits 500 SVG units. Dense
+or larger comparisons span the full report width; narrow grids also use one card
+per row. Every panel retains X/Y axes, readable
 ticks, case labels and numeric captions. Dense comparisons and narrower containers
 use vertically stacked panels with one shared Y range; no case requires a
 horizontal plot scrollbar. Responsive SVG representations are selected by the
@@ -42,6 +46,11 @@ chart container's width. CPU denominators, signed baseline differences, partial
 subtotals and missing observations retain their existing meaning. Validated
 baseline links place matching matrix groups next to each other while preserving
 case IDs and the normalized summary order.
+Native resource charts annotate both mean and peak bars with their respective
+valid paired differences. Each annotation is the median of per-run SDK minus
+linked-baseline values, not the difference between the two displayed medians.
+Missing pairs have no delta label; valid zero and negative deltas remain visible.
+CPU mean/peak deltas retain their own denominator and percentage-point unit.
 
 `report_assets/svg_charts.py` owns this layout and `report_assets/report.css` owns
 responsive/print selection. Cocos retains its existing geometry through the
@@ -543,8 +552,8 @@ fragment URL. These presentation changes do not change the normalized JSON or Wo
 calculations. The same layout applies to Android, iOS and Cocos matrix HTML; other
 report entry points keep their existing presentation.
 Print retains two columns for timelines and legacy Cocos plots; native bar
-comparisons span the full width. Regenerate HTML from retained inputs to
-update existing reports.
+comparisons use the same density and available-width rules. Regenerate HTML from
+retained inputs to update existing reports.
 These layouts and labels are implemented in the maintained shared generators,
 not in a saved HTML file. Android, native iOS, and Cocos matrix runs invoke
 `tools/perf/generate_matrix_report.py`; future reports from those entry points

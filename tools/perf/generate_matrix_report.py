@@ -1003,7 +1003,10 @@ def _render(summary, paths=(), lang="en"):
         workload_charts.append(heading + stress_charts(labels, metrics, targets, scenarios))
     sections = ['<p class="muted">Mean and peak bars show medians of per-run duration-weighted means and measured peaks, respectively. Exact values, ranges, sample counts and coverage remain in data evidence.</p>',
                 '<p class="muted">PSS, Java heap, Native heap and private dirty memory have different accounting scopes; do not add them together.</p>']
-    sections.append('<p class="muted">Orange Δ labels show paired median differences in per-run means against the linked baseline. Peak differences remain in data evidence; missing pairs have no Δ label.</p>')
+    delta_note = ('Orange Δ labels show paired median differences in per-run means against the linked baseline. Peak differences remain in data evidence; missing pairs have no Δ label.'
+                  if uses_cocos_bar_layout() else
+                  'Orange Δ labels show medians of per-run paired differences against the linked baseline, separately for means and peaks; missing pairs have no Δ label.')
+    sections.append('<p class="muted">' + delta_note + '</p>')
     for panel_index, (labels, selected, heading) in enumerate(comparison_panels):
         metrics = [{key: value.get('median') for key, value in group['metrics'].items()} if group else {}
                    for group in selected]

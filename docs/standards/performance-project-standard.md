@@ -489,13 +489,20 @@ source case IDs, in the opening cases/configuration section. Repeated raw runs m
 append a repetition suffix when plotted separately; do not repeat configuration
 details on chart axes. Retain exact raw identities in evidence.
 Bar comparisons retain complete Cartesian axes and readable values. Fit each
-panel to the available report width; use vertically stacked panels for dense
-groups instead of requiring horizontal scrolling. Panels of the same metric
+panel to the available report width. Sparse comparisons may share a row when
+their axes and captions remain readable; larger or denser comparisons span the
+full row, and narrow report containers use one card per row. Use vertically
+stacked panels for dense groups instead of requiring horizontal scrolling. Panels of the same metric
 share one Y range and preserve all cases, zero values, signed deltas and missing
 observations. Place validated baseline pairs next to each other without changing
 their case IDs or comparison eligibility. The shared native Android/iOS HTML
 generators implement this layout; Cocos and native in-app geometry remain explicit
 presentation migration gaps until their separately scoped redesigns.
+Native resource mean and peak bars show their respective valid paired difference
+annotations: calculate each run's SDK value minus its linked baseline value,
+then take the median of those differences. Do not substitute the difference of
+the displayed medians. Preserve valid zero/negative differences and CPU
+denominators; absent pairs have no delta annotation.
 Render common workload, resource, traffic, and measured-phase timeline metrics
 with the same chart components and section placement on every host. Keep
 platform-specific measurements in clearly scoped additional charts; place
