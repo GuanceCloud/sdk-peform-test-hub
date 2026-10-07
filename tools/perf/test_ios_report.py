@@ -10,6 +10,7 @@ import unittest
 
 from report_presentation import STYLE, document
 from report_assets.svg_charts import build_grouped_bar_chart, build_time_series_chart
+from test_svg_charts import large_panels
 from ios_report_presentation import CHARTS, align_samples, chart, grid
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -113,8 +114,8 @@ if (content.innerHTML !== '<h2>汇总</h2>' || document.title !== 'SDK 性能报
                          ['Stress Throughput: Target vs Actual', 'Stress Completion Ratio', 'API Tail Latency', 'SDK Event Volume'])
         rows = [{'chart_id': name} for name in ('baseline', 'sdk_light', 'sdk_medium')]
         text = grid('stress', rows)
-        self.assertEqual(text.count('<svg'), 4)
-        self.assertEqual(text.count('>baseline</text>'), 2)
+        self.assertEqual(large_panels(text).count('<svg'), 4)
+        self.assertEqual(large_panels(text).count('>baseline</text>'), 2)
         self.assertIn('RUM error', text)
         self.assertNotIn('<title>', text)  # Missing event counts never become zero bars.
 
@@ -360,7 +361,7 @@ int main(int argc, const char **argv) { @autoreleasepool {
         memory = chart({'title': 'Memory', 'unit': ' MiB', 'note': '',
                        'series': [{'key': 'memory', 'label': 'memory', 'color': '#123456', 'scale': 1 / 1048576}]},
                        [{'chart_id': 'case', 'memory': 2 * 1024 ** 3}])
-        self.assertIn('<title>case: 2.00 GiB</title>', memory)
+        self.assertIn('<title>case · memory: 2.00 GiB</title>', memory)
 
     def test_native_network_timeline_mean_gaps_and_zero_match_shared_presentation(self):
         directory = self.root / 'runs' / 'network'

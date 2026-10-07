@@ -1250,6 +1250,17 @@ def traffic_title(record, lang):
 
 def render_matrix_report(records, lang, case_order=None, *, part='all', case_labels=None, baseline_pairs=None,
                          repetition_groups=None):
+    from report_assets.svg_charts import cocos_bar_layout, uses_cocos_bar_layout
+    cocos = uses_cocos_bar_layout() or any(record.get('identity', {}).get('framework') == 'cocos'
+                or record.get('identity', {}).get('raw_platform') == 'cocos'
+                or record.get('identity', {}).get('platform') == 'cocos' for record in records)
+    with cocos_bar_layout(cocos):
+        return _render_matrix_report(records, lang, case_order, part=part, case_labels=case_labels,
+                                     baseline_pairs=baseline_pairs,repetition_groups=repetition_groups)
+
+
+def _render_matrix_report(records, lang, case_order=None, *, part='all', case_labels=None, baseline_pairs=None,
+                         repetition_groups=None):
     """Show completed matrix cases together before their individual evidence."""
     from report_presentation import matrix_traffic_bar, sdk_traffic_bar
     view = matrix_traffic_presentation(records, lang, case_order, case_labels, baseline_pairs, repetition_groups)
@@ -1270,8 +1281,8 @@ def render_matrix_report(records, lang, case_order=None, *, part='all', case_lab
                           + escape(record['unavailable_reason']) + '</p>' for record in records
                           if record.get('model') is None and record.get('unavailable_reason'))
     if part == 'chart':
-        return chart_html.replace('<div class="chart-card">',
-                                  '<div id="sdk-traffic-matrix" class="chart-card">', 1)
+        return chart_html.replace('<div class="chart-card',
+                                  '<div id="sdk-traffic-matrix" class="chart-card', 1)
     heading = '<h3>' + escape(chart['title']) + '</h3>'
     if repetition_groups is not None:
         heading += '<p class="data-note">' + escape(chart['note']) + '</p>'

@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 import tempfile
 import unittest
+from test_svg_charts import large_panels
 from unittest.mock import patch
 
 from generate_matrix_report import ios_network_comparison, ios_network_observations, ios_overhead_charts, ios_resource_observations, ios_scenario_charts, ios_scenario_panels, render, replay_state, replay_statistics, stress_evidence_table, summarize
@@ -12,6 +13,25 @@ from test_measurement_contract import CONTRACT
 
 
 class MatrixReportTests(unittest.TestCase):
+    def test_chart_order_uses_eligible_pairs_without_changing_ids_or_unpaired_order(self):
+        from generate_matrix_report import comparison_group_order, traffic_repetition_groups
+        groups = [{'group_id': str(index), 'conditions': {'scenario': scenario}, 'run_ids': [str(index)]}
+                  for index, scenario in enumerate(('baseline', 'baseline', 'baseline',
+                                                    'sdk_light', 'sdk_light', 'sdk_medium'), 1)]
+        runs = [{'run_id': str(index), 'group_id': str(index)} for index in range(1, 7)]
+        summary = {'groups': groups, 'runs': runs}
+        self.assertEqual(comparison_group_order(summary), groups)
+        for run, baseline in zip(runs[3:], ('2', '1', '3')):
+            run['pair'] = {'eligible': True, 'baseline_run_id': baseline}
+        original = copy.deepcopy(summary)
+        ordered = comparison_group_order(summary)
+        self.assertEqual([group['group_id'] for group in ordered], ['2', '4', '1', '5', '3', '6'])
+        self.assertEqual([group['label'].split()[0] for group in traffic_repetition_groups(groups, ordered)],
+                         ['C2', 'C4', 'C1', 'C5', 'C3', 'C6'])
+        self.assertEqual(summary, original)
+        runs[3]['pair']['eligible'] = False
+        self.assertEqual(comparison_group_order(summary)[0], groups[1])
+
     def test_stress_evidence_distinguishes_event_values_and_measurement_phases(self):
         rows = [
             {'source_run': 'baseline', 'phase': 'start', 'measurement_phase': 'warmup',
@@ -306,9 +326,9 @@ class MatrixReportTests(unittest.TestCase):
         self.assertEqual([row['cpu_total_pct_peak'] for row in rows], [15, 37, 45])
         self.assertEqual([row['footprint_bytes']/1048576 for row in rows], [10, 21, 30])
         self.assertEqual([row['footprint_peak_bytes']/1048576 for row in rows], [15, 37, 45])
-        self.assertIn('C3 sdk_light: 37.00%', text)
-        self.assertIn('C3 sdk_light: 37.00 MiB', text)
-        self.assertEqual(text.count('<svg'), 4)  # CPU, memory, handles and SDK event cache.
+        self.assertRegex(text, r'<title>C3 sdk_light · [^<]*: 37\.00%</title>')
+        self.assertRegex(text, r'<title>C3 sdk_light · [^<]*: 37\.00 MiB</title>')
+        self.assertEqual(large_panels(text).count('<svg'), 4)  # CPU, memory, handles and SDK event cache.
         self.assertIn('SDK event cache occupancy</h4>', text)
         self.assertNotIn('Scenario Workload HTTP Network</h4>', text)
         self.assertEqual(len(summary['groups']), 4)
@@ -343,7 +363,7 @@ class MatrixReportTests(unittest.TestCase):
         panels = ios_scenario_panels(summary['groups'])
         self.assertEqual(len(panels), 2)
         text = ios_scenario_charts(summary['groups'])
-        self.assertEqual(text.count('<svg'), 8)  # Four resource charts per independent device.
+        self.assertEqual(large_panels(text).count('<svg'), 8)  # Four resource charts per independent device.
         self.assertNotIn('<title>', text)  # No unavailable measurement became a bar.
         for _, selected in panels:
             self.assertTrue(all(row.get('cpu_total_pct_peak') is None for row in scenario_rows(selected)))
@@ -390,7 +410,7 @@ class MatrixReportTests(unittest.TestCase):
                  'metrics': {'network_workload_tx_bytes_per_sec': {'median': 0},
                              'network_total_rx_bytes_per_sec': {'median': 999999999}}}
         text = ios_network_observations([group])
-        self.assertEqual(text.count('<title>'), 1)
+        self.assertEqual(large_panels(text).count('<title>'), 1)
         self.assertIn('C1 baseline · Workload HTTP TX/s: 0.00 B/s', text)
         self.assertIn('N/A', text)
         self.assertNotIn('999999999', text)
@@ -417,9 +437,9 @@ class MatrixReportTests(unittest.TestCase):
         sdk = {**baseline, 'paired_deltas': {'cpu_process_pct_total_delta': {'median': 0},
                                           'memory_phys_footprint_bytes_delta': {'median': -1048576}}}
         text = ios_overhead_charts([baseline, sdk, None])
-        self.assertEqual(text.count('<svg'), 1)
-        self.assertIn('sdk_light: 0.00', text)
-        self.assertIn('sdk_light: -1.00', text)
+        self.assertEqual(large_panels(text).count('<svg'), 1)
+        self.assertIn('data-value="0"', text)
+        self.assertIn('data-value="-1"', text)
         self.assertIn('no eligible paired measurements', text)  # Handle deltas remain unavailable.
 
     def test_network_pairs_use_medium_baseline_and_exclude_device_counters(self):
@@ -653,7 +673,8 @@ class MatrixReportTests(unittest.TestCase):
         self.assertIn('C1 baseline</text>', traffic)
         self.assertIn('C2 sdk_light</text>', traffic)
         self.assertNotIn('sample/s</text>', traffic)
-        self.assertNotIn('chart-card-wide', scenario)
+        self.assertIn('chart-card-wide', scenario)
+        self.assertNotIn('min-width:', scenario)
         performance = actual.split('id="section-performance"', 1)[1].split('id="section-comparisons"', 1)[0]
         evidence = actual.split('id="section-evidence"', 1)[1].split('<script', 1)[0]
         self.assertNotIn('id="sdk-traffic-matrix-evidence"', performance)

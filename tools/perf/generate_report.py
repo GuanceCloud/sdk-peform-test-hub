@@ -357,6 +357,13 @@ def table(rows, columns):
 
 
 def generate(path, baseline_path=None, lang="en"):
+    from report_assets.svg_charts import cocos_bar_layout
+    run = read_json(Path(path) / 'run.json')
+    with cocos_bar_layout(run.get('framework') == 'cocos' or run.get('platform') == 'cocos'):
+        return _generate(path, baseline_path, lang)
+
+
+def _generate(path, baseline_path=None, lang="en"):
     data = load_run(path)
     run = data['run']; summary = data['summary']
     from upload_settlement import read_recovery_attempts, settled_v4

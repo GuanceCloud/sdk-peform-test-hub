@@ -15,6 +15,14 @@ pre{background:#f7f8fa;padding:12px;overflow:auto;white-space:pre-wrap;overflow-
 .chart-card{border:1px solid #dadce0;border-radius:8px;padding:14px 14px 10px;background:#fff;overflow-x:auto;min-width:0}.chart-card h4{margin:0 0 8px;font-size:15px}.chart-card svg{min-width:0;width:100%;height:auto;display:block}
 .chart-plot{overflow-x:auto;max-width:100%}
 .chart-card-wide{grid-column:1/-1}
+.chart-grid>.sdk-traffic-charts:has([data-bar-chart]){grid-column:1/-1;min-width:0}
+.chart-card[data-bar-chart]{overflow:visible}
+.bar-chart-layout{container-type:inline-size;min-width:0;width:100%}
+.bar-panels{display:grid;gap:18px}.bar-panels-medium,.bar-panels-small{display:none}
+.bar-panel{min-width:0;break-inside:avoid}.bar-panel svg{display:block;width:100%;height:auto;min-width:0}
+.bar-caption{paint-order:stroke;stroke:#fff;stroke-width:3px;stroke-linejoin:round}
+@container(max-width:880px){.bar-panels-large{display:none}.bar-panels-medium{display:grid}}
+@container(max-width:520px){.bar-panels-medium{display:none}.bar-panels-small{display:grid}}
 .legend{display:flex;flex-wrap:wrap;gap:10px 16px;color:#3c4043;font-size:12px}.legend span{display:inline-flex;align-items:center;gap:6px}.legend i{display:inline-block;width:10px;height:10px;border-radius:50%}
 .chart-note,.muted{color:#5f6368}.chart-note{font-size:12px;line-height:1.5;margin:10px 0 2px}
 .chart-context{font-size:12px;line-height:1.5;margin:0 0 10px}
@@ -36,6 +44,7 @@ section{min-width:0}th{white-space:nowrap}td{font-variant-numeric:tabular-nums}
 @media(max-width:600px){th,td{padding:9px}main{width:100%;min-width:0}.scroll table{min-width:720px}}
 @media(max-width:700px){.environment-grid{grid-template-columns:1fr}.environment-card{padding:15px}}
 @media print{.language-switch,nav{display:none}.scroll{overflow:visible}body{margin:12px}.chart-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.chart-card{break-inside:avoid;overflow:visible}.chart-plot{overflow:visible}.chart-card svg{min-width:0!important}details>*{display:block}}
+@media print{.chart-card[data-bar-chart]{break-inside:auto}.bar-panels-large,.bar-panels-small{display:none!important}.bar-panels-medium{display:grid!important}}
 
 /* Matrix reading layout. Other report entry points retain their existing layout. */
 .matrix-report{display:grid;grid-template-columns:184px minmax(0,1fr);column-gap:32px;line-height:1.55}

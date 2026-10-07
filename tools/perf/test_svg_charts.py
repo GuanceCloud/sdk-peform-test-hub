@@ -1,0 +1,84 @@
+"""Cartesian layout regressions, including preserved Cocos presentation."""
+import copy
+import re
+import unittest
+import xml.etree.ElementTree as ET
+from report_assets.svg_charts import build_grouped_bar_chart, build_traffic_chart, cocos_bar_layout
+
+
+def large_panels(markup):
+    """Select one responsive representation, avoiding hidden duplicate SVGs."""
+    return ''.join(re.findall(r'<div class="bar-panels bar-panels-large">(.*?)</div>\s*<div class="bar-panels bar-panels-medium">', markup, re.S))
+
+
+class BarLayoutTests(unittest.TestCase):
+    def test_every_case_is_retained_in_each_layout_with_one_shared_scale(self):
+        labels = [f'C{i} sdk_light' for i in range(1,13)]
+        series = [{'label':'CPU','color':'#2563eb','values':list(range(12))}]
+        original=copy.deepcopy(series)
+        output=build_grouped_bar_chart('CPU',labels,series,lambda value:f'{value:.2f}%')
+        self.assertNotIn('min-width:',output)
+        self.assertIn('data-bar-chart',output)
+        scales=set()
+        for layout in ('large','medium','small'):
+            block=output.split(f'bar-panels-{layout}">',1)[1].split('</div>\n</div>',1)[0]
+            svgs=[ET.fromstring(s) for s in re.findall(r'<svg.*?</svg>',block,re.S)]
+            values=[rect.attrib['data-value'] for svg in svgs for rect in svg.findall('rect')]
+            self.assertEqual(values,[str(i) for i in range(12)])
+            scales.update((svg.attrib['data-y-min'],svg.attrib['data-y-max']) for svg in svgs)
+            for svg in svgs:
+                self.assertLessEqual(float(svg.attrib['viewBox'].split()[2]),1100)
+                self.assertGreaterEqual(len(svg.findall('line')),4)
+        self.assertEqual(len(scales),1)
+        self.assertEqual(series,original)
+
+    def test_signed_zero_missing_and_inapplicable_channels_are_not_conflated(self):
+        series=[{'label':'Total','color':'#64748b','values':[0,100]},
+                {'label':'Delta','color':'#ea580c','values':[None,-10],'signed':True,'not_applicable':[True,False]},
+                {'label':'Replay','color':'#7c3aed','values':[None,None],'not_applicable':[True,False]}]
+        output=build_traffic_chart('Traffic',['baseline','sdk'],series,lambda v:f'{v:.2f} B','note','B')
+        svg=ET.fromstring(re.search(r'<svg.*?</svg>',large_panels(output),re.S).group())
+        bars=svg.findall('rect')
+        self.assertEqual([(r.attrib['data-case'],r.attrib['data-series'],r.attrib['data-value']) for r in bars],
+                         [('baseline','Total','0'),('sdk','Total','100'),('sdk','Delta','-10')])
+        self.assertLess(float(svg.attrib['data-y-min']),0)
+        self.assertEqual(sum(t.text=='N/A' for t in svg.findall('text')),1)
+
+    def test_missing_cases_keep_axis_slots_without_zero_bars(self):
+        output=build_grouped_bar_chart('Memory',['C1','C2'],[{'label':'PSS','color':'#2563eb','values':[None,None]}],
+                                       lambda v:f'{v:.2f} MiB',show_missing=True,empty_axes=True)
+        panel=large_panels(output)
+        self.assertNotIn('<rect',panel)
+        self.assertEqual(panel.count('>N/A</text>'),2)
+        self.assertIn('>C1</text>',panel)
+        self.assertIn('>C2</text>',panel)
+
+    def test_caption_boxes_stay_inside_the_svg_and_do_not_overlap(self):
+        output=build_grouped_bar_chart('Dense',['C1'],[
+            {'label':f'Channel {i}','color':'#2563eb','values':[100+i*.001],
+             'annotations':['Δ +123.45 MiB']} for i in range(5)],lambda v:f'{v:.2f} KB/s',show_missing=True)
+        for raw in re.findall(r'<svg.*?</svg>',output,re.S):
+            svg=ET.fromstring(raw)
+            width,height=map(float,svg.attrib['viewBox'].split()[2:])
+            captions=[t for t in svg.findall('text') if t.attrib.get('class')=='bar-caption']
+            boxes=[]
+            for text in captions:
+                x,y,size=map(float,(text.attrib['x'],text.attrib['y'],text.attrib['font-size']))
+                extent=sum(size if ord(c)>255 else size*.56 for c in text.text)
+                box=(x-extent/2,y-size,x+extent/2,y+3)
+                self.assertGreaterEqual(box[0],0)
+                self.assertLessEqual(box[2],width)
+                self.assertGreaterEqual(box[1],0)
+                self.assertLessEqual(box[3],height)
+                self.assertFalse(any(box[0]<p[2] and box[2]>p[0] and box[1]<p[3] and box[3]>p[1] for p in boxes))
+                boxes.append(box)
+
+    def test_cocos_retains_existing_geometry_and_context_resets(self):
+        args=('Traffic',[f'C{i}' for i in range(6)],[{'label':'RUM','color':'#0891b2','values':[100]*6}],lambda v:f'{v:.2f} B')
+        with cocos_bar_layout():
+            legacy=build_grouped_bar_chart(*args,show_missing=True)
+        adaptive=build_grouped_bar_chart(*args,show_missing=True)
+        self.assertIn('min-width:',legacy)
+        self.assertNotIn('data-bar-chart',legacy)
+        self.assertNotIn('min-width:',adaptive)
+        self.assertIn('data-bar-chart',adaptive)

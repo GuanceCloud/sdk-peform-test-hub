@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from test_svg_charts import large_panels
 from zipfile import ZipFile
 from xml.etree import ElementTree as ET
 
@@ -537,8 +538,8 @@ class SdkTrafficTests(unittest.TestCase):
                 [{'label': 'TX', 'color': '#0891b2', 'values': [0, 100]},
                  {'label': 'RX', 'color': '#be123c', 'values': [None, None]}],
                 renderer.fmt_bytes, show_missing=True)
-        self.assertEqual(html.count('<rect '), 2)
-        self.assertEqual(html.count('>N/A</text>'), 2)
+        self.assertEqual(large_panels(html).count('<rect '), 2)
+        self.assertEqual(large_panels(html).count('>N/A</text>'), 2)
         self.assertIn('case &lt;1&gt; · TX: 0.00 B', html)
         self.assertIn('RX</span>', html)
         missing = renderer.build_sdk_traffic_charts({'windows': []}, 'zh')
@@ -671,7 +672,10 @@ class SdkTrafficTests(unittest.TestCase):
         self.assertEqual(view['display_chart']['series'][1]['not_applicable'],
                          [True, False, False, True, False])
         html = render_matrix_report(records, 'en')
-        self.assertEqual(html.count('<svg '), 1)
+        plotted_cases = {rect.attrib['data-case']
+                         for raw in re.findall(r'<svg.*?</svg>', large_panels(html), re.S)
+                         for rect in ET.fromstring(raw).findall('rect')}
+        self.assertEqual(plotted_cases, {label.replace('\n', ' ') for label in view['display_chart']['labels']})
         self.assertIn('Total network and SDK HTTP body traffic', html)
         self.assertIn('Network bandwidth comparison', html)
         self.assertNotIn('right axis', html)
@@ -796,9 +800,16 @@ class SdkTrafficTests(unittest.TestCase):
                                                                    'scenario': scenario, 'metrics': metrics}]}})
                 view = matrix_traffic_presentation(records, 'en')
                 html = render_matrix_report(records, 'en')
-                svgs = [part.split('</svg>', 1)[0] for part in html.split('<svg ')[1:]]
-                self.assertEqual(len(svgs), 1)
-                self.assertIn('1.35 MB', svgs[0])
+                active = html if framework == 'cocos' else large_panels(html)
+                svgs = re.findall(r'<svg.*?</svg>', active, re.S)
+                if framework == 'cocos':
+                    self.assertEqual(len(svgs), 1)
+                    self.assertNotIn('data-bar-chart', html)
+                else:
+                    plotted_cases = {rect.attrib['data-case'] for raw in svgs
+                                     for rect in ET.fromstring(raw).findall('rect')}
+                    self.assertEqual(plotted_cases, {label.replace('\n', ' ') for label in view['display_chart']['labels']})
+                self.assertIn('1.35 MB', active)
                 self.assertIn('≥ 232.80 KB', html)
                 self.assertIn('Network bandwidth comparison', html)
                 self.assertNotIn('baseline-r1 · Replay:', svgs[0])
@@ -821,13 +832,13 @@ class SdkTrafficTests(unittest.TestCase):
         self.assertIn('N/A', html)
         self.assertNotIn(' bytes', html)
         bar_x = [float(value) for value in re.findall(
-            r'<rect x="([\d.]+)" y="[\d.]+" width="[\d.]+" height="[\d.]+" rx="2"', html)]
+            r'<rect x="([\d.]+)" y="[\d.]+" width="[\d.]+" height="[\d.]+" rx="2"', large_panels(html))]
         self.assertEqual(len(bar_x), 4)
         self.assertGreaterEqual(min(right - left for left, right in zip(bar_x, bar_x[1:])), 80)
         sdk_only = {**spec, 'series': spec['series'][1:]}
         sdk_x = [float(value) for value in re.findall(
             r'<rect x="([\d.]+)" y="[\d.]+" width="[\d.]+" height="[\d.]+" rx="2"',
-            sdk_traffic_bar(sdk_only))]
+            large_panels(sdk_traffic_bar(sdk_only)))]
         self.assertGreaterEqual(min(right - left for left, right in zip(sdk_x, sdk_x[1:])), 80)
         rate = copy.deepcopy(spec)
         rate['unit'] = 'B/s'

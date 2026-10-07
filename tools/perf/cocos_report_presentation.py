@@ -183,6 +183,12 @@ def frame_timeline_grid(rows):
 
 
 def render_specs(specs):
+    from report_assets.svg_charts import cocos_bar_layout
+    with cocos_bar_layout():
+        return _render_specs(specs)
+
+
+def _render_specs(specs):
     # Keep all three scenario slots even if an entire metric is unavailable.
     charts = []
     for source in specs:

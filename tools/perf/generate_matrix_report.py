@@ -586,11 +586,35 @@ def chart_case_label(index, condition):
     return f'C{index} {condition.get("scenario") or "unknown"}'
 
 
-def traffic_repetition_groups(groups):
+def comparison_group_order(summary):
+    """Keep recorded case identities; adjacency follows verified pair links only."""
+    groups = {group['group_id']: group for group in summary['groups']}
+    run_groups = {run['run_id']: run['group_id'] for run in summary['runs']}
+    references = {}
+    for run in summary['runs']:
+        pair = run.get('pair') or {}
+        baseline = run_groups.get(pair.get('baseline_run_id')) if pair.get('eligible') else None
+        if baseline:
+            references.setdefault(run['group_id'], set()).add(baseline)
+    deferred = {next(iter(baselines)) for baselines in references.values() if len(baselines) == 1}
+    ordered, seen = [], set()
+    for group in summary['groups']:
+        if group['conditions'].get('scenario') == 'baseline' and group['group_id'] in deferred:
+            continue
+        baselines = references.get(group['group_id'], set())
+        for identifier in ([next(iter(baselines))] if len(baselines) == 1 else []) + [group['group_id']]:
+            if identifier in groups and identifier not in seen:
+                ordered.append(groups[identifier])
+                seen.add(identifier)
+    return ordered + [group for group in summary['groups'] if group['group_id'] not in seen]
+
+
+def traffic_repetition_groups(groups, ordered=None):
     """Traffic uses the same configuration boundaries and labels as resource charts."""
-    return [{'group_id': group['group_id'], 'label': chart_case_label(index, group['conditions']),
+    indices = {group['group_id']: index for index, group in enumerate(groups, 1)}
+    return [{'group_id': group['group_id'], 'label': chart_case_label(indices[group['group_id']], group['conditions']),
              'scenario': group['conditions'].get('scenario'), 'run_ids': group['run_ids']}
-            for index, group in enumerate(groups, 1)]
+            for group in (ordered or groups)]
 
 
 def replay_state(condition):
@@ -834,11 +858,23 @@ def ios_timeline_panels(selected, evidence, renderer=None, sample_source='resour
 
 
 def render(summary, paths=(), lang="en"):
+    from report_assets.svg_charts import cocos_bar_layout
+    cocos = any(group['conditions'].get('framework') == 'cocos' or group['conditions'].get('platform') == 'cocos'
+                for group in summary['groups'])
+    with cocos_bar_layout(cocos):
+        return _render(summary, paths, lang)
+
+
+def _render(summary, paths=(), lang="en"):
     if not summary['runs']:
         raise ValueError('No completed runs with usable measurements')
     # Only accepted run identities can supply presentation evidence. Raw samples
     # remain outside the statistical JSON schema and each timeline has its own clock.
     accepted = {row['run_id'] for row in summary['runs']}
+    from report_assets.svg_charts import uses_cocos_bar_layout
+    chart_groups = summary['groups'] if uses_cocos_bar_layout() else comparison_group_order(summary)
+    chart_labels = {group['group_id']: chart_case_label(index, group['conditions'])
+                    for index, group in enumerate(summary['groups'], 1)}
     evidence = {}
     evidence_paths = {}
     for path in paths:
@@ -914,11 +950,11 @@ def render(summary, paths=(), lang="en"):
     traffic_chart = sdk_traffic_matrix_report(completed_traffic,
                                               lang, summary.get('traffic_case_order'), part='chart',
                                               case_labels=traffic_labels, baseline_pairs=traffic_pairs,
-                                              repetition_groups=traffic_repetition_groups(summary['groups']))
+                                              repetition_groups=traffic_repetition_groups(summary['groups'],chart_groups))
     traffic_summary = sdk_traffic_matrix_report(completed_traffic,
                                               lang, summary.get('traffic_case_order'), part='table',
                                               case_labels=traffic_labels, baseline_pairs=traffic_pairs,
-                                              repetition_groups=traffic_repetition_groups(summary['groups']))
+                                              repetition_groups=traffic_repetition_groups(summary['groups'],chart_groups))
     traffic_table = sdk_traffic_matrix_report(completed_traffic,
                                               lang, summary.get('traffic_case_order'), part='table',
                                               case_labels=traffic_labels, baseline_pairs=traffic_pairs)
@@ -950,8 +986,8 @@ def render(summary, paths=(), lang="en"):
         labels = [f'{identifier} {name}' if identifier else name
                   for name, identifier in zip(SCENARIOS, panel['identifiers'])]
         comparison_panels.append((labels, panel['selected'], cocos_heading(panel)))
-    other = [(chart_case_label(index, group['conditions']), group)
-             for index, group in enumerate(summary['groups'], 1)
+    other = [(chart_labels[group['group_id']], group)
+             for group in chart_groups
              if group['conditions'].get('platform') not in ('ios', 'cocos')]
     batches = [other[start:start + 8] for start in range(0, len(other), 8)]
     for batch in batches:

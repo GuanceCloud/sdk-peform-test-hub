@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 import tempfile
 import unittest
+from test_svg_charts import large_panels
 
 from generate_report import generate, load_run
 from generate_matrix_report import summarize, render
@@ -123,7 +124,7 @@ class ReportDetailTests(unittest.TestCase):
             {'cpu_process_pct_total': 26.9, 'cpu_process_pct_single_core': 107.6}],
             paired_metrics=[{}, {'cpu_process_pct_total_delta': 18.2,
                                   'cpu_process_pct_single_core_delta': 72.8}])
-        self.assertEqual(chart.count('aria-label="Process CPU by denominator"'), 1)
+        self.assertEqual(large_panels(chart).count('aria-label="Process CPU by denominator"'), 1)
         self.assertIn('class="chart-card chart-card-wide"', chart)
         self.assertIn('All active cores', chart)
         self.assertIn('One core', chart)
@@ -275,7 +276,7 @@ class ReportDetailTests(unittest.TestCase):
         self.assertIn('19.7', html)
         self.assertIn('light 20 sample/s', html)
         self.assertIn('N/A — no recorded values for this chart.', html)
-        self.assertEqual(html.count('class="chart-card"'), 6)
+        self.assertEqual(html.count('<h4>'), 6)
 
     def test_disk_observation_boundaries_and_missing_endpoint(self):
         rows = [{'phase': 'warmup', 'elapsed_ms': 0, 'disk_run_dir_bytes': 999},

@@ -3,6 +3,7 @@ import html
 import json
 from pathlib import Path
 from report_presentation import finite, chart_number, traffic_byte_label, CPU_KEYS, cpu_window_rows, chart_unit
+from report_assets.svg_charts import build_grouped_bar_chart, uses_cocos_bar_layout
 
 CHARTS = json.loads(Path(__file__).with_name('ios_report_charts.json').read_text())
 SCENARIOS = ('baseline', 'sdk_light', 'sdk_medium')
@@ -20,6 +21,9 @@ def axis(value, unit):
 
 def chart(spec, rows, timeline=False):
     """Keep missing series and chart slots; never draw across a run boundary."""
+    if not timeline and uses_cocos_bar_layout():
+        from report_assets.cocos_bar_charts import build_host_chart
+        return build_host_chart(spec, rows)
     esc = lambda value: html.escape(str(value), quote=True)
     series, unit = spec['series'], spec['unit']
     cpu = timeline and all(item['key'] in CPU_KEYS for item in series)
@@ -41,6 +45,12 @@ def chart(spec, rows, timeline=False):
     unit, factor = chart_unit(unit, numbers) if unit in ('storage_bytes', ' MiB') else (unit, 1)
     series = [{**item, 'scale': item['scale'] * factor} for item in series]
     numbers = [value * factor for value in numbers]
+    if not timeline:
+        projected = [{**item, 'values': [row[item['key']] * item['scale']
+                      if finite(row.get(item['key'])) else None for row in rows]} for item in series]
+        formatter = (lambda value: traffic_byte_label(value, unit.endswith('/s'))) if unit in (' B', ' B/s') else (lambda value: chart_number(value, unit))
+        return build_grouped_bar_chart(spec['title'], [row['chart_id'] for row in rows],
+                                       projected, formatter, spec['note'], show_missing=True, wide=True, empty_axes=True)
     low, high = min([0] + numbers), max([0] + numbers)
     if low == high:
         high = low + 1
@@ -49,14 +59,14 @@ def chart(spec, rows, timeline=False):
     if low < 0:
         low -= padding
     left, top, height = (72, 34, 222) if timeline else (76, 38, 214)
-    canvas_width = 640 if timeline else max(640, len(rows) * 190)
+    canvas_width = 640
     width = canvas_width - left - 24
     max_time = max([1] + [r['segment_end_ms'] for r in rows if finite(r.get('segment_end_ms'))])
     ypos = lambda value: top + height - (value - low) / (high - low) * height
     out = [f'<div class="chart-card"><h4>{esc(spec["title"])}</h4>',
            '<div class="chart-plot">',
            f'<svg viewBox="0 0 {canvas_width} {300 if timeline else 330}" role="img" aria-label="{esc(spec["title"])}"'
-           + (f' style="min-width:{canvas_width}px"' if canvas_width > 640 else '') + '>']
+           + '>']
     if timeline:
         seen = set()
         for row in rows:

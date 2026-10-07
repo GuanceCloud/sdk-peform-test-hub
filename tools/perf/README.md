@@ -31,6 +31,25 @@ Chart axes, legends and point tooltips use the selected display unit. Traffic
 retains decimal units and `/s` for rates. Raw byte values, metric identifiers,
 statistics and assessment thresholds remain unchanged.
 
+## Cartesian bar layout
+
+The shared native Android/iOS HTML single-run and matrix generators place bar
+comparisons across the full report width. Every panel retains X/Y axes, readable
+ticks, case labels and numeric captions. Dense comparisons and narrower containers
+use vertically stacked panels with one shared Y range; no case requires a
+horizontal plot scrollbar. Responsive SVG representations are selected by the
+chart container's width. CPU denominators, signed baseline differences, partial
+subtotals and missing observations retain their existing meaning. Validated
+baseline links place matching matrix groups next to each other while preserving
+case IDs and the normalized summary order.
+
+`report_assets/svg_charts.py` owns this layout and `report_assets/report.css` owns
+responsive/print selection. Cocos retains its existing geometry through the
+explicit `cocos_bar_layout` context and `report_assets/cocos_bar_charts.py` until
+its separate redesign. Native in-app renderers and Word pagination are outside
+this HTML layout change. Regenerate into a new ignored output directory to update
+a retained report; saved reports and raw evidence are not modified.
+
 ## Diagnostic network timeline semantics
 
 Retained diagnostic or historical network-rate timelines use the same
@@ -523,7 +542,8 @@ links open the corresponding evidence group, including when following a direct
 fragment URL. These presentation changes do not change the normalized JSON or Word
 calculations. The same layout applies to Android, iOS and Cocos matrix HTML; other
 report entry points keep their existing presentation.
-Print layouts also use two columns. Regenerate HTML from retained inputs to
+Print retains two columns for timelines and legacy Cocos plots; native bar
+comparisons span the full width. Regenerate HTML from retained inputs to
 update existing reports.
 These layouts and labels are implemented in the maintained shared generators,
 not in a saved HTML file. Android, native iOS, and Cocos matrix runs invoke

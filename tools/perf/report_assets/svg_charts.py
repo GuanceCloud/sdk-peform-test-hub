@@ -1,6 +1,24 @@
 """Shared offline SVG chart and metric-card primitives."""
 import html
 import math
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+_cocos_layout = ContextVar('cocos_bar_layout', default=False)
+
+
+def uses_cocos_bar_layout():
+    return _cocos_layout.get()
+
+
+@contextmanager
+def cocos_bar_layout(enabled=True):
+    """Keep deferred Cocos styling isolated from native report improvements."""
+    token = _cocos_layout.set(enabled)
+    try:
+        yield
+    finally:
+        _cocos_layout.reset(token)
 
 def numeric_value(row, key, scale=1.0):
     if isinstance(row.get(key), bool):
@@ -199,197 +217,171 @@ def as_float(value, default=None):
     return result if math.isfinite(result) else default
 
 
-def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_missing=False, wide=False):
-    prepared = []
-    all_values = []
-    for item in series:
-        values = []
-        for raw in item.get("values", []):
-            value = as_float(raw)
-            values.append(value)
-            if value is not None:
-                all_values.append(value)
-        if show_missing or any(value is not None for value in values):
-            prepared.append({**item, "values": values})
-    if not labels or not prepared or not all_values:
-        if show_missing:
-            return (f'<div class="chart-card"><h4>{html.escape(title)}</h4><p>N/A</p>'
-                    f'<p class="chart-note">{html.escape(note)}</p></div>')
-        return ""
+def _bar_scale(values):
+    """Readable Cartesian ticks; plotting bounds do not change observations."""
+    low, high = min(0, min(values)), max(0, max(values))
+    if low == high:
+        high = low + 1
+    span = high - low or 1
+    step = span / 4
+    power = 10 ** math.floor(math.log10(step))
+    step = next(value for value in (1, 2, 2.5, 5, 10) if value * power >= step) * power
+    lower = math.floor(low / step) * step
+    upper = math.ceil(high / step) * step
+    if upper == lower:
+        upper = lower + step
+    return lower, upper, [lower + index * step for index in range(round((upper - lower) / step) + 1)]
 
-    # Compact charts fit a half-width card. Dense groups retain enough room for
-    # labels and scroll only the plot, leaving its heading and legend visible.
-    slot_width = max(320, len(prepared) * 100) if show_missing and len(prepared) >= 3 else 190 if show_missing else 260 if wide else 160
-    width = max(840 if wide else 640, len(labels) * slot_width)
-    height = 330
-    left = 76
-    right = 24
-    top = 38
-    bottom = 78
+
+def _bar_text_width(value, size):
+    return sum(size if ord(char) > 255 else size * .56 for char in str(value))
+
+
+def _bar_caption(value, formatter, formatted):
+    if value is None:
+        return 'N/A'
+    if formatted:
+        return formatter(value)
+    return (f'{value:.3g}' if abs(value) >= 10000 or 0 < abs(value) < .01
+            else f'{value:.2f}'.rstrip('0').rstrip('.'))
+
+
+def _bar_panel(title, labels, prepared, formatter, formatted, indices, width, bounds, axis_label):
+    lower, upper, ticks = bounds
+    left = max(76, min(160, max(_bar_text_width(formatter(value), 12) for value in ticks) + 18))
+    right, top, plot_height = 24, 76, 250
+    label_lines = max(len(str(labels[index]).split('\n')) for index in indices)
+    height = top + plot_height + max(72, label_lines * 16 + 38)
     plot_width = width - left - right
-    plot_height = height - top - bottom
-    y_min = min(0, min(all_values))
-    y_max = max(all_values)
-    if y_max <= y_min:
-        y_max = y_min + 1
-    padding = (y_max - y_min) * 0.08
-    y_max += padding
-    if y_min < 0:
-        y_min -= padding
-
-    def y_pos(value):
-        return top + plot_height - (value - y_min) / (y_max - y_min) * plot_height
-
-    parts = [
-        '<div class="chart-card chart-card-wide">' if wide else '<div class="chart-card">',
-        f'<h4>{html.escape(title)}</h4>',
-        '<div class="chart-plot">',
-        f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(title)}"'
-        + f' style="max-width:{width}px;margin-inline:auto;'
-        + (f'min-width:{width}px;' if width > 640 else '') + '">',
-    ]
-    for i in range(5):
-        value = y_min + (y_max - y_min) * i / 4
+    bottom = top + plot_height
+    y_pos = lambda value: bottom - (value - lower) / (upper - lower) * plot_height
+    zero = y_pos(0)
+    parts = [f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(title)}" '
+             f'data-y-min="{lower:g}" data-y-max="{upper:g}">']
+    if axis_label:
+        parts.append(svg_text(left, 20, axis_label, size=12, color='#475569'))
+    for value in ticks:
         y = y_pos(value)
-        parts.append(f'<line x1="{left}" y1="{y:.1f}" x2="{width - right}" y2="{y:.1f}" stroke="#edf0f3" stroke-width="1"/>')
-        parts.append(svg_text(left - 8, y + 4, y_formatter(value), anchor="end"))
+        parts.append(f'<line x1="{left:.1f}" y1="{y:.1f}" x2="{width-right}" y2="{y:.1f}" stroke="#e5ebf2"/>')
+        parts.append(f'<line x1="{left-5:.1f}" y1="{y:.1f}" x2="{left:.1f}" y2="{y:.1f}" stroke="#94a3b8"/>')
+        parts.append(svg_text(left - 10, y + 4, formatter(value), size=12, anchor='end'))
+    parts += [f'<line x1="{left:.1f}" y1="{top}" x2="{left:.1f}" y2="{bottom}" stroke="#94a3b8"/>',
+              f'<line x1="{left:.1f}" y1="{bottom}" x2="{width-right}" y2="{bottom}" stroke="#94a3b8"/>']
+    if lower < 0 < upper:
+        parts.append(f'<line x1="{left:.1f}" y1="{zero:.1f}" x2="{width-right}" y2="{zero:.1f}" stroke="#94a3b8"/>')
+    occupied = []
 
-    zero_y = y_pos(0)
-    parts.append(f'<line x1="{left}" y1="{zero_y:.1f}" x2="{width - right}" y2="{zero_y:.1f}" stroke="#c9ced6" stroke-width="1"/>')
-    parts.append(f'<line x1="{left}" y1="{top}" x2="{left}" y2="{top + plot_height}" stroke="#c9ced6" stroke-width="1"/>')
+    def caption(x, y, value, size=11, color='#475569'):
+        # Stagger colliding captions, retaining every value and its bar anchor.
+        extent = _bar_text_width(value, size)
+        x = max(left + extent / 2 + 2, min(width - right - extent / 2 - 2, x))
+        origin_y = y
+        for attempt in range(32):
+            y = max(14, min(bottom + 13, origin_y - attempt * (size + 5)))
+            box = (x - extent / 2, y - size, x + extent / 2, y + 3)
+            if not any(box[0] < other[2] + 3 and box[2] > other[0] - 3
+                       and box[1] < other[3] + 2 and box[3] > other[1] - 2 for other in occupied):
+                break
+        occupied.append(box)
+        if abs(origin_y - y) > 2:
+            parts.append(f'<line x1="{x:.1f}" y1="{origin_y+2:.1f}" x2="{x:.1f}" y2="{y+4:.1f}" stroke="#cbd5e1"/>')
+        rendered = svg_text(x, y, value, size=size, color=color, anchor='middle')
+        parts.append(rendered.replace('<text ', '<text class="bar-caption" ', 1))
+        return y
 
-    group_width = plot_width / len(labels)
-    bar_gap = 44 if show_missing and len(prepared) >= 3 else 40 if wide else 6
-    bar_width = max(5, min(42 if show_missing else 30, (group_width - 18) / len(prepared) - bar_gap))
-    total_bar_width = len(prepared) * bar_width + (len(prepared) - 1) * bar_gap
-
-    for label_index, label in enumerate(labels):
-        group_left = left + label_index * group_width + (group_width - total_bar_width) / 2
-        center_x = left + label_index * group_width + group_width / 2
-        for line_index, line in enumerate(str(label).split("\n")):
-            parts.append(svg_text(center_x, top + plot_height + 20 + line_index*13, line, size=10, color="#3c4043", anchor="middle"))
-        for series_index, item in enumerate(prepared):
-            value = item["values"][label_index] if label_index < len(item["values"]) else None
-            x = group_left + series_index * (bar_width + bar_gap)
+    slot = plot_width / len(indices)
+    for position, index in enumerate(indices):
+        center = left + (position + .5) * slot
+        applicable = [item for item in prepared
+                      if not (index < len(item.get('not_applicable', [])) and item['not_applicable'][index])]
+        gap = max(8, min(60, (slot-24)/max(1,len(applicable))-34))
+        bar_width = max(4, min(34, (slot - 26 - max(0, len(applicable)-1)*gap) / max(1, len(applicable))))
+        total_width = len(applicable)*bar_width + max(0, len(applicable)-1)*gap
+        parts.append(f'<line x1="{center:.1f}" y1="{bottom}" x2="{center:.1f}" y2="{bottom+5}" stroke="#94a3b8"/>')
+        for line_index, line in enumerate(str(labels[index]).split('\n')):
+            parts.append(svg_text(center, bottom + 25 + line_index*16, line, size=12, color='#334155', anchor='middle'))
+        for series_index, item in enumerate(applicable):
+            x = center - total_width/2 + series_index*(bar_width+gap)
+            value = item['values'][index] if index < len(item['values']) else None
+            annotations, partial = item.get('annotations', []), item.get('partial', [])
+            annotation = annotations[index] if index < len(annotations) else None
+            prefix = ('≥ ' if index < len(partial) and partial[index] else
+                      '+' if item.get('signed') and value is not None and value > 0 else '')
             if value is None:
-                parts.append(svg_text(x + bar_width / 2, zero_y - 7, "N/A", size=9, anchor="middle"))
+                caption(x+bar_width/2, zero-9, 'N/A')
                 continue
-            y = y_pos(max(value, 0))
-            zero = y_pos(0)
-            height_px = abs(zero - y_pos(value))
-            if height_px < 1:
-                height_px = 1
-            if value < 0:
-                y = zero
-            partial = item.get('partial', [])
-            value_text = ('≥ ' if label_index < len(partial) and partial[label_index] else '') + y_formatter(value)
-            annotations = item.get('annotations', [])
-            annotation = annotations[label_index] if label_index < len(annotations) else None
-            tooltip = f'{label} · {item["label"]}: {value_text}'
+            y = min(zero, y_pos(value))
+            bar_height = max(1, abs(zero-y_pos(value)))
+            value_text = prefix + formatter(value)
+            tooltip = f'{labels[index]} · {item["label"]}: {value_text}' + (f' · {annotation}' if annotation else '')
+            parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_width:.1f}" height="{bar_height:.1f}" rx="2" '
+                         f'fill="{item["color"]}" data-case="{html.escape(str(labels[index]))}" '
+                         f'data-series="{html.escape(item["label"])}" data-value="{value:g}"><title>{html.escape(tooltip)}</title></rect>')
+            caption_y = caption(x+bar_width/2, y-9 if value >= 0 else y+bar_height+14,
+                                prefix + _bar_caption(value, formatter, formatted))
             if annotation:
-                tooltip += f' · {annotation}'
-            parts.append(
-                f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_width:.1f}" height="{height_px:.1f}" '
-                f'rx="2" fill="{item["color"]}"><title>{html.escape(tooltip)}</title></rect>'
-            )
-            if show_missing:
-                caption = value_text
-            else:
-                caption = f"{value:.3g}" if abs(value) >= 10000 or 0 < abs(value) < 0.01 else f"{value:.2f}".rstrip("0").rstrip(".")
-                if label_index < len(partial) and partial[label_index]:
-                    caption = '≥ ' + caption
-            parts.append(svg_text(x + bar_width / 2, y - 7 if value >= 0 else y + height_px + 12,
-                                  caption, size=11 if show_missing else 9, anchor="middle"))
-            if annotation:
-                parts.append(svg_text(x + bar_width / 2, y - 21 if value >= 0 else y + height_px + 26,
-                                      annotation, size=10, color="#ea580c", anchor="middle"))
+                caption(x+bar_width/2, caption_y-16, annotation, size=10, color='#ea580c')
+    return '\n'.join(parts) + '\n</svg>'
 
-    parts.append("</svg></div>")
-    parts.append('<div class="legend">')
+
+def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_missing=False, wide=False,
+                            axis_label=None, empty_axes=False):
+    """Full-width bars; dense or narrow layouts use vertically stacked axes."""
+    if uses_cocos_bar_layout():
+        from report_assets.cocos_bar_charts import build_grouped_bar_chart as preserved
+        return preserved(title, labels, series, y_formatter, note, show_missing, wide)
+    prepared, known = [], []
+    for item in series:
+        values = [as_float(value) for value in item.get('values', [])]
+        applicable = [value for index, value in enumerate(values) if value is not None
+                      and not (index < len(item.get('not_applicable', [])) and item['not_applicable'][index])]
+        if show_missing or applicable:
+            prepared.append({**item, 'values': values})
+            known.extend(applicable)
+    if not labels or not prepared or (not known and not empty_axes):
+        if show_missing:
+            return (f'<div class="chart-card chart-card-wide"><h4>{html.escape(title)}</h4><p>N/A</p>'
+                    + (f'<p class="chart-note">{html.escape(note)}</p>' if note else '') + '</div>')
+        return ''
+    bounds = _bar_scale(known or [0])
+    caption_length = max(len(_bar_caption(value, y_formatter, show_missing))
+                         for item in prepared for value in item['values'])
+    longest_label = max(max(len(line) for line in str(label).split('\n')) for label in labels)
+    slot = max(100, longest_label*6+18, len(prepared)*(caption_length*5+10)+18)
+    parts = ['<div class="chart-card chart-card-wide" data-bar-chart>',
+             f'<h4>{html.escape(title)}</h4>', '<div class="bar-chart-layout">']
+    for layout, width in (('large', 1100), ('medium', 720), ('small', 360)):
+        per_panel = min(6, max(1, (width-116)//slot))
+        if per_panel > 1 and per_panel < len(labels):
+            per_panel -= per_panel % 2
+        parts.append(f'<div class="bar-panels bar-panels-{layout}">')
+        for start in range(0, len(labels), per_panel):
+            indices = list(range(start, min(len(labels), start+per_panel)))
+            parts.append('<div class="bar-panel">' + _bar_panel(title, labels, prepared, y_formatter,
+                         show_missing, indices, width, bounds, axis_label) + '</div>')
+        parts.append('</div>')
+    parts.append('</div><div class="legend">')
     for item in prepared:
-        parts.append(
-            f'<span><i style="background:{item["color"]}"></i>'
-            f'{html.escape(item["label"])}</span>'
-        )
-    parts.append("</div>")
+        parts.append(f'<span><i style="background:{item["color"]}"></i>{html.escape(item["label"])}</span>')
+    parts.append('</div>')
     if note:
         parts.append(f'<p class="chart-note">{html.escape(note)}</p>')
-    parts.append("</div>")
-    return "\n".join(parts)
+    parts.append('</div>')
+    return '\n'.join(parts)
 
 
 def build_traffic_chart(title, labels, series, byte_formatter, note, axis_label):
-    """UID, paired UID deltas and SDK body bytes share one signed byte scale."""
-    if not labels or not series:
-        return ""
-    width = max(640, len(labels) * 300)
-    height, left, right, top, bottom = 350, 76, 24, 42, 94
-    plot_width = width - left - right
-    plot_height = height - top - bottom
-    values = [[as_float(raw) if item.get('signed') else numeric_value({'value': raw}, 'value')
-               for raw in item.get('values', [])]
-              for item in series]
-    known = [value for group in values for value in group if value is not None]
-    if not known:
-        return (f'<div class="chart-card"><h4>{html.escape(title)}</h4><p>N/A</p>'
-                f'<p class="chart-note">{html.escape(note)}</p></div>')
-    lower = min(0, min(known)) * 1.08
-    upper = max(0, max(known)) * 1.08
-    if upper == lower:
-        upper = lower + 1
-
-    def y_pos(value):
-        return top + plot_height - (value - lower) / (upper - lower) * plot_height
-
-    zero_y = y_pos(0)
-    parts = ['<div class="chart-card">', f'<h4>{html.escape(title)}</h4>',
-             '<div class="chart-plot">',
-             f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{html.escape(title)}"'
-             + f' style="max-width:{width}px;margin-inline:auto;'
-             + (f'min-width:{width}px;' if width > 640 else '') + '">',
-             svg_text(left, 22, axis_label, size=10, color="#475569")]
-    for tick in range(5):
-        value = lower + (upper - lower) * tick / 4
-        y = y_pos(value)
-        parts.append(f'<line x1="{left}" y1="{y:.1f}" x2="{width-right}" y2="{y:.1f}" stroke="#edf0f3"/>')
-        parts.append(svg_text(left - 7, y + 4, byte_formatter(value), anchor="end"))
-    parts.append(f'<line x1="{left}" y1="{top}" x2="{left}" y2="{top+plot_height}" stroke="#c9ced6"/>')
-    parts.append(f'<line x1="{left}" y1="{zero_y:.1f}" x2="{width-right}" y2="{zero_y:.1f}" stroke="#c9ced6"/>')
-
-    group_width = plot_width / len(labels)
-    bar_width, bar_gap = 24, 30
-    for label_index, label in enumerate(labels):
-        center = left + (label_index + .5) * group_width
-        applicable = [(item, values[index][label_index] if label_index < len(values[index]) else None)
-                      for index, item in enumerate(series)
-                      if not (label_index < len(item.get('not_applicable', []))
-                              and item['not_applicable'][label_index])]
-        total_width = len(applicable) * bar_width + max(0, len(applicable) - 1) * bar_gap
-        start = center - total_width / 2
-        for line_index, line in enumerate(str(label).split('\n')):
-            parts.append(svg_text(center, top + plot_height + 20 + line_index * 13, line,
-                                  size=10, color="#3c4043", anchor="middle"))
-        for item_index, (item, value) in enumerate(applicable):
-            x = start + item_index * (bar_width + bar_gap)
-            if value is None:
-                parts.append(svg_text(x + bar_width / 2, zero_y - 7, 'N/A', size=9, anchor='middle'))
-                continue
-            y = y_pos(max(value, 0))
-            bar_height = abs(zero_y - y_pos(value))
-            partial = item.get('partial', [])
-            prefix = ('≥ ' if label_index < len(partial) and partial[label_index] else
-                      '+' if item.get('signed') and value > 0 else '')
-            caption = prefix + byte_formatter(value)
-            parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{bar_width}" height="{max(1, bar_height):.1f}" '
-                         f'rx="2" fill="{item["color"]}"><title>'
-                         + html.escape(f'{label} · {item["label"]}: {caption}') + '</title></rect>')
-            parts.append(svg_text(x + bar_width / 2, y - 7 if value >= 0 else y + bar_height + 12,
-                                  caption, size=10, anchor='middle'))
-    parts.extend(['</svg></div>', '<div class="legend">'])
+    """Reuse Cartesian bars, preserving signed deltas and channel applicability."""
+    if uses_cocos_bar_layout():
+        from report_assets.cocos_bar_charts import build_traffic_chart as preserved
+        return preserved(title, labels, series, byte_formatter, note, axis_label)
+    cleaned = []
     for item in series:
-        parts.append(f'<span><i style="background:{item["color"]}"></i>{html.escape(item["label"])}</span>')
-    parts.extend(['</div>', f'<p class="chart-note">{html.escape(note)}</p>', '</div>'])
-    return '\n'.join(parts)
+        values = [as_float(value) if item.get('signed') else numeric_value({'value':value}, 'value')
+                  for value in item.get('values', [])]
+        cleaned.append({**item, 'values':values})
+    return build_grouped_bar_chart(title, labels, cleaned, byte_formatter, note,
+                                   show_missing=True, wide=True, axis_label=axis_label)
 
 
 def metric_card(label, value, detail=""):
