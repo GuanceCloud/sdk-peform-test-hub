@@ -1,5 +1,6 @@
 {
   "platform": "android",
+  "scenario_workload": {"kind": "legacy"},
   "workload": {
     "duration_seconds": 60,
     "warmup_seconds": 10,

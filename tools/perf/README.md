@@ -1,5 +1,15 @@
 # Shared performance runner
 
+Android's versioned [browsing profile](../../android/configs/native-browsing.json)
+selects scripted Light and 50 mixed samples/s Medium with identical UI cadence.
+Use the [Android workload guide](../../android/README.md#scripted-browsing-and-mixed-input-workloads)
+for budgets, baseline selection and fixed-size, distinct-pixel network images.
+These images use the existing controlled workload fixture, not a new SDK intake
+endpoint or credential. Rate overrides unsupported by a script fail before device
+operations. Shared `scripted_budget_v1` assessment uses planned steps/duration and
+the minimum per-operation completion ratio; historical constant-rate assessment
+is unchanged. HTML/Word consume the same normalized budget/image evidence.
+
 ## Selecting the report entry point
 
 Use maintained shared generators for current reports; treat saved HTML/DOCX as

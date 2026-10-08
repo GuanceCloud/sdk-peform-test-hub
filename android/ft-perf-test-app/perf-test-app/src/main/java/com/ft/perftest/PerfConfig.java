@@ -48,6 +48,8 @@ class PerfConfig {
     int uploadSoftSeconds = 120, uploadStepSeconds = 30, uploadHardSeconds = 300;
     int uploadSampleSeconds = 1, uploadEmptySamples = 3;
     String scenario = "all";
+    String workloadKind = "legacy";
+    boolean browsing() { return "browsing_v2".equals(workloadKind); }
 
     static PerfConfig load(Context context, Intent intent) {
         PerfConfig config = new PerfConfig();
@@ -79,6 +81,9 @@ class PerfConfig {
             config.mediumRatePerSecond = sp.getInt("mediumRatePerSecond", config.mediumRatePerSecond);
             config.threadCount = sp.getInt("threadCount", config.threadCount);
             config.scenario = sp.getString("scenario", config.scenario);
+            config.workloadKind = sp.getString("workloadKind", config.workloadKind);
+            // Upgrade the saved UI selection only; automated v1 requests remain unsupported.
+            if ("browsing_v1".equals(config.workloadKind)) config.workloadKind = "browsing_v2";
         }
         config.applyIntent(intent);
         if (autoRun) {
@@ -116,6 +121,7 @@ class PerfConfig {
                 .putInt("mediumRatePerSecond", mediumRatePerSecond)
                 .putInt("threadCount", threadCount)
                 .putString("scenario", scenario)
+                .putString("workloadKind", workloadKind)
                 .apply();
     }
 
@@ -150,6 +156,7 @@ class PerfConfig {
             targetSimulator = intent.getBooleanExtra("target_simulator", false);
         }
         if ("single".equals(mode) && !intent.hasExtra("scenario")) scenario = "sdk_light";
+        if (intent.hasExtra("workload_kind")) workloadKind = intent.getStringExtra("workload_kind");
         repetitions = getIntExtra(intent, "repetitions", repetitions);
         cooldownSeconds = getIntExtra(intent, "cooldown_seconds", cooldownSeconds);
         baselineRatePerSecond = getIntExtra(intent, "baseline_rate_per_second", baselineRatePerSecond);
@@ -198,6 +205,11 @@ class PerfConfig {
     }
 
     void validateAutomatedRun() {
+        if (!"legacy".equals(workloadKind) && !browsing()) throw new IllegalArgumentException("Unknown workload kind");
+        if (browsing() && (lightRatePerSecond != 1 || mediumRatePerSecond < 2
+                || durationSeconds % 60 != 0 || warmupSeconds != 0 && warmupSeconds != 60
+                || baselineRatePerSecond != 1 && baselineRatePerSecond != mediumRatePerSecond))
+            throw new IllegalArgumentException("Browsing requires complete cycles, light baseline=1 and a distinct medium rate");
         if (uploadSoftSeconds < 1 || uploadStepSeconds < 1 || uploadHardSeconds < uploadSoftSeconds
                 || uploadHardSeconds > 7200 || uploadSampleSeconds < 1 || uploadSampleSeconds > 10
                 || uploadEmptySamples < 2 || uploadEmptySamples > 10)
@@ -284,6 +296,7 @@ class PerfConfig {
         json.put("thread_count", threadCount);
         json.put("allow_destructive", allowDestructive);
         json.put("scenario", scenario);
+        json.put("scenario_workload", new JSONObject().put("kind", workloadKind));
         json.put("mode", mode);
         json.put("repetitions", repetitions);
         json.put("cooldown_seconds", cooldownSeconds);
@@ -305,7 +318,8 @@ class PerfConfig {
                 + ", autoSync=" + autoSync
                 + ", HTTP=" + (isBlank(httpRequestUrl) ? "empty" : "configured")
                 + ", duration=" + durationSeconds + "s"
-                + ", rates=" + lightRatePerSecond + "/" + mediumRatePerSecond + "/s"
+                + (browsing() ? ", Light=browsing script, Medium=" + mediumRatePerSecond + " mixed samples/s"
+                             : ", rates=" + lightRatePerSecond + "/" + mediumRatePerSecond + "/s")
                 + ", threads=" + threadCount;
     }
 

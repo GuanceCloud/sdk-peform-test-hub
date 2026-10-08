@@ -213,6 +213,98 @@ reverse mapping. SDK endpoints continue to come from the supplied environment.
 
 ### Normal-use reference and sustained stress with SQLite
 
+### Scripted browsing and mixed-input workloads
+
+Use [native-browsing.json](configs/native-browsing.json) for the versioned
+`android-native-browsing-v2` workload. This is a synthetic active-browsing reference,
+not a measured production-user distribution. Native Android is implemented;
+this profile cannot be applied to native iOS or Cocos.
+
+Both tiers execute the same 60-second list/detail/list UI script, including eight
+scroll operations, thirteen business actions, three page entries and reading pauses.
+Light has 30 meaningful scheduled steps per cycle, producing 23 business logs
+and four HTTP requests. Two of those requests download and display network PNG
+images in real ImageViews. No synthetic errors are generated. Medium defaults
+to **50 mixed samples/s total across producers**: each sample prepares a 256-byte
+log message, an Action and one HTTP request. Browsing actions/logs/requests occupy
+the corresponding mixed samples instead of adding another stream. Business and
+synthetic Actions are counted separately; Medium does not increase UI cadence.
+SDK module switches do not remove business HTTP or image work from either baseline.
+Automatic user-action/view tracking is disabled for this workload because the
+script explicitly emits those calls; automatic HTTP resource/Trace collection remains.
+
+Ordinary workload HTTP responses have exactly 32,768 body bytes. The two network
+images each have exactly 16,384 body bytes and remain 128x64 PNGs, using an
+indexed color palette and a padding chunk; their actual decoded pixels vary by paired
+run identity, phase, cycle and page. This prevents identical input images from
+silently selecting a deduplication/cache case. It does not disable or certify the
+SDK/server's caching implementation. Baseline and linked SDK runs use identical
+paired image content; independent rounds and warmup/measured phases use different
+content. Responses send `Cache-Control: no-store`; the app uses no HTTP cache.
+`network-images.jsonl` records body and decoded ARGB-pixel SHA-256, uniqueness,
+decoding and display status without URLs or pixels. A repeated body or pixel hash
+within the run (including warmup) fails that image sample/budget instead of silently
+accepting a cache-hit workload. Distinct hashes are preserved in fixture evidence. Network image
+size is not the size of the SDK's encoded Replay asset. The workload explicitly
+selects Replay `ImagePrivacy.MASK_NONE` for synthetic test images, retaining text
+and touch privacy defaults; applied configuration records its public readback.
+Image display alone does not prove Replay asset recording or upload.
+
+The profile uses 60-second warmup, 180-second measurement, three repetitions,
+two producer threads, SQLite storage, compression, all four SDK modules and
+100% Log/Trace sampling; SDK debug logging is off. Compare produces 12 sequential
+cases with rate-matched SDK-off baselines. Reuse one existing device, run with one
+build/test worker, and record thermal conditions. Preserved storage and Debug
+results retain their exploratory limitations; use a Release APK on a physical
+device for representative observations. Upload settlement/preservation gates
+remain in effect; do not delete retained SDK queues.
+
+```sh
+set -a
+source .env.android.local
+set +a
+python3 tools/perf/run.py --platform android --framework native \
+  --target device --device "$DEVICE_SERIAL" --mode compare --tiers light medium \
+  --profile android/configs/native-browsing.json \
+  --output perf-results/android/browsing-comparison
+```
+
+Use a new output directory for each campaign. The Android adapter serves a bounded
+loopback fixture (at most 16 connection workers, 5-second idle timeout) over ADB
+reverse for single/compare browsing runs; it never
+replaces SDK intake endpoints. `--medium-rate` preserves total-rate semantics.
+For interactive inspection, a host `--mode single` run accepts `--keep-app-open`:
+the completed scene stays visible after export and upload settlement. The temporary
+workload fixture still stops when the host command finishes; another run requires
+the host runner to provide a fresh fixture endpoint.
+`--light-rate` is rejected: this script is not a flat-rate producer. The legacy
+profile value `light_rate_per_second=1` selects the script and is not its target
+throughput. A single SDK-off baseline selects Light with `--baseline-rate 1`, or
+Medium with `--baseline-rate 50` (or the selected Medium rate). Durations must be
+complete 60-second cycles; warmup is 0 or 60 seconds. UI-launched runs require the
+same controlled fixture endpoint; the configuration checkbox selects browsing.
+
+The scheduler skips expired slots rather than replaying them in a catch-up burst,
+with a 250 ms maximum lateness cap and a tighter next-producer-slot deadline.
+Exports include scheduling delay, skipped/backpressured work, completed samples
+and per-operation planned/completed budgets. Reports use the lowest budget
+completion ratio and duration-adjusted step throughput, so successful logs cannot
+hide missing HTTP/image/UI work. Displayed-image counts and business/synthetic
+Actions are separate from SDK generated/uploaded events. HTML and Word share
+the same normalized calculations, budgets, medians, ranges and baseline checks.
+Network image hashes remain in raw and companion JSON evidence. Historical
+exports (including browsing v1) and the existing 20/80 and 3/50 mixed-input
+profiles remain readable. Saved browsing UI selections upgrade to v2; automated
+requests for v1 are rejected instead of silently changing their workload. New
+run definitions record `android-native-browsing-v2`, the distinct ordinary/image
+response budgets and the v2 fixture identity, preventing pairing with v1 inputs.
+
+Implementation validation is offline build/unit/fixture/report validation;
+physical-device execution, Replay asset uploads and thermal stability require
+separate device evidence. This declaration is not performance acceptance.
+
+### Legacy usage/stress SQLite workload
+
 Use the maintained [usage/stress SQLite profile](configs/native-usage-stress-sqlite.json)
 for a lower-input Light reference and a sustained Medium stress comparison:
 

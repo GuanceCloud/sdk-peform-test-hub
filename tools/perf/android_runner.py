@@ -38,6 +38,7 @@ def intent_arguments(args, profile, launch_id, environment):
     if getattr(args, 'process_boundary', None):
         result += ['--es', 'process_boundary', json.dumps({**args.process_boundary, 'launch_id': launch_id})]
     result += ['--ez', 'diagnostic_sample_timings', str(bool(getattr(args, 'sample_timings', False))).lower()]
+    result += ['--es', 'workload_kind', profile.get('scenario_workload', {}).get('kind', 'legacy')]
     for key, value in profile['workload'].items():
         result += ['--ei', key, str(value)]
     result += ['--ei', 'baseline_rate_per_second', str(args.baseline_rate)]
@@ -172,9 +173,9 @@ def device_lock(serial):
 
 
 @contextmanager
-def device_fixture(serial, path):
+def device_fixture(serial, path, kind='legacy'):
     from http_fixture import workload_fixture
-    with workload_fixture(path) as environment:
+    with workload_fixture(path, kind=kind) as environment:
         host_port = urlsplit(environment['FT_PERF_HTTP_URL']).port
         port = adb(serial, 'reverse', 'tcp:0', f'tcp:{host_port}').stdout.strip()
         if not port.isdigit() or not 0 < int(port) < 65536:
@@ -292,7 +293,8 @@ def run_case(args, profile, source_environment):
     except RuntimeError:
         return 1
     # Only stop this owned process after its exported whole-round queues settled.
-    adb(args.device, 'shell', 'am', 'force-stop', PACKAGE)
+    if not getattr(args, 'keep_app_open', False):
+        adb(args.device, 'shell', 'am', 'force-stop', PACKAGE)
     return 0
 
 
@@ -379,6 +381,8 @@ def main(argv=None):
         parser.error('Expected android/native')
     if args.mode not in ('single', 'compare', 'compatibility', 'recover-uploads'):
         parser.error('Android currently supports single, compare and compatibility; matrix/network are not implemented')
+    if args.keep_app_open and (args.mode != 'single' or args.preflight):
+        parser.error('--keep-app-open requires an executed single run')
     if args.fresh_install:
         parser.error('Android history-backed fresh installation is not implemented; caches are preserved')
     if not args.device:
@@ -407,7 +411,12 @@ def main(argv=None):
                 from preserved_compare import execute_compare
                 args.output = args.output or ROOT / 'perf-results/android' / ('compare-' + str(uuid.uuid4()))
                 return execute_compare(args, profile, run_case,
-                                       fixture_context=lambda path: device_fixture(args.device, path))
+                                       fixture_context=lambda path: device_fixture(args.device, path,
+                                           profile.get('scenario_workload', {}).get('kind', 'legacy')))
+            if profile.get('scenario_workload', {}).get('kind') == 'browsing_v2':
+                args.output = args.output or ROOT / 'perf-results/android' / ('browsing-' + str(uuid.uuid4()))
+                with device_fixture(args.device, args.output / 'http-workload.jsonl', 'browsing_v2') as fixture:
+                    return run_case(args, profile, source_environment={**os.environ, **fixture})
             return run_case(args, profile, source_environment=os.environ)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.error(str(error) if not isinstance(error, subprocess.SubprocessError) else 'Device command timed out; inspect the retained launch before retrying')

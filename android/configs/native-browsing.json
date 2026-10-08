@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "platform": "android",
+  "framework": "native",
+  "workload": {
+    "duration_seconds": 180,
+    "warmup_seconds": 60,
+    "cooldown_seconds": 15,
+    "repetitions": 3,
+    "baseline_rate_per_second": 1,
+    "light_rate_per_second": 1,
+    "medium_rate_per_second": 50,
+    "thread_count": 2
+  },
+  "sampling": {"log_percent": 100, "trace_percent": 100},
+  "extensions": {
+    "android": {
+      "scenario_workload": {"kind": "browsing_v2"},
+      "modules": {"log": true, "rum": true, "trace": true, "replay": true},
+      "sdk_config": {
+        "auto_sync": true,
+        "enable_sdk_debug_log": false,
+        "compress": true,
+        "enable_file_datastore": false,
+        "page_size": 10,
+        "sync_sleep_time_ms": 0
+      }
+    }
+  }
+}

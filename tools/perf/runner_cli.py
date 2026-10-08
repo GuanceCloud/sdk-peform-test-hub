@@ -18,6 +18,8 @@ def add_ios_arguments(parser):
 
 
 def add_android_arguments(parser):
+    parser.add_argument('--keep-app-open', action='store_true',
+                        help='Keep a completed single run visible for inspection; SDK queues must still settle')
     parser.add_argument('--sample-timings', action='store_true',
                         help='Android diagnostic: retain bounded per-sample timing in memory and export after each phase')
     parser.add_argument('--preflight', action='store_true',

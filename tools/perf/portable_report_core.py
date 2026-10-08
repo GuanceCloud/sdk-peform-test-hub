@@ -210,7 +210,8 @@ def workload_validity(cases):
 
 def workload_throughput(cases):
     """Reconstruct completed workload rate from selected counts and duration."""
-    fields = ('sample_completed_count', 'value', 'sample_count', 'duration_ms')
+    fields = ('sample_completed_count', 'value', 'sample_count', 'duration_ms',
+              'sample_target_count', 'load_basis', 'planned_duration_ms')
     selected = {}
     for case_id, item in cases.items():
         item = item if isinstance(item, dict) else {}
@@ -218,6 +219,13 @@ def workload_throughput(cases):
         selected[case_id] = {
             'target_rate_per_second': json_safe(item.get('target_rate_per_second')),
             'event': {key: json_safe(event[key]) for key in fields if key in event}}
+        if 'workload_budgets' in event:
+            budgets = event['workload_budgets']
+            selected[case_id]['event']['workload_budgets'] = {
+                key: {field: json_safe(fact[field]) for field in ('planned', 'completed') if field in fact}
+                if isinstance(fact, dict) else None
+                for key, fact in budgets.items() if key in ('steps', 'logs', 'actions', 'views', 'scrolls', 'http', 'images')
+            } if isinstance(budgets, dict) else None
     return invoke({'operation': 'workload_throughput', 'cases': selected}, selected)
 
 

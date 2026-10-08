@@ -775,6 +775,7 @@ def stress_chart_data(labels, metrics, targets, lang='en', scenarios=None):
                     series=[{**item, 'label': translated(item['label']),
                              'values': [item['values'][index] for index in indices]} for item in series],
                     unit=unit, note=translated(note))
+    scripted = any(finite(row.get('budget_steps_planned')) for row in metrics)
     charts = [
         chart('Stress Throughput: Target vs Actual', [
             {'label': 'Target sample/s', 'color': '#94a3b8', 'values': targets},
@@ -782,7 +783,8 @@ def stress_chart_data(labels, metrics, targets, lang='en', scenarios=None):
             'Legacy runs without completion counts use attempted throughput; that fallback does not prove success.'),
         chart('Stress Completion Ratio', [
             {'label': 'Completed / target', 'color': '#16a34a', 'values': values('throughput_ratio', 100)}], '%',
-            'Completed rate includes in-flight tail time. Local completion does not prove SDK ingestion.'),
+            ('Scripted achievement is the lowest operation-budget completion and duration-adjusted step ratio. Image display does not prove Replay upload.'
+             if scripted else 'Completed rate includes in-flight tail time. Local completion does not prove SDK ingestion.')),
         *[chart(title, [
             {'label': 'P95', 'color': '#2563eb', 'values': values(prefix + '_p95_ms')},
             {'label': 'P99', 'color': '#f97316', 'values': values(prefix + '_p99_ms')}], ' ms',

@@ -10,6 +10,15 @@ ROOT = Path(__file__).resolve().parents[2]
 CATALOG = json.loads((Path(__file__).parent / 'report_assets/acceptance_metric_catalog.json').read_text())['metrics']
 
 
+def metric_definition(metric, condition):
+    definition = CATALOG.get(metric)
+    if not definition:
+        return None
+    if (condition.get('workload_definition') or {}).get('implementation_id') in ('android-native-browsing-v1', 'android-native-browsing-v2'):
+        return definition.get('variants', {}).get('scripted_budget_v1', definition)
+    return definition
+
+
 def resolve_default_acceptance(groups):
     if not groups:
         raise ValueError('No workload configuration is available for default acceptance')
@@ -37,7 +46,7 @@ def resolve_default_acceptance(groups):
             if item.get('native_platform') and item['native_platform'] != native:
                 continue
             metric = item['metric_id']
-            definition = CATALOG[metric]
+            definition = metric_definition(metric, condition)
             if platform not in definition['platforms']:
                 raise ValueError('Default acceptance metric does not support ' + platform)
             rules.append({

@@ -1,6 +1,8 @@
 package com.ft.perftest;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -47,6 +49,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -69,6 +72,8 @@ class PerfTestRunner {
         void onRunStarted(String runId, File runDir);
 
         void onProgress(String message);
+
+        void onBrowsingStep(BrowsingWorkload.Step step, Bitmap image, LoadScheduler.Completion complete);
 
         void onRunFinished(String runId, File runDir, JSONObject summary);
 
@@ -95,6 +100,8 @@ class PerfTestRunner {
     private volatile RunStore lastStore;
     private volatile String recoveryAttempt;
     private volatile boolean recoveryRunning;
+    private final java.util.Set<String> imageBodyHashes = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private final java.util.Set<String> imagePixelHashes = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
 
     PerfTestRunner(Context context, PerfConfig config, Listener listener) {
         this.appContext = context.getApplicationContext();
@@ -401,6 +408,33 @@ class PerfTestRunner {
                 .put("resource_operation", "okhttp_auto_resource_when_sdk_on")
                 .put("error_operation", "manual_rum_error_after_http_completion_when_index_multiple_of_50")
                 .put("phase_policy", "separate_warmup_and_measured"));
+        if (config.browsing()) {
+            boolean medium = "sdk_medium".equals(config.scenario)
+                    || "baseline".equals(config.scenario) && config.baselineRatePerSecond == config.mediumRatePerSecond;
+            BrowsingWorkload plan = new BrowsingWorkload(config.durationSeconds, medium, config.mediumRatePerSecond);
+            JSONObject contract = run.getJSONObject("measurement_contract");
+            contract.put("scheduler", BrowsingWorkload.SCHEDULER).put("sample_unit", "planned_business_step")
+                    .put("workload_revision", BrowsingWorkload.ID);
+            run.put("workload_definition", new JSONObject().put("schema_version", 1)
+                    .put("implementation_id", BrowsingWorkload.ID).put("tier", medium ? "medium" : "light")
+                    .put("sample_unit", "planned_business_step").put("scheduler", BrowsingWorkload.SCHEDULER)
+                    .put("cycle_seconds", 60).put("producer_threads", config.threadCount).put("max_inflight_samples", 256)
+                    .put("target_rate_scope", medium ? "total_mixed_samples_across_producers" : "fixed_script_budget")
+                    .put("planned_sample_count", plan.size()).put("planned_duration_ms", config.durationSeconds * 1000L)
+                    .put("http_fixture_id", config.httpWorkloadId).put("http_response_body_bytes", BrowsingWorkload.RESPONSE_BYTES)
+                    .put("image_response_body_bytes", BrowsingWorkload.IMAGE_BYTES)
+                    .put("http_request_body_bytes", 0).put("http_method", "GET")
+                    .put("http_timeout_ms", HTTP_TIMEOUT_SECONDS * 1000).put("http_response_body_policy", "read_validate_decode_and_display_images")
+                    .put("log_payload_bytes", BrowsingWorkload.LOG_BYTES).put("sdk_error_index_modulus", JSONObject.NULL)
+                    .put("image_dimensions", "128x64").put("image_format", "PNG")
+                    .put("image_content_policy", "paired_identity_phase_cycle_variant_unique_pixels_v1")
+                    .put("image_cache_policy", "no_store_no_http_client_cache")
+                    .put("ui_policy", "same_60_second_browsing_script_at_both_loads")
+                    .put("log_operation", "android_logcat_auto_capture_when_sdk_on")
+                    .put("action_operation", medium ? "business_and_synthetic_actions_when_sdk_on" : "business_actions_when_sdk_on")
+                    .put("resource_operation", "okhttp_auto_resource_when_sdk_on")
+                    .put("error_operation", "no_synthetic_errors").put("phase_policy", "separate_warmup_and_measured"));
+        }
         run.put("cache_isolation", "preserved");
         run.put("purpose", recovering ? "storage_recovery" : "measurement");
         run.put("matrix_case_id", config.matrixCaseId);
@@ -588,6 +622,8 @@ class PerfTestRunner {
 
     private int runScenarioPhase(RunStore store, ResourceSampler resourceSampler, String scenario, boolean useSdk,
                                  int ratePerSecond, int threadCount, String measurementPhase, int seconds) throws Exception {
+        if (config.browsing()) return runBrowsingPhase(store, resourceSampler, scenario, useSdk,
+                ratePerSecond, threadCount, measurementPhase, seconds);
         resourceSampler.setPhase(measurementPhase);
         listener.onProgress("Scenario " + scenario + " started");
         JSONObject start = stressEvent(store.getRunId(), scenario, "start", "scenario.started", 1);
@@ -764,6 +800,173 @@ class PerfTestRunner {
         if (stopRequested.get()) call.cancel();
     }
 
+    private int runBrowsingPhase(RunStore store, ResourceSampler sampler, String scenario, boolean useSdk,
+                                 int rate, int threads, String phase, int seconds) throws Exception {
+        boolean medium = "sdk_medium".equals(scenario) || "baseline".equals(scenario) && rate == config.mediumRatePerSecond;
+        BrowsingWorkload plan = new BrowsingWorkload(seconds, medium, config.mediumRatePerSecond);
+        sampler.setPhase(phase);
+        JSONObject start = stressEvent(store.getRunId(), scenario, "start", "scenario.started", 1);
+        start.put("measurement_phase", phase).put("tags", scenarioTags(rate, threads));
+        store.appendJsonLine("stress.jsonl", start);
+        JSONObject trafficStart = sdkTraffic.snapshot();
+        long started = SystemClock.elapsedRealtime();
+        AtomicInteger logs = new AtomicInteger(), actions = new AtomicInteger(), views = new AtomicInteger();
+        AtomicInteger scrolls = new AtomicInteger(), images = new AtomicInteger(), httpSuccess = new AtomicInteger();
+        AtomicInteger httpFailures = new AtomicInteger(), errors = new AtomicInteger(), businessActions = new AtomicInteger();
+        AtomicLong httpBytes = new AtomicLong(), lastSample = new AtomicLong(started);
+        DurationStats sampleDuration = new DurationStats(), sdkDuration = new DurationStats(), httpDuration = new DurationStats();
+        LoadScheduler load = new LoadScheduler(256);
+        String imageIdentity = PerfConfig.isBlank(config.baselineRunId) ? store.getRunId() : config.baselineRunId;
+        load.runSchedule(seconds, threads, plan, stopRequested::get, (index, producer, done) -> {
+            BrowsingWorkload.Step step = plan.step(index - 1);
+            long sampleStarted = System.nanoTime();
+            LoadScheduler.Completion completed = success -> {
+                sampleDuration.add(System.nanoTime() - sampleStarted); done.done(success);
+            };
+            HashMap<String, Object> properties = tags("workload", BrowsingWorkload.ID);
+            properties.put("index", index); properties.put("producer", producer); properties.put("phase", phase);
+            try {
+                if (step.ui()) {
+                    if (!applyBrowsingUi(step, null)) { errors.incrementAndGet(); completed.done(false); return; }
+                    if (step.has(BrowsingWorkload.SCROLL)) scrolls.incrementAndGet();
+                    if (step.businessAction) businessActions.incrementAndGet();
+                    if (step.has(BrowsingWorkload.VIEW)) {
+                        if (useSdk && config.enableRum)
+                            sdkDuration.record(() -> FTRUMGlobalManager.get().startView("Browsing." + step.page, properties));
+                        views.incrementAndGet();
+                    }
+                }
+                if (step.has(BrowsingWorkload.LOG)) {
+                    String message = BrowsingWorkload.logMessage(index);
+                    if (useSdk && config.enableLog) sdkDuration.record(() -> Log.i(TAG, message));
+                    else Log.i(TAG, message);
+                    logs.incrementAndGet();
+                }
+                if (step.has(BrowsingWorkload.ACTION)) {
+                    // The host prepares identical business data with the SDK disabled.
+                    String action = step.businessAction ? "BrowsingClick" : "SyntheticMixedInput";
+                    if (useSdk && config.enableRum)
+                        sdkDuration.record(() -> FTRUMGlobalManager.get().addAction(action, step.businessAction ? "click" : "stress", 0, properties));
+                    actions.incrementAndGet();
+                }
+                if (!step.has(BrowsingWorkload.HTTP)) { completed.done(true); return; }
+                okhttp3.HttpUrl.Builder url = okhttp3.HttpUrl.get(config.httpRequestUrl).newBuilder();
+                if (step.has(BrowsingWorkload.IMAGE)) {
+                    url.addQueryParameter("image", "detail".equals(step.page) ? "1" : "0")
+                            .addQueryParameter("identity", imageIdentity).addQueryParameter("phase", phase)
+                            .addQueryParameter("cycle", String.valueOf(step.cycle));
+                }
+                Request request = new Request.Builder().url(url.build()).get().header("Cache-Control", "no-cache")
+                        .header("x-ft-perf", "true").header("x-ft-perf-request-id", phase + "-" + index).build();
+                long httpStarted = System.nanoTime();
+                Call call = httpClient(useSdk).newCall(request);
+                if (stopRequested.get()) call.cancel();
+                call.enqueue(new Callback() {
+                    @Override public void onFailure(Call ignored, IOException error) {
+                        workloadHTTPMetrics.finishCall(call, true);
+                        httpDuration.add(System.nanoTime() - httpStarted);
+                        httpFailures.incrementAndGet(); completed.done(false);
+                    }
+                    @Override public void onResponse(Call ignored, Response response) {
+                        boolean success = false, read = false;
+                        try (Response result = response) {
+                            byte[] body = result.body() == null ? new byte[0] : result.body().bytes();
+                            read = true; httpBytes.addAndGet(body.length);
+                            success = result.code() == 200 && body.length == (step.has(BrowsingWorkload.IMAGE)
+                                    ? BrowsingWorkload.IMAGE_BYTES : BrowsingWorkload.RESPONSE_BYTES);
+                            if (success && step.has(BrowsingWorkload.IMAGE)) {
+                                String bodyHash = sha256(body);
+                                BitmapFactory.Options bounds = new BitmapFactory.Options(); bounds.inJustDecodeBounds = true;
+                                BitmapFactory.decodeByteArray(body, 0, body.length, bounds);
+                                Bitmap bitmap = bounds.outWidth == 128 && bounds.outHeight == 64
+                                        ? BitmapFactory.decodeByteArray(body, 0, body.length) : null;
+                                String pixelHash = null;
+                                if (bitmap != null) {
+                                    int[] pixels = new int[128 * 64]; bitmap.getPixels(pixels, 0, 128, 0, 0, 128, 64);
+                                    java.nio.ByteBuffer pixelBytes = java.nio.ByteBuffer.allocate(pixels.length * 4);
+                                    for (int pixel : pixels) pixelBytes.putInt(pixel);
+                                    pixelHash = sha256(pixelBytes.array());
+                                }
+                                boolean uniqueBody = imageBodyHashes.add(bodyHash);
+                                boolean uniquePixels = pixelHash != null && imagePixelHashes.add(pixelHash);
+                                success = bitmap != null && uniqueBody && uniquePixels && applyBrowsingUi(step, bitmap);
+                                if (success) images.incrementAndGet();
+                                store.appendJsonLine("network-images.jsonl", new JSONObject().put("run_id", store.getRunId())
+                                        .put("phase", phase).put("cycle", step.cycle).put("page", step.page)
+                                        .put("body_bytes", body.length).put("content_sha256", bodyHash)
+                                        .put("argb_pixels_sha256", pixelHash == null ? JSONObject.NULL : pixelHash)
+                                        .put("unique_body", uniqueBody).put("unique_pixels", uniquePixels)
+                                        .put("decoded", bitmap != null).put("displayed", success));
+                            }
+                        } catch (Throwable failure) { errors.incrementAndGet(); success = false; }
+                        finally {
+                            workloadHTTPMetrics.finishCall(call, !read);
+                            httpDuration.add(System.nanoTime() - httpStarted);
+                        }
+                        if (success) httpSuccess.incrementAndGet(); else httpFailures.incrementAndGet();
+                        completed.done(success);
+                    }
+                });
+                if (stopRequested.get()) call.cancel();
+            } catch (Throwable failure) { errors.incrementAndGet(); completed.done(false); }
+        }, () -> maybeWriteStressSample(store, scenario, rate, threads,
+                ((Number)load.snapshot().get("sample_attempted_count")).intValue(), errors.get(),
+                useSdk && config.enableLog ? logs.get() : 0, useSdk && config.enableRum ? actions.get() : 0,
+                useSdk && config.enableRum ? httpSuccess.get() : 0, 0, lastSample, phase, load));
+        long duration = Math.max(1, SystemClock.elapsedRealtime() - started);
+        JSONObject end = stressEvent(store.getRunId(), scenario, "measured".equals(phase) ? "complete" : "warmup_complete",
+                "scenario.completed", ((Number)load.snapshot().get("sample_attempted_count")).intValue());
+        end.put("measurement_phase", phase).put("measurement_contract_version", 1)
+                .put("tags", scenarioTags(rate, threads)).put("duration_ms", duration)
+                .put("target_rate_per_second", plan.size() / (double)seconds)
+                .put("load_basis", "scripted_budget_v1").put("planned_duration_ms", seconds * 1000L)
+                .put("workload_revision", BrowsingWorkload.ID).put("scheduler", BrowsingWorkload.SCHEDULER)
+                .put("error_count", errors.get()).put("log_count", useSdk && config.enableLog ? logs.get() : 0)
+                .put("rum_action_count", useSdk && config.enableRum ? actions.get() : 0)
+                .put("rum_resource_count", useSdk && config.enableRum ? httpSuccess.get() : 0).put("rum_error_count", 0)
+                .put("business_action_count", businessActions.get()).put("synthetic_action_count", medium ? actions.get() - businessActions.get() : 0)
+                .put("http_success_count", httpSuccess.get()).put("http_failure_count", httpFailures.get())
+                .put("http_response_body_bytes", httpBytes.get()).put("network_image_displayed_count", images.get())
+                .put("uploaded_count", JSONObject.NULL).put("event_count_scope", "generated_calls_not_delivery")
+                .put("sdk_traffic_window", new JSONObject().put("start", trafficStart).put("end", sdkTraffic.snapshot()));
+        for (java.util.Map.Entry<String, Object> entry : load.snapshot().entrySet()) end.put(entry.getKey(), entry.getValue());
+        JSONObject budgets = new JSONObject();
+        budgets.put("steps", budget(plan.size(), ((Number)load.snapshot().get("sample_completed_count")).intValue()));
+        budgets.put("logs", budget(plan.planned(BrowsingWorkload.LOG), logs.get()));
+        budgets.put("actions", budget(plan.planned(BrowsingWorkload.ACTION), actions.get()));
+        budgets.put("views", budget(plan.planned(BrowsingWorkload.VIEW), views.get()));
+        budgets.put("scrolls", budget(plan.planned(BrowsingWorkload.SCROLL), scrolls.get()));
+        budgets.put("http", budget(plan.planned(BrowsingWorkload.HTTP), httpSuccess.get()));
+        budgets.put("images", budget(plan.planned(BrowsingWorkload.IMAGE), images.get()));
+        end.put("workload_budgets", budgets);
+        sampleDuration.write(end, "sample_duration", "business_step_including_ui_and_http");
+        sdkDuration.write(end, "sdk_api_duration", "explicit_log_action_view_calls_excluding_http_callbacks");
+        httpDuration.write(end, "http_duration", "request_body_decode_and_image_display");
+        store.appendJsonLine("stress.jsonl", end);
+        sampler.setPhase("drain");
+        listener.onProgress("Browsing " + phase + " completed; images displayed=" + images.get());
+        return ((Number)load.snapshot().get("sample_attempted_count")).intValue();
+    }
+
+    private JSONObject budget(int planned, int completed) throws JSONException {
+        return new JSONObject().put("planned", planned).put("completed", completed);
+    }
+
+    private String sha256(byte[] bytes) throws java.security.NoSuchAlgorithmException {
+        StringBuilder hash = new StringBuilder();
+        for (byte value : java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+            hash.append(String.format(Locale.US, "%02x", value & 255));
+        return hash.toString();
+    }
+
+    private boolean applyBrowsingUi(BrowsingWorkload.Step step, Bitmap image) throws InterruptedException {
+        CountDownLatch applied = new CountDownLatch(1);
+        AtomicBoolean success = new AtomicBoolean();
+        listener.onBrowsingStep(step, image, result -> { success.set(result); applied.countDown(); });
+        applied.await();
+        return success.get();
+    }
+
     private void installSdk(RunStore store) throws Exception {
         if (FTSdk.get() != null) {
             throw new IllegalStateException("An SDK instance is already active; refusing to mix round data");
@@ -807,8 +1010,8 @@ class PerfTestRunner {
                     .setSamplingRate(1f)
                     .setSessionErrorSampleRate(1f)
                     .setRumAppId(config.rumAppId)
-                    .setEnableTraceUserAction(true)
-                    .setEnableTraceUserView(true)
+                    .setEnableTraceUserAction(!config.browsing())
+                    .setEnableTraceUserView(!config.browsing())
                     .setEnableTraceUserResource(true)
                     .setEnableTrackAppUIBlock(true, 1000)
                     .setEnableTrackAppCrash(false)
@@ -829,6 +1032,7 @@ class PerfTestRunner {
         boolean replayInitialized = false;
         String replayFailure = null;
         Float replaySamplingRate = null;
+        String replayImagePrivacy = null;
         if (config.enableSessionReplay) {
             if (!config.enableRum) {
                 listener.onProgress("Session Replay init skipped: RUM disabled");
@@ -840,6 +1044,13 @@ class PerfTestRunner {
                             .invoke(sessionReplayConfig, 1f);
                     replaySamplingRate = ((Number) sessionReplayConfig.getClass()
                             .getMethod("getSampleRate").invoke(sessionReplayConfig)).floatValue();
+                    if (config.browsing()) {
+                        Class<?> imagePrivacy = Class.forName("com.ft.sdk.sessionreplay.ImagePrivacy");
+                        sessionReplayConfig.getClass().getMethod("setImagePrivacy", imagePrivacy)
+                                .invoke(sessionReplayConfig, imagePrivacy.getField("MASK_NONE").get(null));
+                        replayImagePrivacy = sessionReplayConfig.getClass().getMethod("getImagePrivacy")
+                                .invoke(sessionReplayConfig).toString();
+                    }
                     FTSdk.initSessionReplayConfig(sessionReplayConfig);
                     replayInitialized = true;
                 } catch (Throwable throwable) {
@@ -876,7 +1087,7 @@ class PerfTestRunner {
         if (config.enableRum) applied.put("FTRUMConfig", new JSONObject()
                 .put("sampleRate", 1).put("sessionErrorSampleRate", 1)
                 .put("rumAppIdPresent", !PerfConfig.isBlank(config.rumAppId))
-                .put("enableTraceUserAction", true).put("enableTraceUserView", true)
+                .put("enableTraceUserAction", !config.browsing()).put("enableTraceUserView", !config.browsing())
                 .put("enableTraceUserResource", true).put("enableTrackAppUIBlock", true)
                 .put("enableTrackAppCrash", false).put("enableTrackAppANR", false)
                 .put("rumCacheLimitCount", 100000));
@@ -885,6 +1096,7 @@ class PerfTestRunner {
                 .put("enableLinkRUMData", config.enableRum).put("traceType", "DDTRACE"));
         if (replayInitialized) applied.put("FTSessionReplayConfig", new JSONObject()
                 .put("sampleRate", replaySamplingRate)
+                .put("imagePrivacy", replayImagePrivacy == null ? JSONObject.NULL : replayImagePrivacy)
                 .put("evidence_level", "public_config_readback_before_initialization"));
         store.writeJson("sdk_applied_config.json", applied);
     }

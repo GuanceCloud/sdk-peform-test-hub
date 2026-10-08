@@ -3,6 +3,7 @@ package com.ft.perftest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -38,6 +39,7 @@ public class MainActivity extends Activity {
     private File latestRunDir;
     private FrameLayout replayScene;
     private View replayMarker;
+    private BrowsingSceneView browsingScene;
     private boolean resumed;
     private boolean historyCleanupRunning;
     private final Runnable recoveryPoll = new Runnable() {
@@ -212,6 +214,9 @@ public class MainActivity extends Activity {
     }
 
     private void showConfig() {
+        if (runner != null && runner.isRunning()) {
+            Toast.makeText(this, "Stop the current run before changing configuration", Toast.LENGTH_LONG).show(); return;
+        }
         LinearLayout root = baseLayout();
         root.addView(title("Configuration"));
 
@@ -246,6 +251,14 @@ public class MainActivity extends Activity {
         CheckBox sdkDebugLog = checkbox("SDK debug log", config.enableSdkDebugLog);
         CheckBox compress = checkbox("Compress intake requests", config.compress);
         CheckBox destructive = checkbox("Allow destructive Crash/ANR triggers", config.allowDestructive);
+        CheckBox browsing = checkbox("Scripted browsing Light / mixed-input Medium", config.browsing());
+        lightRate.setEnabled(!config.browsing());
+        browsing.setOnCheckedChangeListener((button, checked) -> {
+            lightRate.setEnabled(!checked);
+            if (checked) {
+                duration.setText("180"); lightRate.setText("1"); mediumRate.setText("50"); sdkDebugLog.setChecked(false);
+            }
+        });
 
         root.addView(section("Connection"));
         addInput(root, "Dataway URL", "SDK intake endpoint. Leave empty for offline result generation.", dataway);
@@ -255,8 +268,9 @@ public class MainActivity extends Activity {
         addInput(root, "RUM App ID", "RUM application identifier written into generated test data.", rum);
 
         root.addView(section("Stress"));
+        root.addView(browsing);
         addInput(root, "Duration seconds", "How long each stress scenario runs.", duration);
-        addInput(root, "Light rate / sec", "Total workload samples per second across all producers for baseline and sdk_light.", lightRate);
+        addInput(root, "Light rate / sec", "Legacy input rate. Scripted browsing follows its fixed business schedule.", lightRate);
         addInput(root, "Medium rate / sec", "Total workload samples per second across all producers for sdk_medium.", mediumRate);
         addInput(root, "Threads", "Number of workload producer threads, 1-8.", threads);
 
@@ -294,6 +308,8 @@ public class MainActivity extends Activity {
                 if (sessionReplay.isChecked() && !enableRum.isChecked()) {
                     throw new IllegalArgumentException("Session Replay requires RUM");
                 }
+                if (browsing.isChecked() && (parsedDuration % 60 != 0 || parsedLightRate != 1 || parsedMediumRate < 2))
+                    throw new IllegalArgumentException("Browsing uses full 60-second cycles; Light rate is fixed, Medium rate must be at least 2");
                 String datawayValue = dataway.getText().toString().trim();
                 String datakitValue = datakit.getText().toString().trim();
                 String tokenValue = token.getText().toString().trim();
@@ -342,6 +358,8 @@ public class MainActivity extends Activity {
             config.enableSdkDebugLog = sdkDebugLog.isChecked();
             config.compress = compress.isChecked();
             config.allowDestructive = destructive.isChecked();
+            config.workloadKind = browsing.isChecked() ? "browsing_v2" : "legacy";
+            if (config.browsing()) config.warmupSeconds = 60;
             config.normalize();
             config.save(this);
             Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
@@ -469,6 +487,15 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "A run is already active", Toast.LENGTH_SHORT).show();
             return;
         }
+        if (config.browsing()) {
+            try { config.validateAutomatedRun(); }
+            catch (IllegalArgumentException error) {
+                Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show(); return;
+            }
+            if (mode != PerfTestRunner.Mode.SINGLE) {
+                Toast.makeText(this, "Browsing supports single runs and host comparisons", Toast.LENGTH_LONG).show(); return;
+            }
+        }
         if (mode == PerfTestRunner.Mode.ALL || mode == PerfTestRunner.Mode.STRESS || mode == PerfTestRunner.Mode.COMPARE) {
             Toast.makeText(this, "Use host --mode compare for paired rounds; select one scenario here", Toast.LENGTH_LONG).show();
             return;
@@ -487,6 +514,17 @@ public class MainActivity extends Activity {
             @Override
             public void onProgress(String message) {
                 mainHandler.post(() -> appendLog(message));
+            }
+
+            @Override
+            public void onBrowsingStep(BrowsingWorkload.Step step, Bitmap image, LoadScheduler.Completion complete) {
+                mainHandler.post(() -> {
+                    boolean success = false;
+                    try {
+                        if (!isDestroyed() && !isFinishing() && resumed && browsingScene != null)
+                            success = browsingScene.apply(step, image);
+                    } finally { complete.done(success); }
+                });
             }
 
             @Override
@@ -650,6 +688,7 @@ public class MainActivity extends Activity {
         Choreographer.getInstance().removeFrameCallback(replayAnimation);
         replayScene = null;
         replayMarker = null;
+        browsingScene = null;
         ScrollView scrollView = new ScrollView(this);
         scrollView.addView(root);
         if (!showReplayScene) {
@@ -660,6 +699,12 @@ public class MainActivity extends Activity {
         screen.setOrientation(LinearLayout.VERTICAL);
         screen.addView(scrollView, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        if (config.browsing()) {
+            browsingScene = new BrowsingSceneView(this);
+            screen.addView(browsingScene);
+            setContentView(screen);
+            return;
+        }
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(16), dp(4), dp(16), dp(6));
