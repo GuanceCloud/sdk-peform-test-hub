@@ -41,8 +41,9 @@ def observation_summary(rows):
     result['disk_run_dir_bytes_growth'] = end - start if start is not None and end is not None else None
     result['disk_usable_bytes_min'] = min((r['disk_usable_bytes'] for r in rows
                                          if value(r, 'disk_usable_bytes') is not None), default=None)
-    result['disk_sample_count'] = sum(value(r, 'disk_run_dir_bytes') is not None for r in rows)
-    result['disk_observation_span_ms'] = rows[-1]['elapsed_ms'] - rows[0]['elapsed_ms'] if len(rows) > 1 else None
+    disk_rows = [r for r in rows if value(r, 'disk_run_dir_bytes') is not None]
+    result['disk_sample_count'] = len(disk_rows)
+    result['disk_observation_span_ms'] = disk_rows[-1]['elapsed_ms'] - disk_rows[0]['elapsed_ms'] if len(disk_rows) > 1 else None
     return result
 
 

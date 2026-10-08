@@ -37,6 +37,10 @@ static NSMutableDictionary<NSString *, PerfSDKDiagnostics *> *FTPerfMonitoring;
                 NSString *buildType = @"debug";
 #endif
                 NSMutableDictionary *metrics = [PerfSystemMetrics.processSnapshot mutableCopy];
+                NSString *runID = request[@"run_id"];
+                if (runID && ![self safeName:runID]) @throw [NSException exceptionWithName:@"InvalidPath" reason:@"Invalid run ID" userInfo:nil];
+                NSURL *runDirectory = runID ? [self.root URLByAppendingPathComponent:runID isDirectory:YES] : nil;
+                [metrics addEntriesFromDictionary:[PerfSystemMetrics diskSnapshotForDirectory:runDirectory]];
                 [metrics addEntriesFromDictionary:@{@"native_platform":@"ios", @"model":[NSString stringWithUTF8String:system.machine], @"os_version":UIDevice.currentDevice.systemVersion,
                          @"build_type":buildType, @"build_identity":@"FT_PERF_BUILD_ID_UNRECORDED", @"display_maximum_fps":@(UIScreen.mainScreen.maximumFramesPerSecond),
                          @"process_id":@(getpid()), @"package":NSBundle.mainBundle.bundleIdentifier ?: @"",

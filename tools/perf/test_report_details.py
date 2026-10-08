@@ -290,6 +290,23 @@ class ReportDetailTests(unittest.TestCase):
         rows[2]['disk_run_dir_bytes'] = None
         self.assertIsNone(observation_summary(rows)['disk_run_dir_bytes_growth'])
         self.assertIsNone(observation_summary(rows)['disk_run_dir_bytes_end'])
+        self.assertIsNone(observation_summary(rows)['disk_observation_span_ms'])
+
+    def test_disk_span_requires_two_valid_disk_observations_and_preserves_missing_boundaries(self):
+        rows = [{'phase': 'measured', 'elapsed_ms': time, 'disk_run_dir_bytes': value,
+                 'disk_usable_bytes': 100} for time, value in [(0, None), (100, 0), (200, 10), (300, -1)]]
+        result = observation_summary(rows)
+        self.assertEqual(result['disk_sample_count'], 2)
+        self.assertEqual(result['disk_observation_span_ms'], 100)
+        self.assertIsNone(result['disk_run_dir_bytes_start'])
+        self.assertIsNone(result['disk_run_dir_bytes_end'])
+        self.assertIsNone(result['disk_run_dir_bytes_growth'])
+        for row in rows:
+            row.pop('disk_run_dir_bytes')
+        result = observation_summary(rows)
+        self.assertEqual(result['disk_sample_count'], 0)
+        self.assertIsNone(result['disk_observation_span_ms'])
+        self.assertEqual(result['disk_usable_bytes_min'], 100)
 
     def test_single_report_has_units_scopes_events_disk_and_missing_network(self):
         with tempfile.TemporaryDirectory() as temporary:

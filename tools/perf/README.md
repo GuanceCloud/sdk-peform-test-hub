@@ -31,6 +31,13 @@ Chart axes, legends and point tooltips use the selected display unit. Traffic
 retains decimal units and `/s` for rates. Raw byte values, metric identifiers,
 statistics and assessment thresholds remain unchanged.
 
+Disk evidence uses first/last measured-phase boundary values for Run directory
+growth; missing boundary samples remain unavailable. Disk sample count includes
+only valid nonnegative Run directory observations. The observed span is the
+time between the first and last such observations and requires at least two;
+resource timestamps alone cannot establish disk coverage. Interior gaps remain
+gaps, and the span does not assert continuous observation.
+
 ## Cartesian bar layout
 
 The shared native Android/iOS HTML single-run and matrix generators place sparse
@@ -55,7 +62,11 @@ CPU mean/peak deltas retain their own denominator and percentage-point unit.
 `report_assets/svg_charts.py` owns this layout and `report_assets/report.css` owns
 responsive/print selection. Cocos retains its existing geometry through the
 explicit `cocos_bar_layout` context and `report_assets/cocos_bar_charts.py` until
-its separate redesign. Native in-app renderers and Word pagination are outside
+its separate redesign, except that total network traffic and bandwidth charts
+use the shared responsive layout across all hosts. Four or more configuration
+groups place each of these charts on its own full row; dense captions and narrow
+containers may require the same layout with fewer groups. Native in-app renderers
+and Word pagination are outside
 this HTML layout change. Regenerate into a new ignored output directory to update
 a retained report; saved reports and raw evidence are not modified.
 
@@ -522,9 +533,9 @@ absolute CPU differences use percentage points. Relative changes below 0.01%
 are shown as a display bound; normalized evidence retains their exact values.
 SQLite charts measure existing files, including retained cache when storage was
 not reset; a baseline with SDK initialization disabled can still have those files.
-Primary iOS CPU timelines now use the shared complete-window calculation at the
-recorded cadence, including short boundary samples by duration. Incomplete windows
-and uncovered intervals remain gaps. Overlay windows relative to each run's first
+Native iOS and Cocos iOS CPU peaks and timelines use the shared complete-window
+calculation at the recorded cadence, including short boundary samples by duration.
+Incomplete windows and uncovered intervals remain gaps. Overlay windows relative to each run's first
 measured interval start. The shared overlay legend shows duration-weighted means;
 native concatenated timelines use series labels with per-run statistics in evidence.
 Historical records without window timing retain an explicit legacy label. Raw
@@ -754,6 +765,12 @@ counters, with no omitted/pending records or unfinished requests. Retries,
 discards, concurrent/unmatched batches, unsupported SDK versions and multi-case
 sessions stay unavailable with a reason. This conservative historical adapter
 does not infer a batch identity that the exporter did not record.
+
+Cocos uses its recorded `native_platform` and `native_sdk_versions.sdk` for this
+native diagnostic calculation. Its framework package version remains separate.
+The collector must match the native platform, and the same supported-version,
+serial-batch and complete-stream checks apply. Missing native identity remains
+unavailable; the adapter never substitutes a framework version or generated calls.
 
 The report labels these counts **Log + RUM, whole session**: warmup and drain are
 included, Replay is excluded, and retained-cache records may be included. They

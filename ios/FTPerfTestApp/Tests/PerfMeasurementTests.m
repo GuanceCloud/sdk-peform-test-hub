@@ -499,6 +499,8 @@
     XCTAssertEqualObjects(report[@"cases"][0][@"threads"], @8);
     XCTAssertEqualObjects(report[@"cases"][0][@"threads_peak"], @10);
     XCTAssertEqualObjects(report[@"cases"][0][@"disk_run_dir_bytes_growth"], @(-1048576));
+    XCTAssertEqualObjects(report[@"cases"][0][@"disk_sample_count"], @2);
+    XCTAssertEqualObjects(report[@"cases"][0][@"disk_observation_span_ms"], @3000);
     XCTAssertEqualObjects(report[@"cases"][0][@"network_process_rx_bytes_end"], NSNull.null);
     XCTAssertEqualObjects(report[@"groups"][0][@"statistics"][@"cpu_peak"][@"median"], @30);
     XCTAssertTrue([html containsString:@"data-lang='zh'"]);
@@ -509,6 +511,15 @@
     NSURL *fixtureExport = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[@"ft-p1-fixture-" stringByAppendingString:NSUUID.UUID.UUIDString]]];
     XCTAssertTrue([NSFileManager.defaultManager copyItemAtURL:comparison.directory toURL:fixtureExport error:&error]);
     NSLog(@"P1 fixture export: %@", fixtureExport.path);
+    // Resource timestamps cannot stand in for missing disk observations.
+    NSURL *samplesURL=[run.directory URLByAppendingPathComponent:@"resource_samples.jsonl"];
+    NSString *samples=@"{\"phase\":\"measured\",\"elapsed_ms\":1000}\n{\"phase\":\"measured\",\"elapsed_ms\":4000,\"disk_run_dir_bytes\":0}\n";
+    XCTAssertTrue([samples writeToURL:samplesURL atomically:YES encoding:NSUTF8StringEncoding error:&error]);
+    XCTAssertTrue([PerfComparison writeReportAtURL:comparison.directory error:&error]);
+    report=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfURL:[comparison.directory URLByAppendingPathComponent:@"comparison_summary.json"]] options:0 error:&error];
+    XCTAssertEqualObjects(report[@"cases"][0][@"disk_sample_count"], @1);
+    XCTAssertEqualObjects(report[@"cases"][0][@"disk_observation_span_ms"], NSNull.null);
+    XCTAssertEqualObjects(report[@"cases"][0][@"disk_run_dir_bytes_growth"], NSNull.null);
     [NSFileManager.defaultManager removeItemAtURL:parent error:nil];
 }
 - (void)testRepeatedPeaksCountsAndBaselineRatesStaySeparate {

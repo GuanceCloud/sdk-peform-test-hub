@@ -42,6 +42,23 @@ def fixture(platform='ios'):
 
 
 class UploadedEventTests(unittest.TestCase):
+    def test_cocos_counts_require_supported_native_sdk_and_matching_collector_identity(self):
+        for platform in ('android', 'ios'):
+            data = fixture(platform)
+            native_version = data['run']['sdk_version']
+            data['run'].update(platform='cocos', framework='cocos', native_platform=platform,
+                               sdk_version='0.1.0-alpha.7', native_sdk_versions={'sdk': native_version})
+            with self.subTest(platform=platform):
+                result = uploaded_events(**data)
+                self.assertEqual(result['value'], 5)
+                self.assertEqual(result['sdk_identity'], {'platform': platform, 'version': native_version})
+                for mismatch in ({'native_platform': 'unknown'}, {'native_sdk_versions': {}},
+                                 {'native_sdk_versions': {'sdk': 'future'}}, {'framework': 'unity'}):
+                    variant = {**data, 'run': {**data['run'], **mismatch}}
+                    self.assertIsNone(uploaded_events(**variant)['value'])
+                data['envelope']['summary']['platform'] = 'cocos'
+                self.assertIsNone(uploaded_events(**data)['value'])
+
     def test_ios_alpha9_preserves_serial_batch_counts_and_rejects_unknown_versions(self):
         for version, expected in [('1.6.8-alpha.8', 5), ('1.6.8-alpha.9', 5), ('1.6.8-alpha.10', None)]:
             data = fixture('ios')
@@ -113,14 +130,19 @@ class UploadedEventTests(unittest.TestCase):
     def test_single_matrix_and_word_analysis_share_counts_and_keep_raw_input(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            for platform in ('android', 'ios'):
-                path = write_fixture(root, platform, scenario='sdk_light')
+            for platform, framework in (('android', 'native'), ('ios', 'native'),
+                                        ('android', 'cocos'), ('ios', 'cocos')):
+                identifier = platform + '-' + framework
+                path = write_fixture(root, identifier, scenario='sdk_light')
                 v = fixture(platform)
                 run = json.loads((path/'run.json').read_text())
-                run.update(v['run'], run_id=platform, native_platform=platform)
+                run.update(v['run'], run_id=identifier, native_platform=platform)
+                if framework == 'cocos':
+                    run.update(platform='cocos', framework='cocos', sdk_version='0.1.0-alpha.7',
+                               native_sdk_versions={'sdk': v['run']['sdk_version']})
                 run['config'].update(scenario='sdk_light', light_rate_per_second=20)
                 (path/'run.json').write_text(json.dumps(run))
-                v['envelope']['run_id'] = platform
+                v['envelope']['run_id'] = identifier
                 (path/'sdk_diagnostics.json').write_text(json.dumps(v['envelope']))
                 (path/'sdk-diagnostics').mkdir()
                 (path/'sdk-diagnostics/events.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in v['events']))

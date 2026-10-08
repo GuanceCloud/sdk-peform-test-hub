@@ -1266,11 +1266,10 @@ def traffic_title(record, lang):
 
 def render_matrix_report(records, lang, case_order=None, *, part='all', case_labels=None, baseline_pairs=None,
                          repetition_groups=None):
-    from report_assets.svg_charts import cocos_bar_layout, uses_cocos_bar_layout
-    cocos = uses_cocos_bar_layout() or any(record.get('identity', {}).get('framework') == 'cocos'
-                or record.get('identity', {}).get('raw_platform') == 'cocos'
-                or record.get('identity', {}).get('platform') == 'cocos' for record in records)
-    with cocos_bar_layout(cocos):
+    from report_assets.svg_charts import cocos_bar_layout
+    # Traffic and bandwidth use the shared density-aware layout on every host,
+    # including callers that retain legacy Cocos styling for other sections.
+    with cocos_bar_layout(False):
         return _render_matrix_report(records, lang, case_order, part=part, case_labels=case_labels,
                                      baseline_pairs=baseline_pairs,repetition_groups=repetition_groups)
 

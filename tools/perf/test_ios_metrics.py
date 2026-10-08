@@ -64,7 +64,7 @@ class CollectionReportTests(unittest.TestCase):
                                 'fd_count_peak': {'max': 24}}), None, None]
         text = grid('resources', scenario_rows(groups))
         self.assertNotIn('Scenario Workload HTTP Network', text)
-        self.assertIn('baseline: 24.00', text)
+        self.assertIn('baseline · FD peak: 24.00', text)
         self.assertIn('File descriptor counts', text)
 
     def test_receipts_filter_phases_runs_deduplicate_and_do_not_infer_ingestion(self):
@@ -88,6 +88,110 @@ class CollectionReportTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('xcrun'), 'Collectors require Darwin Foundation')
 class NativeCollectionTests(unittest.TestCase):
+    def test_native_app_disk_summary_matches_shared_missing_and_boundary_semantics(self):
+        from report_details import observation_summary
+        sources = ROOT / 'ios/FTPerfTestApp/Sources'
+        # Execute the production Foundation calculation without starting UIKit,
+        # a simulator application, or an SDK uploader.
+        comparison = (sources / 'PerfComparison.m').read_text()
+        calculation = comparison[comparison.index('static NSDictionary *ReportResources('):comparison.index('@interface PerfComparison ()')]
+        presentation = (sources / 'PerfReportPresentation.m').read_text()
+        predicate = presentation[presentation.index('BOOL PerfReportNumber('):presentation.index('NSString *PerfReportTrafficValue(')]
+        fixtures = [[], [{'phase': 'measured', 'elapsed_ms': n} for n in (100, 400)],
+                    [{'phase': 'measured', 'elapsed_ms': 100, 'disk_run_dir_bytes': 0}],
+                    [{'phase': 'measured', 'elapsed_ms': n, 'disk_run_dir_bytes': value, 'disk_usable_bytes': 100-n}
+                     for n, value in ((0, None), (10, 0), (30, 3), (40, -1))],
+                    [{'phase': phase, 'elapsed_ms': n, 'disk_run_dir_bytes': value}
+                     for phase, n, value in (('warmup', 0, 999), ('measured', 100, 20), ('measured', 400, 10), ('drain', 500, 999))]]
+        fixtures = [list(reversed(rows)) for rows in fixtures]
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            main = folder / 'main.m'
+            main.write_text('#import <Foundation/Foundation.h>\n#import <math.h>\n#import "PerfReportCore.h"\n' + predicate + calculation + r'''
+int main(int argc, const char **argv) { @autoreleasepool {
+    NSArray *fixtures=[NSJSONSerialization JSONObjectWithData:[NSData dataWithContentsOfFile:@(argv[1])] options:0 error:nil];
+    NSMutableArray *results=[NSMutableArray new];
+    for (NSArray *rows in fixtures) [results addObject:ReportResources(rows,@{},@1000)];
+    NSData *data=[NSJSONSerialization dataWithJSONObject:results options:0 error:nil];
+    return data && [data writeToFile:@(argv[2]) atomically:YES] ? 0 : 1;
+} }
+''')
+            shutil.copyfile(ROOT / 'tools/perf/report_core.js', folder / 'report_core.js')
+            (folder / 'input.json').write_text(json.dumps(fixtures))
+            binary = folder / 'test'
+            result = subprocess.run(['xcrun', '--sdk', 'macosx', 'clang', '-fobjc-arc', '-fblocks',
+                                     '-framework', 'Foundation', '-framework', 'JavaScriptCore', '-I', str(sources),
+                                     str(main), str(sources / 'PerfReportCore.m'), '-o', str(binary)],
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr[-4000:])
+            result = subprocess.run([str(binary), str(folder / 'input.json'), str(folder / 'output.json')],
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr[-4000:])
+            for rows, native in zip(fixtures, json.loads((folder / 'output.json').read_text())):
+                shared = observation_summary(rows)
+                self.assertEqual({key: native[key] for key in shared}, shared)
+
+    def test_current_run_disk_metadata_excludes_other_runs_and_symlinks_and_bounds_work(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            main = folder / 'main.m'
+            main.write_text(r'''#import "PerfSystemMetrics.h"
+#import <sys/stat.h>
+#import <unistd.h>
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "failed line %d\n", __LINE__); return 1; } } while (0)
+int main(int argc, const char **argv) { @autoreleasepool {
+    NSFileManager *manager = NSFileManager.defaultManager;
+    NSURL *root = [NSURL fileURLWithPath:@(argv[1]) isDirectory:YES];
+    NSURL *run = [root URLByAppendingPathComponent:@"run" isDirectory:YES];
+    CHECK([manager createDirectoryAtURL:run withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSDictionary *empty = [PerfSystemMetrics diskSnapshotForDirectory:run];
+    CHECK([empty[@"disk_run_dir_bytes"] isEqual:@0]);
+    CHECK([empty[@"disk_usable_bytes"] isKindOfClass:NSNumber.class]);
+    CHECK([empty[@"metric_availability"][@"disk_run_dir_bytes"][@"status"] isEqual:@"available"]);
+    CHECK([empty[@"disk_collection"][@"snapshot_atomic"] isEqual:@NO]);
+    CHECK([PerfSystemMetrics diskSnapshotForDirectory:nil][@"disk_run_dir_bytes"] == NSNull.null);
+    CHECK([PerfSystemMetrics diskSnapshotForDirectory:[root URLByAppendingPathComponent:@"missing"]][@"disk_usable_bytes"] == NSNull.null);
+    NSURL *outside = [root URLByAppendingPathComponent:@"other-run.json"];
+    CHECK([@"not counted" writeToURL:outside atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    CHECK([PerfSystemMetrics diskSnapshotForDirectory:outside][@"disk_run_dir_bytes"] == NSNull.null);
+    NSURL *nested = [run URLByAppendingPathComponent:@"nested" isDirectory:YES];
+    CHECK([manager createDirectoryAtURL:nested withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSURL *one = [run URLByAppendingPathComponent:@"one.json"];
+    NSURL *two = [nested URLByAppendingPathComponent:@"two.jsonl"];
+    CHECK([@"hello" writeToURL:one atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    CHECK([@"abc" writeToURL:two atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    CHECK(!symlink(outside.path.fileSystemRepresentation, [run URLByAppendingPathComponent:@"linked-file"].path.fileSystemRepresentation));
+    CHECK(!symlink(root.path.fileSystemRepresentation, [run URLByAppendingPathComponent:@"linked-directory"].path.fileSystemRepresentation));
+    CHECK([[PerfSystemMetrics diskSnapshotForDirectory:run][@"disk_run_dir_bytes"] integerValue] == 8);
+    CHECK([manager removeItemAtURL:one error:nil]);
+    CHECK([[PerfSystemMetrics diskSnapshotForDirectory:run][@"disk_run_dir_bytes"] integerValue] == 3);
+    NSURL *alias = [root URLByAppendingPathComponent:@"alias"];
+    CHECK(!symlink(run.path.fileSystemRepresentation, alias.path.fileSystemRepresentation));
+    CHECK([PerfSystemMetrics diskSnapshotForDirectory:alias][@"disk_run_dir_bytes"] == NSNull.null);
+    CHECK(!mkfifo([run URLByAppendingPathComponent:@"pipe"].path.fileSystemRepresentation, 0600));
+    CHECK([PerfSystemMetrics diskSnapshotForDirectory:run][@"disk_run_dir_bytes"] == NSNull.null);
+    CHECK([manager removeItemAtURL:[run URLByAppendingPathComponent:@"pipe"] error:nil]);
+    NSURL *large = [root URLByAppendingPathComponent:@"large" isDirectory:YES];
+    CHECK([manager createDirectoryAtURL:large withIntermediateDirectories:YES attributes:nil error:nil]);
+    for (NSUInteger i = 0; i < 2050; i++) CHECK([manager createFileAtPath:[large.path stringByAppendingPathComponent:[@(i) stringValue]] contents:NSData.data attributes:nil]);
+    NSDictionary *bounded = [PerfSystemMetrics diskSnapshotForDirectory:large];
+    CHECK(bounded[@"disk_run_dir_bytes"] == NSNull.null);
+    NSString *reason = bounded[@"metric_availability"][@"disk_run_dir_bytes"][@"reason"];
+    CHECK(([@[@"entry_limit_exceeded", @"duration_limit_exceeded"] containsObject:reason]));
+    CHECK([bounded[@"disk_usable_bytes"] isKindOfClass:NSNumber.class]);
+    return 0;
+} }
+''')
+            sources = ROOT / 'ios/FTPerfTestApp/Sources'
+            binary = folder / 'test'
+            result = subprocess.run(['xcrun', '--sdk', 'macosx', 'clang', '-fobjc-arc', '-fblocks',
+                                     '-framework', 'Foundation', '-I', str(sources), str(main),
+                                     str(sources / 'PerfSystemMetrics.m'), '-o', str(binary)],
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr[-4000:])
+            result = subprocess.run([str(binary), str(folder)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr[-4000:])
+
     def test_actual_collectors_fd_cache_network_discontinuities_and_http_phase_isolation(self):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)

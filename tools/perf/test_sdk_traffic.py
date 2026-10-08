@@ -800,15 +800,12 @@ class SdkTrafficTests(unittest.TestCase):
                                                                    'scenario': scenario, 'metrics': metrics}]}})
                 view = matrix_traffic_presentation(records, 'en')
                 html = render_matrix_report(records, 'en')
-                active = html if framework == 'cocos' else large_panels(html)
+                active = large_panels(html)
                 svgs = re.findall(r'<svg.*?</svg>', active, re.S)
-                if framework == 'cocos':
-                    self.assertEqual(len(svgs), 1)
-                    self.assertNotIn('data-bar-chart', html)
-                else:
-                    plotted_cases = {rect.attrib['data-case'] for raw in svgs
-                                     for rect in ET.fromstring(raw).findall('rect')}
-                    self.assertEqual(plotted_cases, {label.replace('\n', ' ') for label in view['display_chart']['labels']})
+                self.assertIn('data-bar-chart', html)
+                plotted_cases = {rect.attrib['data-case'] for raw in svgs
+                                 for rect in ET.fromstring(raw).findall('rect')}
+                self.assertEqual(plotted_cases, {label.replace('\n', ' ') for label in view['display_chart']['labels']})
                 self.assertIn('1.35 MB', active)
                 self.assertIn('≥ 232.80 KB', html)
                 self.assertIn('Network bandwidth comparison', html)
@@ -818,6 +815,29 @@ class SdkTrafficTests(unittest.TestCase):
                 self.assertEqual(view['rows'][-1][-1], 'N/A')
                 self.assertNotIn('medium-replay-r1', html)
                 self.assertIn('<th>Replay</th>', html)
+
+    def test_cocos_network_and_bandwidth_span_rows_for_four_groups(self):
+        from report_assets.svg_charts import cocos_bar_layout, uses_cocos_bar_layout
+        for native in ('android', 'ios'):
+            with self.subTest(native=native):
+                records = self.repeated_traffic_fixture()[0][:4]
+                for index, record in enumerate(records, 1):
+                    record['identity'] = {'platform': native, 'framework': 'cocos', 'raw_platform': 'cocos'}
+                    record['model']['scenario_totals'][0]['network_rate'] = {'avg': index * 10, 'max': index * 20}
+                original = copy.deepcopy(records)
+                with cocos_bar_layout():
+                    markup = render_matrix_report(records, 'en', part='chart')
+                    self.assertTrue(uses_cocos_bar_layout(), 'Traffic rendering must restore its caller context')
+                self.assertEqual(len(re.findall(r'class="chart-card chart-card-wide"', markup)), 2)
+                self.assertEqual(markup.count('data-bar-groups="4"'), 2)
+                self.assertNotIn('min-width:', markup)
+                self.assertIn('bar-panels-small', markup)
+                panel = large_panels(markup)
+                view = matrix_traffic_presentation(records, 'en')
+                plotted = {rect.attrib['data-case'] for raw in re.findall(r'<svg.*?</svg>', panel, re.S)
+                           for rect in ET.fromstring(raw).findall('rect')}
+                self.assertEqual(plotted, {label.replace('\n', ' ') for label in view['network_chart']['labels']})
+                self.assertEqual(records, original)
 
     def test_traffic_chart_uses_per_value_units_and_spaced_labels(self):
         from report_presentation import sdk_traffic_bar

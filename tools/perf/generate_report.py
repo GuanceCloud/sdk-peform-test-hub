@@ -196,12 +196,14 @@ def load_run(path):
     for name, rows in artifact_rows.items():
         if any(row.get('run_id') != run['run_id'] for row in rows):
             raise ValueError(f'{name}: rows from another run are not comparable')
-    # Historical native iOS collectors recorded cadence in run.json but forced
-    # short extra samples at phase changes. Add the recorded cadence only to
-    # this in-memory projection, keeping the source samples unchanged.
+    # iOS native collectors, including Cocos, record cadence in run.json but
+    # force short extra samples at phase changes. Add the recorded cadence only
+    # to this in-memory projection, keeping the source samples unchanged.
     interval = run.get('requested_config', {}).get('measurement', {}).get('sample_interval_ms')
     samples = artifact_rows['resource_samples']
-    if (run.get('platform') == 'ios' and contract(run).get('version') == 1
+    ios_collector = (run.get('platform') == 'ios' or
+                     (run.get('platform') == 'cocos' and run.get('native_platform') == 'ios'))
+    if (ios_collector and contract(run).get('version') == 1
             and numeric(interval) and interval > 0
             and samples and all(numeric(row.get('elapsed_ms')) for row in samples)):
         artifact_rows['resource_samples'] = [dict({'cpu_peak_window_ms': interval}, **row) for row in samples]

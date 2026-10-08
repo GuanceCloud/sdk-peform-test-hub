@@ -88,7 +88,7 @@ export class PerfRun {
     const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
     this.store = new NativeRunStore(id);
     this.runsInProcess++;
-    const device = host<Row>('metrics');
+    const device = host<Row>('metrics', { run_id: id });
     const identity = Object.fromEntries(['native_platform', 'model', 'os_version', 'cpu_core_count', 'simulator', 'display_maximum_fps'].map(key => [key, device[key] ?? null]));
     this.previousCPU = typeof device.cpu_process_ms === 'number' ? device.cpu_process_ms : null;
     this.started = performance.now(); this.sampleStarted = this.started; this.phase = 'warmup';
@@ -118,7 +118,7 @@ export class PerfRun {
       sdk_connection_mode: scenario === 'baseline' ? 'not_initialized' : connection.datawayUrl ? 'dataway' : 'datakit',
       sdk_version: '0.1.0-alpha.7', session_replay_version: '0.1.0-alpha.7', device: identity,
       build_type: device.build_type ?? null, build_identity: device.build_identity ?? null,
-      measurement_contract: { version: 1, collector_version: 'cocos-native-collectors-v3',
+      measurement_contract: { version: 1, collector_version: 'cocos-native-collectors-v4',
         cpu_total_denominator: 'cpu_core_count', resource_phase: 'measured', resource_aggregation: 'duration_weighted',
         scheduler: SCHEDULER, execution_model: 'single_engine_thread_logical_lanes_async_http',
         sample_unit: p.engine.scene === 'gameplay_2d' ? 'game_state_sync_request' : 'producer_iteration_attempt', event_count_scope: 'generated_calls_not_delivery',
@@ -367,7 +367,7 @@ export class PerfRun {
   }
   private sample(): void {
     if (!this.store || !this.profile) return;
-    const now = performance.now(), elapsed = now-this.sampleStarted, native = host<Row>('metrics');
+    const now = performance.now(), elapsed = now-this.sampleStarted, native = host<Row>('metrics', { run_id: this.store.runID });
     const cpu = typeof native.cpu_process_ms === 'number' ? native.cpu_process_ms : null;
     const cpuPct = cpu !== null && this.previousCPU !== null && elapsed > 0 ? (cpu-this.previousCPU)/elapsed*100 : null;
     const base = { run_id: this.store.runID, scenario: this.scenario, phase: this.phase, time_ms: Date.now(), elapsed_ms: now-this.started };

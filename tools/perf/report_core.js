@@ -1396,9 +1396,14 @@ var FTPerfReportCore = (function () {
   function uploadedEvents(input) {
     var run = input.run || {}, envelope = input.envelope || {}, summary = envelope.summary || {};
     var events = input.events, channels = {}, total = 0;
+    var cocos = run.platform === 'cocos' || run.framework === 'cocos';
+    var sdkPlatform = cocos && run.platform === 'cocos' ? run.native_platform : run.platform;
+    var sdkVersion = cocos ? (run.native_sdk_versions || {}).sdk : run.sdk_version;
+    var supportedFramework = !run.framework || run.framework === (cocos ? 'cocos' : 'native');
     var result = {value: null, status: 'unavailable', unit: 'events',
       scope: 'log_rum_successful_records_whole_session', phase: 'whole_session',
       source: 'sdk-diagnostics/events.jsonl', method: 'pinned_serial_batch_success_v1',
+      sdk_identity: {platform: sdkPlatform, version: sdkVersion},
       channels: channels, reason: null};
     function unavailable(reason) { result.reason = reason; return result; }
     if (run.scenario === 'baseline') {
@@ -1413,15 +1418,15 @@ var FTPerfReportCore = (function () {
       result.reason = 'Legacy recorded count; channel and phase scope unverified';
       return result;
     }
-    if (!((run.platform === 'android' && run.sdk_version === '1.7.6-alpha08') ||
-          (run.platform === 'ios' && ['1.6.8-alpha.8', '1.6.8-alpha.9'].indexOf(run.sdk_version) !== -1)) ||
-        (run.framework && run.framework !== 'native'))
+    if (!((sdkPlatform === 'android' && sdkVersion === '1.7.6-alpha08') ||
+          (sdkPlatform === 'ios' && ['1.6.8-alpha.8', '1.6.8-alpha.9'].indexOf(sdkVersion) !== -1)) ||
+        !supportedFramework)
       return unavailable('SDK batch association is not verified for this version');
     if (input.complete_case_count !== 1)
       return unavailable('Whole-session uploads cannot be assigned to multiple cases');
     if (input.error || envelope.error || summary.last_error || envelope.schema_version !== 1 ||
         !run.run_id || envelope.run_id !== run.run_id || summary.schema_version !== 1 ||
-        !summary.session_id || summary.platform !== run.platform)
+        !summary.session_id || summary.platform !== sdkPlatform)
       return unavailable('Missing or mismatched diagnostic export');
     if (!Array.isArray(events) || summary.state !== 'stopped' ||
         !finite(summary.started_ms) || !finite(summary.updated_ms) || summary.updated_ms < summary.started_ms ||

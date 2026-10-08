@@ -4,13 +4,51 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from generate_report import generate
+from generate_report import generate, load_run, summarize_resources
 from generate_matrix_report import summarize, render
 from report_details import cocos_scene_statistics
 from test_report_details import write_fixture
 from measurement_contract import pairing_reasons
 
 class CocosReportTests(unittest.TestCase):
+    def test_ios_cpu_peaks_use_recorded_windows_without_rewriting_cocos_samples(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = write_fixture(Path(temporary), 'cocos-cpu-windows')
+            run_path = directory / 'run.json'
+            run = json.loads(run_path.read_text())
+            run.update(platform='cocos', native_platform='ios')
+            run_path.write_text(json.dumps(run))
+            rows = [dict(run_id=run['run_id'], phase='measured', elapsed_ms=end,
+                         sample_interval_ms=interval, cpu_process_pct_total=cpu,
+                         cpu_process_pct_single_core=cpu * 10,
+                         memory_phys_footprint_bytes=cpu)
+                    for end, interval, cpu in ((10995, 995, 5), (11995, 1000, 10),
+                                               (12005, 10, 1000))]
+            sample_path = directory / 'resource_samples.jsonl'
+            sample_path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+            original = sample_path.read_bytes()
+            data = load_run(directory)
+            resources = summarize_resources(data['resource_samples'])
+            cpu = resources['cpu_process_pct_total']
+            self.assertEqual(cpu['peak_aggregation'], 'fixed_duration_windows_v1')
+            self.assertAlmostEqual(cpu['max'], 14.95)
+            self.assertAlmostEqual(cpu['avg'], 24975 / 2005)
+            self.assertEqual(cpu['raw_interval_max'], 1000)
+            self.assertEqual(cpu['peak_sample_count'], 2)
+            self.assertEqual(cpu['peak_incomplete_duration_ms'], 5)
+            self.assertAlmostEqual(resources['cpu_process_pct_single_core']['max'], 149.5)
+            self.assertEqual(resources['memory_phys_footprint_bytes']['max'], 1000)
+            generate(directory)
+            single = json.loads((directory / 'report_summary.json').read_text())
+            self.assertAlmostEqual(single['resource_statistics']['cpu_process_pct_total']['max'], 14.95)
+            matrix = summarize([directory])
+            self.assertAlmostEqual(matrix['groups'][0]['metrics']['cpu_process_pct_total_max']['median'], 14.95)
+            self.assertEqual(sample_path.read_bytes(), original)
+            run['native_platform'] = 'android'
+            run_path.write_text(json.dumps(run))
+            android = summarize_resources(load_run(directory)['resource_samples'])
+            self.assertEqual(android['cpu_process_pct_total']['peak_aggregation'], 'legacy_interval_max')
+
     def test_timeline_repetitions_survive_fresh_and_preserved_cohort_split(self):
         from generate_matrix_report import comparison_run_sets
         groups = [{'run_ids': ['fresh-r1']}, {'run_ids': ['preserved-r2', 'preserved-r3']},

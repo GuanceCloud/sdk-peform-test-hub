@@ -107,4 +107,51 @@
     }
     return @(bytes);
 }
++ (NSDictionary *)diskSnapshotForDirectory:(NSURL *)directory {
+    // Only the current run's regular-file metadata; no contents, SDK storage,
+    // allocated-block/write counters, or other runs. Never follow symlinks.
+    const NSUInteger entryLimit = 2048;
+    const double durationLimitMs = 25;
+    double started = NSProcessInfo.processInfo.systemUptime;
+    NSFileManager *manager = NSFileManager.defaultManager;
+    id runBytes = NSNull.null, freeBytes = NSNull.null;
+    __block NSString *runReason = directory ? nil : @"run_context_missing";
+    NSString *freeReason = runReason;
+    NSUInteger entries = 0;
+    struct stat root;
+    BOOL validRoot = directory.isFileURL && !lstat(directory.path.fileSystemRepresentation, &root) && S_ISDIR(root.st_mode);
+    if (directory && !validRoot) runReason = freeReason = @"run_directory_unavailable";
+    if (validRoot) {
+        NSDictionary *filesystem = [manager attributesOfFileSystemForPath:directory.path error:nil];
+        NSNumber *free = filesystem[NSFileSystemFreeSize];
+        if ([free isKindOfClass:NSNumber.class] && free.doubleValue >= 0) freeBytes = free;
+        else freeReason = @"filesystem_free_space_unavailable";
+        NSDirectoryEnumerator *enumerator = [manager enumeratorAtURL:directory includingPropertiesForKeys:@[] options:0
+            errorHandler:^BOOL(NSURL *url, NSError *error) { runReason = @"directory_enumeration_failed"; return NO; }];
+        unsigned long long bytes = 0;
+        if (!enumerator) runReason = @"directory_enumeration_failed";
+        for (NSURL *entry in enumerator) {
+            if (++entries > entryLimit) { runReason = @"entry_limit_exceeded"; break; }
+            if ((NSProcessInfo.processInfo.systemUptime - started) * 1000 > durationLimitMs) {
+                runReason = @"duration_limit_exceeded"; break;
+            }
+            struct stat info;
+            if (lstat(entry.path.fileSystemRepresentation, &info)) { runReason = @"file_metadata_unavailable"; break; }
+            // Foundation's URL enumerator does not descend into symlinks.
+            if (S_ISLNK(info.st_mode)) continue;
+            if (S_ISREG(info.st_mode) && info.st_size >= 0) bytes += info.st_size;
+            else if (!S_ISDIR(info.st_mode)) { runReason = @"unsupported_file_type"; break; }
+        }
+        if (!runReason) runBytes = @(bytes);
+    }
+    return @{@"disk_run_dir_bytes":runBytes, @"disk_usable_bytes":freeBytes,
+        @"metric_availability":@{
+            @"disk_run_dir_bytes":@{@"status":runReason ? @"unavailable" : @"available", @"reason":runReason ?: NSNull.null},
+            @"disk_usable_bytes":@{@"status":freeReason ? @"unavailable" : @"available", @"reason":freeReason ?: NSNull.null}},
+        @"disk_collection":@{@"source":@"PerfSystemMetrics.diskSnapshotForDirectory", @"scope":@"current_run_artifacts",
+            @"size_kind":@"logical_regular_file_bytes", @"free_space_scope":@"containing_filesystem",
+            @"snapshot_atomic":@NO, @"follows_symlinks":@NO, @"entry_limit":@(entryLimit),
+            @"duration_limit_ms":@(durationLimitMs), @"observed_entries":@(entries),
+            @"duration_ms":@((NSProcessInfo.processInfo.systemUptime-started)*1000)}};
+}
 @end

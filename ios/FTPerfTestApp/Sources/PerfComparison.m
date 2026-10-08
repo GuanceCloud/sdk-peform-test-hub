@@ -58,14 +58,14 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback, i
     }
     id start=result[@"disk_run_dir_bytes_start"], end=result[@"disk_run_dir_bytes_end"];
     result[@"disk_run_dir_bytes_growth"] = PerfReportNumber(start) && PerfReportNumber(end) ? @([end doubleValue]-[start doubleValue]) : NSNull.null;
-    id free=NSNull.null; NSUInteger diskCount=0;
+    id free=NSNull.null; NSMutableArray *diskSamples=[NSMutableArray new];
     for (NSDictionary *sample in timed) {
         id value=sample[@"disk_usable_bytes"];
         if (PerfReportNumber(value) && [value doubleValue]>=0 && (!PerfReportNumber(free) || [value doubleValue]<[free doubleValue])) free=value;
-        if (PerfReportNumber(sample[@"disk_run_dir_bytes"]) && [sample[@"disk_run_dir_bytes"] doubleValue]>=0) diskCount++;
+        if (PerfReportNumber(sample[@"disk_run_dir_bytes"]) && [sample[@"disk_run_dir_bytes"] doubleValue]>=0) [diskSamples addObject:sample];
     }
-    result[@"disk_usable_bytes_min"]=free; result[@"disk_sample_count"]=@(diskCount);
-    result[@"disk_observation_span_ms"]=timed.count>1 ? @([timed.lastObject[@"elapsed_ms"] doubleValue]-[timed.firstObject[@"elapsed_ms"] doubleValue]) : NSNull.null;
+    result[@"disk_usable_bytes_min"]=free; result[@"disk_sample_count"]=@(diskSamples.count);
+    result[@"disk_observation_span_ms"]=diskSamples.count>1 ? @([diskSamples.lastObject[@"elapsed_ms"] doubleValue]-[diskSamples.firstObject[@"elapsed_ms"] doubleValue]) : NSNull.null;
     return result;
 }
 @interface PerfComparison ()

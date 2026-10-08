@@ -8,4 +8,5 @@
 + (NSDictionary *)networkInterfaces;
 + (NSDictionary *)networkRates:(NSDictionary *)current previous:(NSDictionary *)previous seconds:(double)seconds;
 + (id)databaseBytesAtURL:(NSURL *)url;
++ (NSDictionary *)diskSnapshotForDirectory:(NSURL *)directory;
 @end

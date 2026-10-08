@@ -33,6 +33,17 @@ The adapter is reproducible and leaves the installed Creator engine unchanged.
 
 ## Shared contract adoption
 
+Cocos iOS collector `cocos-native-collectors-v4` records the current Run
+directory's regular-file logical bytes and its containing filesystem's free
+bytes in each resource sample. The bridge receives the current run ID; it does
+not scan other runs or follow symlinks. Metadata enumeration stops at 2,048
+entries or a 25 ms elapsed-time check, returning an unavailable observation
+with a reason instead of a partial total. `disk_collection` records scope,
+limits, scanned entries and duration; snapshots are not atomic. Simulator free
+space belongs to the shared host filesystem. Run directory growth describes
+test artifacts, not SDK cache size, allocated disk blocks or bytes written.
+Historical runs without these fields require new collection.
+
 Use the shared runner with `--framework cocos` and an operating-system
 `--platform ios|android`. Version 2 examples are
 [runner-ios.json](configs/runner-ios.json) and
@@ -776,14 +787,19 @@ runs, the separate SDK transport diagnostic reports observed Replay HTTP body
 bytes. These transport bytes exclude headers and TLS/TCP overhead and do not
 prove backend ingestion.
 Android UID traffic includes the entire application's network activity; Cocos iOS
-has no corresponding process/Replay network-byte collector yet.
+simulator traffic uses the shared PID-scoped observer, including loopback, with
+verified run and launch identity. Physical Cocos iOS process traffic remains
+unavailable. Replay HTTP body bytes remain separate native SDK diagnostics.
 
 
 ## Report diagnostics and phase coverage
 
 Shared HTML and Word report measured CPU/memory separately from warmup and drain,
 using the existing duration-weighted resource calculation and each metric's own
-coverage. Drain observations describe upload-tail cost, not server ingestion.
+coverage. Cocos iOS CPU peaks and timelines use complete fixed-duration windows
+at the recorded sampling cadence, including short boundary intervals by duration.
+Raw interval maxima remain available in evidence; incomplete windows do not
+supply peaks. Drain observations describe upload-tail cost, not server ingestion.
 Replay capture attempts, saved images, skip counts and phase outcome balance are
 shown alongside payload observations. Near-static suppression is not a performance
 drop; asynchronous completions may cross phase boundaries. Actual recording
@@ -794,6 +810,12 @@ New Cocos runs export `workload_definition.schema_version=1`, sanitized resolved
 settings and `applied_config` at the public initialization boundary. A returned
 initialization call does not verify SDK internal state or backend acceptance.
 Historical exports retain their original metadata limitations.
+
+SDK uploaded event counts use the independently recorded native SDK identity and
+the shared serial Log/RUM batch calculation. Complete, matching diagnostic streams
+from supported native versions can supply whole-session record counts, including
+warmup and drain. Replay files, generated calls and unknown or ambiguous native
+batches are excluded; missing native identity remains unavailable.
 
 The maintained iOS builder accepts `--jobs 1` through `--jobs 4`, defaulting to 2.
 Reuse the existing simulator and run device scenarios sequentially.

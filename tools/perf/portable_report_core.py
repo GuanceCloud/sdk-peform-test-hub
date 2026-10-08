@@ -59,7 +59,8 @@ def compatibility_cases(rows):
 
 def uploaded_events(run, envelope, events, complete_case_count, error=None, legacy_count=None):
     """Same conservative event-count calculation used by iOS JavaScriptCore."""
-    run_fields = ('run_id', 'platform', 'framework', 'sdk_version', 'scenario')
+    run_fields = ('run_id', 'platform', 'framework', 'sdk_version', 'scenario',
+                  'native_platform', 'native_sdk_versions')
     event_fields = ('schema_version', 'session_id', 'event_type', 'channel', 'time_ms',
                     'count', 'attempt_id', 'status_code', 'outcome', 'transport_error')
     summary_fields = ('schema_version', 'session_id', 'platform', 'state', 'started_ms',
