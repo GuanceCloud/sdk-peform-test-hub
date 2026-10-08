@@ -495,9 +495,9 @@ full row, and narrow report containers use one card per row. Use vertically
 stacked panels for dense groups instead of requiring horizontal scrolling. Panels of the same metric
 share one Y range and preserve all cases, zero values, signed deltas and missing
 observations. Place validated baseline pairs next to each other without changing
-their case IDs or comparison eligibility. The shared native Android/iOS HTML
-generators implement this layout; Cocos and native in-app geometry remain explicit
-presentation migration gaps until their separately scoped redesigns.
+their case IDs or comparison eligibility. The shared Android/iOS/Cocos HTML
+generators implement this layout; native in-app geometry remains an explicit
+presentation migration gap until its separately scoped redesign.
 Native resource mean and peak bars show their respective valid paired difference
 annotations: calculate each run's SDK value minus its linked baseline value,
 then take the median of those differences. Do not substitute the difference of

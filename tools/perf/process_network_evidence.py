@@ -67,7 +67,7 @@ def process_network_window(evidence, stress, case_id, run_id, *, traffic_phase='
     ends = [row for row in events if row.get('phase') == 'complete']
     if traffic_phase == 'measured_and_drain':
         ends = [row for row in case_events if row.get('measurement_phase') == 'drain'
-                and row.get('phase') in ('drain_complete', 'complete')]
+                and row.get('phase') in ('drain_complete', 'complete', 'diagnostics_window')]
     if not reason and (len(starts) != 1 or len(ends) != 1):
         reason = 'Missing unambiguous ' + traffic_phase + ' phase boundaries'
     partial_end = False

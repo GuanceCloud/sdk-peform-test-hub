@@ -109,7 +109,7 @@ class Build:
     def save(self):
         atomic_json(self.output / 'build-manifest.json', self.manifest)
 
-    def run(self, name: str, command: list[str], cwd: Path, accepted=(0,), timeout=1800):
+    def run(self, name: str, command: list[str], cwd: Path, accepted=(0,), timeout=1800, env=None):
         log = self.output / f'{len(self.manifest["steps"]) + 1:02d}-{name}.log'
         step = {'name': name, 'command': list(map(str, command)), 'cwd': str(cwd),
                 'log': log.name, 'status': 'running'}
@@ -120,7 +120,7 @@ class Build:
         with log.open('wb') as output:
             try:
                 process = subprocess.Popen(command, cwd=cwd, stdout=output, stderr=subprocess.STDOUT,
-                                           start_new_session=True)
+                                           start_new_session=True, env=env)
             except OSError as error:
                 step.update(status='failed', error=str(error))
                 self.save()
@@ -194,12 +194,22 @@ class Build:
                 raise BuildError('The official SDK extension is missing; run a full build first')
         else:
             creator = require_tool(args.creator, 'Creator 3.8.8')
+            export_environment = None
+            if args.platform == 'ios':
+                # Xcode's Python or a host shell may export the macOS SDKROOT.
+                # Creator invokes CMake before our explicit native configure;
+                # that first configure must already select an iOS SDK.
+                sdk = 'iphonesimulator' if args.target == 'simulator' else 'iphoneos'
+                sdk_path = subprocess.check_output([require_tool('xcrun', 'Xcode'),
+                                                   '--sdk', sdk, '--show-sdk-path'], text=True).strip()
+                export_environment = {**os.environ, 'SDKROOT': sdk_path}
             # This local CLI installs the already-locked extension, not packages.
             self.run('sdk-extension-install', [node, str(sdk_cli), 'install', '--project', str(PROJECT),
                      '--creator', '3', '--replay', '--ios-dependency-manager', 'cocoapods'], PROJECT)
             with explicit_native_installation(extension):
                 self.run('creator-export', [creator, '--project', str(PROJECT), '--build',
-                         f'stage=build;configPath={config_path}'], PROJECT, accepted=(36,), timeout=900)
+                         f'stage=build;configPath={config_path}'], PROJECT, accepted=(36,), timeout=900,
+                         env=export_environment)
             if asset_identity(config) != fingerprint:
                 raise BuildError('Host assets changed during Creator export; export again from a stable source tree')
             if not native.is_dir() or not build_root.is_dir():
@@ -285,11 +295,14 @@ class Build:
         # Install bridge Pods now, then reapply the authoritative native pins.
         self.official_native_install(node, extension, build_root, 'ios-sdk-project-install')
         self.integrate(native, build_root, 'ios-reapply-native-pins')
-        self.run('ios-pods', [pod, 'update', 'GuanceSDK', 'FTCocosBridge', 'FTCocosReplayBridge', '--no-repo-update'], project)
+        pod_command = ([pod, 'update', 'GuanceSDK', 'FTCocosBridge', 'FTCocosReplayBridge', '--no-repo-update']
+                       if (project / 'Podfile.lock').is_file() else [pod, 'install'])
+        self.run('ios-pods', pod_command, project)
         self.run('ios-build', [xcodebuild, '-workspace', str(project / 'FTPerfCocos.xcworkspace'),
                  '-scheme', 'FTPerfCocos-mobile', '-configuration', args.configuration, '-sdk', sdk,
                  '-destination', destination, '-jobs', str(args.jobs), '-derivedDataPath', str(derived),
-                 'CODE_SIGNING_ALLOWED=NO', 'IPHONEOS_DEPLOYMENT_TARGET=15.0', 'build'], project)
+                 'CODE_SIGNING_ALLOWED=NO', 'IPHONEOS_DEPLOYMENT_TARGET=15.0',
+                 'CLANG_CXX_LANGUAGE_STANDARD=c++17', 'build'], project)
         self.manifest['signing'] = 'disabled; physical-device installation requires local signing'
         return derived / f'Build/Products/{args.configuration}-{sdk}/FTPerfCocos-mobile.app'
 

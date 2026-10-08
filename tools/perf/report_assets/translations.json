@@ -768,5 +768,10 @@
   "Observed": "已观测",
   "SDK event cache occupancy": "SDK 事件缓存占用",
   "Android FileDataStore occupancy": "Android FileDataStore 占用",
-  "SDK event cache occupancy measures logical file sizes: Android FileDataStore tree plus SQLite/sidecars; iOS SQLite/sidecars. Includes retained history and storage metadata; excludes Replay, host outputs and memory queues. Samples are not atomic; missing or bounded-out scans remain N/A. Paired changes are not isolated new SDK allocations.": "SDK 事件缓存统计逻辑文件大小：Android 为 FileDataStore 目录与 SQLite 及附属文件，iOS 为 SQLite 及附属文件。包含历史残留和存储元数据，不包含 Replay、测试输出及内存队列。采样非原子操作；缺失或扫描超限保留 N/A。配对变化不能单独归因于 SDK 新增分配。"
+  "SDK event cache occupancy measures logical file sizes: Android FileDataStore tree plus SQLite/sidecars; iOS SQLite/sidecars. Includes retained history and storage metadata; excludes Replay, host outputs and memory queues. Samples are not atomic; missing or bounded-out scans remain N/A. Paired changes are not isolated new SDK allocations.": "SDK 事件缓存统计逻辑文件大小：Android 为 FileDataStore 目录与 SQLite 及附属文件，iOS 为 SQLite 及附属文件。包含历史残留和存储元数据，不包含 Replay、测试输出及内存队列。采样非原子操作；缺失或扫描超限保留 N/A。配对变化不能单独归因于 SDK 新增分配。",
+  "Frame Callback FPS": "帧回调 FPS",
+  "Observed callback FPS": "实测回调 FPS",
+  "Last observed window": "最后观察窗口",
+  "Time since first measured frame sample (s)": "各轮首个测量帧样本后的时间（秒）",
+  "Cocos update callbacks and scene operations supplement the native collectors. Callback FPS is not GPU or display presentation FPS. Replay comparisons use the recorded same-load no-Replay control; they are configuration differences unless independent switching is verified.": "Cocos 更新回调和场景操作补充原生采集指标。回调 FPS 不等于 GPU 或屏幕呈现帧率。Replay 对比使用记录的同负载关闭 Replay 对照；未验证独立开关时属于配置差异。"
 }

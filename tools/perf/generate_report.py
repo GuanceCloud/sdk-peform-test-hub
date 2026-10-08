@@ -358,8 +358,7 @@ def table(rows, columns):
 
 def generate(path, baseline_path=None, lang="en"):
     from report_assets.svg_charts import cocos_bar_layout
-    run = read_json(Path(path) / 'run.json')
-    with cocos_bar_layout(run.get('framework') == 'cocos' or run.get('platform') == 'cocos'):
+    with cocos_bar_layout(False):
         return _generate(path, baseline_path, lang)
 
 
@@ -463,7 +462,8 @@ def _generate(path, baseline_path=None, lang="en"):
             ('Android PSS' if android_memory else 'Physical footprint',
              format_bytes(pss * 1024 if numeric(pss) else None) if android_memory else format_bytes(footprint),
              'Android PSS and iOS physical footprint are different measures; platforms are never pooled.' if android_memory else 'Distinct from resident memory and Android PSS'),
-            ('Frame callback FPS', display(frames['render_fps']), 'Observed callback intervals; not presented frames'),
+            *([] if run.get('platform') == 'cocos' else [
+                ('Frame callback FPS', display(frames['render_fps']), 'Observed callback intervals; not presented frames')]),
             ('Run status', status, 'Completion does not establish performance acceptance')]),
             '<nav><a href="#overview">Scenario Overview</a><a href="#stress">Stress Evidence</a><a href="#resources">Resource Evidence</a><a href="#compatibility">Compatibility</a><a href="#raw">Raw Tables</a><a href="#json">Raw JSON</a></nav>']
         groups['performance'].append('<h3 id="stress">Stress Evidence</h3>')
@@ -514,16 +514,13 @@ def _generate(path, baseline_path=None, lang="en"):
             value = pair['deltas'].get(key, {}).get('absolute')
             delta_charts.append(bars(label + ' delta vs baseline', [run.get('scenario', 'unknown')],
                                 [{'label': 'Absolute delta', 'color': '#f97316', 'values': [value / divisor if numeric(value) else None]}], unit))
-        resource_timeline = timelines(data)
-        if run.get('platform') == 'cocos':
-            from cocos_report_presentation import timeline_grid
-            from ios_report_presentation import align_samples
-            resource_timeline = timeline_grid(align_samples([(run.get('scenario'), run['run_id'], data['resource_samples'])]), run.get('native_platform'))
+        resource_timeline = timelines(data, include_frames=run.get('platform') != 'cocos')
         groups['comparisons'] += [chart_grid(delta_charts, 'N/A — no eligible paired measurements.'),
             table([{'metric': key, **value} for key, value in pair['deltas'].items() if not key.startswith('network_')], [('metric', 'Metric'), ('absolute', 'Absolute delta'), ('relative_pct', 'Relative %')])]
         groups['performance'] += ['<h3>Disk Evidence</h3>', disk_table(metrics),
             '<h3>Request and delivery status</h3>', network_table(metrics),
-            '<h3>Time Series</h3>', '<p class="muted">Measured phase only. CPU legends show duration-weighted means; other legends show the last sample.</p>', resource_timeline,
+            '<h3>Time Series</h3>', '<p class="muted">Measured phase only. CPU legends show duration-weighted means; other legends show the last sample.</p>', resource_timeline]
+        groups['specialized' if run.get('platform') == 'cocos' else 'performance'] += [
             '<h3>Frame Timing</h3>', table([frames], [(key, key) for key in frames])]
         groups['specialized'] += ['<h3>Replay Evidence</h3>', table(data['replay_samples'], [(key, key) for key in ('phase', 'capture_target_fps', 'capture_attempt_count', 'image_saved_count', 'observed_saved_fps', 'observation_window_ms', 'image_payload_bytes', 'segment_payload_bytes', 'recorded_duration_ms', 'availability')]),
             '<p class="muted">Replay image bytes, segment bytes and process traffic have different scopes. Missing native recorder counters are not estimated from configured limits.</p>']

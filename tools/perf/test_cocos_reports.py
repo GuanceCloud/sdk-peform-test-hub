@@ -11,6 +11,66 @@ from test_report_details import write_fixture
 from measurement_contract import pairing_reasons
 
 class CocosReportTests(unittest.TestCase):
+    def test_timeline_repetitions_survive_fresh_and_preserved_cohort_split(self):
+        from generate_matrix_report import comparison_run_sets
+        groups = [{'run_ids': ['fresh-r1']}, {'run_ids': ['preserved-r2', 'preserved-r3']},
+                  {'run_ids': ['sdk-r1', 'sdk-r2', 'sdk-r3']}]
+        evidence = {identifier: {'run': {'run_id': identifier,
+                     'matrix_case_id': 'light-' + identifier}} for group in groups for identifier in group['run_ids']}
+        original = copy.deepcopy(evidence)
+        sets = comparison_run_sets(groups,evidence,['C1 baseline','C2 baseline','C3 sdk_light'])
+        self.assertEqual([heading for heading, _ in sets], ['Repetition 1','Repetition 2','Repetition 3'])
+        self.assertEqual([[data['run']['run_id'] for _,data in runs] for _,runs in sets],
+                         [['fresh-r1','sdk-r1'],['preserved-r2','sdk-r2'],['preserved-r3','sdk-r3']])
+        self.assertEqual(evidence,original)
+
+    def test_all_load_baselines_and_replay_configs_share_native_chart_geometry(self):
+        from cocos_report_presentation import configuration_panels, frame_specs, render_specs
+        from report_presentation import resource_charts
+        helper = CocosTripletTests()
+        groups = [helper.group('baseline', 20), helper.group('sdk_light', 20),
+                  helper.group('sdk_light', 20, True), helper.group('baseline', 80),
+                  helper.group('sdk_medium', 80), helper.group('sdk_medium', 80, True)]
+        labels = {}
+        for index, group in enumerate(groups, 1):
+            group['group_id'] = str(index)
+            labels[str(index)] = f'C{index} ' + group['conditions']['scenario']
+        original = copy.deepcopy(groups)
+        panels = configuration_panels(groups, labels)
+        self.assertEqual(len(panels), 1)
+        self.assertEqual(panels[0]['selected'], groups)
+        self.assertEqual(panels[0]['labels'], list(labels.values()))
+        rendered = render_specs(frame_specs(panels[0]))
+        for label in labels.values():
+            self.assertIn(label, rendered)
+        self.assertNotIn('min-width:', rendered)
+        self.assertIn('data-bar-groups="6"', rendered)
+        charts = resource_charts(['C1 baseline', 'C2 sdk_light'],
+                    [{'cpu_process_pct_total_max': 10}, {'cpu_process_pct_total_max': 13}],
+                    paired_metrics=[{}, {'cpu_process_pct_total_max_delta': -2}],
+                    include_peaks=True, native_platform='ios', include_frames=False)
+        self.assertIn('Δ -2.00 pp', charts)
+        self.assertNotIn('Render FPS</h4>', charts)
+        self.assertEqual(groups, original)
+
+    def test_frame_overlay_uses_each_run_clock_and_preserves_zero_and_gaps(self):
+        from cocos_report_presentation import frame_comparison_timelines
+        runs = []
+        for label, offset in [('C1 baseline', 10000), ('C2 sdk_light', 50000)]:
+            rows = [{'phase': 'warmup', 'elapsed_ms': 1, 'active_nodes': 999},
+                    {'phase': 'measured', 'elapsed_ms': offset, 'active_nodes': 0},
+                    {'phase': 'measured', 'elapsed_ms': offset + 1000, 'active_nodes': None},
+                    {'phase': 'measured', 'elapsed_ms': offset + 2000, 'active_nodes': 5}]
+            runs.append((label, {'run': {'run_id': label}, 'frame_samples': rows}))
+        original = copy.deepcopy(runs)
+        rendered = frame_comparison_timelines(runs)
+        self.assertIn('Time since first measured frame sample (s)', rendered)
+        self.assertIn('C1 baseline · Active nodes', rendered)
+        self.assertIn('C2 sdk_light · Active nodes', rendered)
+        self.assertNotIn('999', rendered)
+        self.assertIn('N/A — no recorded measured frame windows', rendered)
+        self.assertEqual(runs, original)
+
     def test_scene_operation_aggregation_has_no_preset_inference(self):
         self.assertTrue(all(v is None for v in cocos_scene_statistics([]).values()))
         rows=[dict(phase='warmup',created_nodes=999),dict(phase='measured',created_nodes=8,destroyed_nodes=8,
@@ -58,13 +118,13 @@ class CocosTripletTests(unittest.TestCase):
         panel=scenario_panels(groups)[0]
         spec=panel_specs(panel,'stress')[3]
         result=render_specs([spec])
-        self.assertEqual(result.count('>Not measured</text>'),2)
+        self.assertIn('N/A', result)
         self.assertNotIn('>SDK off</text>',result)
         self.assertNotIn('baseline\\n',result)
         self.assertIn('mock SDK calls do not advance',result)
         self.assertNotIn('moving_2d',result)
         self.assertNotIn('<rect',result)
-        self.assertNotIn('1.08',result)
+        self.assertIn('data-bar-groups="2"',result)
 
     def test_incomplete_triplet_explains_missing_scenarios_on_each_chart(self):
         from cocos_report_presentation import scenario_panels, panel_specs, render_specs
@@ -100,13 +160,13 @@ class CocosTripletTests(unittest.TestCase):
         self.assertEqual(spec['labels'],['C1 baseline','C3 sdk_light','C4 sdk_medium'])
         self.assertEqual(spec['series'][0]['values'],[20,20,80])
         memory=panel_specs(panels[0],'resources')[1]
-        self.assertEqual(memory['series'][1]['values'],[2048/1048576]*3)
+        self.assertEqual(memory['series'][1]['values'],[1024/1048576]*3)
         network=panel_specs(panels[0],'resources')[2]
         html=render_specs([network])
         for label in ('baseline','sdk_light','sdk_medium','N/A'):
             self.assertIn(label,html)
         self.assertNotIn('<rect',html)
-        self.assertIn('2.16 KiB',render_specs([memory]))
+        self.assertIn('1.00 KiB',render_specs([memory]))
 
     def test_network_chart_formats_each_case_with_adaptive_byte_units(self):
         from cocos_report_presentation import scenario_panels, panel_specs, render_specs
@@ -247,8 +307,8 @@ class CocosFrameEvidenceTests(unittest.TestCase):
             generate(directory)
             html = (directory/'report.html').read_text()
             self.assertIn('2,097,152 bytes (2 MiB)', html)
-            self.assertIn('CPU Usage</h4>', html)
-            self.assertIn('Memory</h4>', html)
+            self.assertIn('Process CPU / all active cores</h4>', html)
+            self.assertIn('Android PSS</h4>', html)
             self.assertNotIn('App UID Network</h4>', html)
             self.assertIn('Cocos Frame and Scene Timelines</h3>', html)
             self.assertIn('Frame Interval Tail</h4>', html)

@@ -181,11 +181,17 @@ def main():
             # Creator 3.8.8's bundled Enoki specializes standard arithmetic traits.
             # Xcode 26.6 newly diagnoses these as errors. Preserve the warning and
             # avoid editing the shared engine installation or SDK packages.
-            prefix = (compatibility + '\nif(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")\n'
+            prefix = (compatibility + '\nif(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_GENERATOR STREQUAL "Xcode")\n'
                       '  add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Wno-error=invalid-specialization>")\n'
                       'endif()\n\n')
             text = text.replace('include(${CC_PROJECT_DIR}/../common/CMakeLists.txt)', prefix + 'include(${CC_PROJECT_DIR}/../common/CMakeLists.txt)')
             cmake.write_text(text)
+        text = text.replace('if(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")',
+                            'if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")')
+        # Creator's Xcode toolchain can deliberately skip compiler identification,
+        # leaving CMAKE_CXX_COMPILER_ID empty even though Xcode uses Apple Clang.
+        text = text.replace('if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")',
+                            'if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_GENERATOR STREQUAL "Xcode")')
         build = json.loads((ROOT / 'creator3/build-ios.json').read_text())
         minimum = str(build['packages']['ios']['targetVersion'])
         if not re.fullmatch(r'\d+(?:\.\d+){0,2}', minimum) or int(minimum.split('.')[0]) < 15:

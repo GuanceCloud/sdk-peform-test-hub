@@ -103,7 +103,8 @@ export class PerfRun {
     try {
     const metadata: Row = {
       schema_version: 3, run_id: id, platform: 'cocos', native_platform: sys.os === sys.OS.IOS ? 'ios' : 'android',
-      scenario, host_launch_id: hostLaunchID ?? null, start_time_ms: Date.now(), creator_version: p.creator_version, sdk_versions: p.dependencies,
+      scenario, package: device.package ?? null, host_launch_id: hostLaunchID ?? null,
+      start_time_ms: Date.now(), creator_version: p.creator_version, sdk_versions: p.dependencies,
       matrix_case_id: p.execution?.matrix_case_id ?? null, baseline_case_id: p.execution?.baseline_case_id ?? null,
       baseline_run_id: links.baselineRunId ?? p.execution?.baseline_run_id ?? null,
       replay_control_run_id: links.replayControlRunId ?? p.execution?.replay_control_run_id ?? null,
@@ -111,6 +112,7 @@ export class PerfRun {
       acceptance_gate: gate.status ?? 'pending', execution_policy: 'exploratory_preserved_storage_v1',
       process_boundary: p.execution?.process_boundary ?? null,
       isolation_evidence: { version: 1, launch_id: hostLaunchID ?? null,
+        process_id: device.process_id ?? null,
         sdk_initialized_before_run: this.hasStartedSDK, performance_runs_in_process: this.runsInProcess },
       native_sdk_versions: device.native_sdk_versions ?? null,
       sdk_connection_mode: scenario === 'baseline' ? 'not_initialized' : connection.datawayUrl ? 'dataway' : 'datakit',

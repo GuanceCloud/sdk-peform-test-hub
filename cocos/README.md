@@ -124,6 +124,46 @@ memory definitions stay distinct (Android PSS versus iOS footprint). iOS workloa
 `NSURLSessionTaskMetrics` are not available for Cocos XHR; missing traffic metrics
 remain unavailable instead of substituting payload estimates.
 
+Cocos reports use the shared native workload, CPU, memory, disk, traffic and
+timeline components. Every light/medium baseline, SDK and Replay configuration
+retains its case label. Per-run peaks are aggregated by median, and mean/peak
+overhead annotations use the median of valid paired differences. Frame callback
+FPS, interval tails, slow-frame ratios and scene operations appear in Specialized
+Results. Independent frame runs align to their own first measured sample, keep
+their run IDs, and preserve missing observations.
+
+On iOS simulators, the adapter starts the shared PID-scoped process network
+observer after launch and exports its raw samples through the collection/drain
+boundary. The native bridge records PID and bundle identity for normalization.
+These process totals and SDK HTTP body bytes retain distinct scopes. Historical
+runs without this identity evidence remain unavailable for process traffic.
+
+Build using the existing Creator installation and one build job:
+
+```sh
+python3 cocos/tools/build.py --platform ios --target simulator --jobs 1
+```
+
+The build entry point selects the iOS SDK before Creator export, installs Pods
+when no lockfile exists, and applies C++17 plus the scoped Enoki compatibility
+warning option for the Xcode generator. It preserves the installed engine and
+records each build attempt under ignored `perf-results/cocos/` directories.
+
+Run the default 18-case campaign on one existing booted simulator:
+
+```sh
+python3 tools/perf/run.py --platform ios --framework cocos --target simulator \
+  --device "$IOS_SIMULATOR_UDID" --app /path/to/FTPerfCocos-mobile.app \
+  --profile cocos/configs/runner-ios.json --mode compare \
+  --output perf-results/cocos/single-device-verification
+python3 tools/perf/generate_word_report.py --matrix /path/to/matrix.json \
+  --output /path/to/report.docx --lang zh
+```
+
+Supply connection values through an explicitly sourced ignored `.env.*.local`
+copy of the root template. Simulator results and local intake receipts remain
+exploratory evidence; report status keeps measurement and delivery separate.
+
 The native diagnostics collector starts before SDK initialization. Warmup,
 measured and drain windows use native snapshots. After producers, Replay and the
 RUM view stop, the native drain uses a 120-second soft window, 30-second progress

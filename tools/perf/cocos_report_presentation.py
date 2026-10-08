@@ -1,10 +1,30 @@
-"""Cocos triplets: compare load tiers within one engine/device/Replay condition."""
+"""Cocos frame/scene additions to the shared native report presentation."""
 import json
 from collections import defaultdict
 from report_presentation import bars, chart_grid, finite, stress_chart_data
 from measurement_contract import uid_rates  # Compatibility import for existing report callers.
 
 SCENARIOS = ('baseline', 'sdk_light', 'sdk_medium')
+
+
+def configuration_panels(groups, labels):
+    """Retain every recorded configuration, including both same-rate baselines.
+
+    Callers supply the shared paired order and stable case labels. Sharing a
+    panel does not establish comparison eligibility; only recorded links do.
+    """
+    cohorts = defaultdict(list)
+    for group in groups:
+        condition = group['conditions']
+        if condition.get('platform') != 'cocos' and condition.get('framework') != 'cocos':
+            continue
+        key = {field: condition.get(field) for field in
+               ('native_platform', 'device', 'build_identity', 'build_type', 'requested_engine')}
+        key['applied_engine'] = (condition.get('applied_config') or {}).get('engine')
+        cohorts[json.dumps(key, sort_keys=True)].append(group)
+    return [dict(selected=members[start:start + 8],
+                 labels=[labels[group['group_id']] for group in members[start:start + 8]])
+            for members in cohorts.values() for start in range(0, len(members), 8)]
 
 
 def scenario_panels(groups):
@@ -57,7 +77,7 @@ def scenario_panels(groups):
 def panel_data(panel):
     metrics, targets = [], []
     for group in panel['selected']:
-        metrics.append({key: stats.get('max' if key.endswith(('_peak', '_max')) else 'median')
+        metrics.append({key: stats.get('median')
                         for key, stats in group['metrics'].items()} if group else {})
         targets.append((group['conditions'].get('config') or {}).get('rate_per_second') if group else None)
     return metrics, targets
@@ -118,7 +138,7 @@ SCENE_NOTE = 'Actual engine-thread scene operations. Scene update excludes rende
 def frame_specs(panel):
     metrics, _ = panel_data(panel)
     def spec(title, unit, series, note):
-        return dict(title=title, unit=unit, labels=list(SCENARIOS), note=note, series=[
+        return dict(title=title, unit=unit, labels=panel.get('labels', list(SCENARIOS)), note=note, series=[
             dict(label=label, color=color, values=[m.get(key)*scale if finite(m.get(key)) else None for m in metrics])
             for key, label, color, scale in series])
     return [
@@ -131,6 +151,8 @@ def frame_specs(panel):
         spec('Scene Node Activity', '', [('cocos_active_nodes_peak', 'Active nodes peak', '#059669', 1),
                                        ('cocos_created_nodes', 'Nodes created', '#2563eb', 1),
                                        ('cocos_destroyed_nodes', 'Nodes destroyed', '#be123c', 1)], SCENE_NOTE),
+        spec('Frame Callback FPS', ' FPS', [('render_fps', 'Observed callback FPS', '#16a34a', 1)],
+             FRAME_NOTE),
     ]
 
 
@@ -160,14 +182,13 @@ def frame_rows(rows):
     return result
 
 
-def frame_timeline_grid(rows):
-    from ios_report_presentation import chart
+def frame_timeline_specs():
     def spec(title, unit, series, note):
         return dict(title=title, unit=unit, note=note, series=[
             dict(key=key, label=label, color=color, scale=scale) for key, label, color, scale in series])
-    specs = [
-        spec('Render FPS', ' FPS', [('render_effective_target_fps', 'Effective target FPS', '#64748b', 1),
-                                   ('render_fps', 'Measured FPS', '#16a34a', 1)], FRAME_TIMELINE_NOTE),
+    return [
+        spec('Frame Callback FPS', ' FPS', [('render_effective_target_fps', 'Effective target FPS', '#64748b', 1),
+                                           ('render_fps', 'Observed callback FPS', '#16a34a', 1)], FRAME_TIMELINE_NOTE),
         spec('Frame Interval Tail', ' ms', [('frame_time_p99_ms', 'Window P99', '#dc2626', 1),
                                           ('slow_frame_threshold_ms', 'Slow frame threshold', '#64748b', 1)], FRAME_TIMELINE_NOTE),
         spec('Slow Frame Ratio', '%', [('slow_frame_ratio_pct', 'Slow frames', '#be123c', 1)],
@@ -178,13 +199,51 @@ def frame_timeline_grid(rows):
                                        ('created_nodes', 'Nodes created', '#2563eb', 1),
                                        ('destroyed_nodes', 'Nodes destroyed', '#be123c', 1)], SCENE_NOTE),
     ]
-    return chart_grid([chart(spec, rows, timeline=True) for spec in specs
-                       if not any(item['key'].startswith('network_') for item in spec['series'])])
+
+
+def frame_timeline_grid(rows):
+    from ios_report_presentation import chart
+    return chart_grid([chart(spec, rows, timeline=True) for spec in frame_timeline_specs()])
+
+
+def frame_comparison_timelines(runs):
+    """Overlay independent update windows without concatenating run clocks."""
+    from report_assets.svg_charts import build_time_series_chart
+    from report_presentation import chart_number
+    palette = ('#2563eb', '#f97316', '#16a34a', '#7c3aed', '#be123c', '#0891b2', '#a16207', '#475569')
+    prepared = []
+    for label, data in runs:
+        rows = sorted([row for row in frame_rows(data.get('frame_samples', []))
+                       if row.get('phase') == 'measured' and finite(row.get('elapsed_ms'))
+                       and row.get('run_id', data['run']['run_id']) == data['run']['run_id']],
+                      key=lambda row: row['elapsed_ms'])
+        if rows:
+            origin = rows[0]['elapsed_ms']
+            rows = [{**row, 'elapsed_ms': row['elapsed_ms'] - origin} for row in rows]
+        prepared.append((label, rows))
+    charts = []
+    for spec in frame_timeline_specs():
+        series = [{**metric, 'label': label + ' · ' + metric['label'], 'rows': rows,
+                   'color': palette[(run_index * len(spec['series']) + metric_index) % len(palette)],
+                   'break_on_missing': True, 'legend_stat': 'Last observed window'}
+                  for run_index, (label, rows) in enumerate(prepared)
+                  for metric_index, metric in enumerate(spec['series'])]
+        rendered = build_time_series_chart(spec['title'], [], series,
+                    lambda value, unit=spec['unit']: chart_number(value, unit), show_missing=True,
+                    x_label='Time since first measured frame sample (s)',
+                    note=spec['note'] + ' Runs are independent; each series starts at its own first measured frame sample.')
+        if not rendered:
+            import html
+            rendered = ('<div class="chart-card"><h4>' + html.escape(spec['title'])
+                        + '</h4><p>N/A — no recorded measured frame windows.</p><p class="chart-note">'
+                        + html.escape(spec['note']) + '</p></div>')
+        charts.append(rendered)
+    return chart_grid(charts)
 
 
 def render_specs(specs):
     from report_assets.svg_charts import cocos_bar_layout
-    with cocos_bar_layout():
+    with cocos_bar_layout(False):
         return _render_specs(specs)
 
 
@@ -196,7 +255,9 @@ def _render_specs(specs):
         spec = dict(source)
         context = spec.pop('context', None)
         missing = spec.pop('missing_labels', ['N/A']*len(spec['labels']))
-        rendered = bars(**spec)
+        # An empty metric still uses responsive shared axes. Never place six
+        # case labels on the old fixed three-slot placeholder canvas.
+        rendered = bars(**spec, show_missing=True, empty_axes=True)
         if not rendered:
             # Android's primitive omits empty series; explicit placeholder SVGs
             # retain the labels and N/A without fabricating zero measurements.

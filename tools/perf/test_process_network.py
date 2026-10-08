@@ -97,6 +97,29 @@ class ProcessNetworkTests(unittest.TestCase):
             metric, _ = process_network_window(original, events[:1], 'sdk_light', 'case')
             self.assertIsNone(metric['value'])
 
+    def test_cocos_diagnostics_window_closes_the_recorded_drain(self):
+        from process_network import collection_end_ms
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); run, _, _, events = self.fixture(root)
+            run.update(platform='cocos', native_platform='ios')
+            (root / 'run.json').write_text(json.dumps(run))
+            drain = {'run_id': 'case', 'scenario': 'sdk_light', 'phase': 'diagnostics_window',
+                     'measurement_phase': 'drain', 'time_ms': 5000}
+            rows = [*events, drain]
+            metric, _ = process_network_window(load_process_network(root, run), rows,
+                                               'sdk_light', 'case', traffic_phase='measured_and_drain')
+            self.assertEqual(metric['status'], 'complete')
+            self.assertEqual(metric['value'], 600)
+            self.assertEqual(metric['coverage_ms'], 4000)
+            self.assertEqual(collection_end_ms(rows, 'case'), 5000)
+            for altered in ({**drain, 'measurement_phase': 'warmup'},
+                            {**drain, 'run_id': 'other'}):
+                invalid = [*events, altered]
+                unavailable, _ = process_network_window(load_process_network(root, run), invalid,
+                    'sdk_light', 'case', traffic_phase='measured_and_drain')
+                self.assertEqual(unavailable['status'], 'unavailable')
+                self.assertEqual(collection_end_ms(invalid, 'case'), 4000)
+
     def test_identity_error_and_clock_jump_are_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary); run, metadata, samples, _ = self.fixture(root)

@@ -474,20 +474,20 @@ def chart_unit(unit, values):
     return ' ' + units[index] + suffix, source_bytes / base ** index
 
 
-def bars(title, labels, series, unit, note='', show_missing=False, wide=False):
+def bars(title, labels, series, unit, note='', show_missing=False, wide=False, empty_axes=False):
     # Do not let unavailable, boolean or nonfinite values become zero bars.
     cleaned = [{**item, 'values': [value if finite(value) else None for value in item['values']]}
                for item in series]
     if unit in (' B', ' B/s', 'bytes', 'B/s'):
         return build_grouped_bar_chart(title, labels, cleaned,
                                        lambda value: traffic_byte_label(value, unit.endswith('/s')),
-                                       note, show_missing=show_missing, wide=wide)
+                                       note, show_missing=show_missing, wide=wide, empty_axes=empty_axes)
     unit, factor = chart_unit(unit, [value for item in cleaned for value in item['values']])
     cleaned = [{**item, 'values': [value * factor if value is not None else None for value in item['values']]}
                for item in cleaned]
     return build_grouped_bar_chart(title, labels, cleaned,
                                    lambda value: chart_number(value, unit), note,
-                                   show_missing=show_missing, wide=wide)
+                                   show_missing=show_missing, wide=wide, empty_axes=empty_axes)
 
 
 def sdk_traffic_bar(spec):
@@ -546,7 +546,7 @@ RESOURCE_CHARTS = [
 ]
 
 
-def timelines(data):
+def timelines(data, include_frames=True):
     from portable_report_core import cpu_timeline, weighted_metrics
     charts = []
     rows = sorted([row for row in data['resource_samples'] if row.get('phase') == 'measured'
@@ -581,7 +581,8 @@ def timelines(data):
         if (row.get('phase') == 'measured' and finite(row.get('elapsed_ms'))
                 and finite(duration) and duration > 0 and finite(count)):
             frame_rows.append({**row, 'render_fps': count * 1000 / duration})
-    charts.append(build_time_series_chart('Render FPS', sorted(frame_rows, key=lambda row: row['elapsed_ms']),
+    if include_frames:
+        charts.append(build_time_series_chart('Render FPS', sorted(frame_rows, key=lambda row: row['elapsed_ms']),
                   [{'key': 'render_fps', 'label': 'Observed FPS per sample window', 'color': '#16a34a'}],
                   lambda value: f'{value:,.1f} FPS'))
     return '<p class="data-note">' + CPU_TIMELINE_NOTE + '</p>' + chart_grid(charts, 'N/A — no measured samples with recorded elapsed times.')
@@ -594,7 +595,7 @@ def _resource_timeline_rows(rows, key):
     return [row for row in rows if row.get('source') != 'process-network/samples.jsonl']
 
 
-def comparison_timelines(runs):
+def comparison_timelines(runs, include_frames=True):
     """Overlay independent runs by time since their first measured sample."""
     palette = ('#2563eb', '#f97316', '#16a34a', '#7c3aed', '#be123c', '#0891b2', '#a16207', '#475569')
     native_platforms = {(data.get('run') or {}).get('native_platform') or (data.get('run') or {}).get('platform')
@@ -680,7 +681,8 @@ def comparison_timelines(runs):
                       show_missing=key != 'disk_sdk_database_bytes',
                       x_label=x_label,
                       note=network_timeline_note(key, 'ios' if native_platforms == {'ios'} else None)))
-    charts.append(build_time_series_chart('Render FPS', [], [
+    if include_frames:
+        charts.append(build_time_series_chart('Render FPS', [], [
         {'key': 'render_fps', 'label': label, 'color': color, 'rows': frames}
         for label, color, _, frames, _ in prepared],
         lambda value: f'{value:,.1f} FPS', show_missing=True,
@@ -737,7 +739,8 @@ def stress_charts(labels, metrics, targets, scenarios=None):
 
 
 def resource_charts(labels, metrics, delta=False, paired_metrics=None,
-                    prepend_charts=None, cpu_wide=True, native_platform=None, include_peaks=False):
+                    prepend_charts=None, cpu_wide=True, native_platform=None, include_peaks=False,
+                    include_frames=True):
     charts = list(prepend_charts or [])
     paired_metrics = paired_metrics or []
     show_peak_deltas = not uses_cocos_bar_layout()
@@ -806,7 +809,8 @@ def resource_charts(labels, metrics, delta=False, paired_metrics=None,
                       'SDK event cache occupancy measures logical file sizes: Android FileDataStore tree plus SQLite/sidecars; iOS SQLite/sidecars. Includes retained history and storage metadata; excludes Replay, host outputs and memory queues. Samples are not atomic; missing or bounded-out scans remain N/A. Paired changes are not isolated new SDK allocations.'
                       if key == 'disk_sdk_event_cache_bytes' else ''))
     key = 'render_fps_relative_pct' if delta else 'render_fps'
-    charts.append(bars('Render FPS change vs baseline' if delta else 'Render FPS', labels,
+    if include_frames:
+        charts.append(bars('Render FPS change vs baseline' if delta else 'Render FPS', labels,
                   [{'label': 'Paired relative change' if delta else 'Per-run FPS · median across runs',
                     'color': '#16a34a', 'values': [row.get(key) for row in metrics],
                     'annotations': annotations('render_fps_relative_pct', '%', relative=True) if not delta else []}],

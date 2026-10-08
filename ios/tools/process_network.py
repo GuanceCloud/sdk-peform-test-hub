@@ -16,7 +16,9 @@ import time
 def collection_end_ms(events, run_id=None):
     """Keep the subscription alive through the last completed drain boundary."""
     return max((event['time_ms'] for event in events
-                if event.get('phase') in ('complete', 'drain_complete')
+                if (event.get('phase') in ('complete', 'drain_complete')
+                    or (event.get('phase') == 'diagnostics_window'
+                        and event.get('measurement_phase') == 'drain'))
                 and (run_id is None or event.get('run_id', run_id) == run_id)
                 and type(event.get('time_ms')) in (int, float)
                 and math.isfinite(event['time_ms']) and event['time_ms'] >= 0), default=None)

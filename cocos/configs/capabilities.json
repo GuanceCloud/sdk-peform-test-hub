@@ -77,6 +77,7 @@
     ],
     "frames": "Cocos_Component.update",
     "sdk_transport": "native_diagnostics_schema_1_and_optional_run_scoped_receipts",
+    "ios_simulator_process_network": "shared_PID_scoped_observer_through_collection_end; launch_PID_bundle_identity_required",
     "missing_metric_policy": "null_with_reason",
     "gameplay": "actual_move_fire_collision_round_events; baseline executes same game and HTTP without SDK"
   },

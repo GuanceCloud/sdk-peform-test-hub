@@ -464,6 +464,7 @@ class IOSSimulatorAdapter(IOSAdapter):
     def __init__(self, identifier):
         super().__init__(identifier)
         self.run_root = None
+        self.network_collector = None
 
     def command(self, *arguments, env=None):
         from simulator_runner import command
@@ -507,6 +508,7 @@ class IOSSimulatorAdapter(IOSAdapter):
 
     def stage(self, profile, gate, run_spec, output):
         self.require_idle()
+        self.collection_output = Path(output) / '.process-network'
         staged = write_staged_profile(profile, Path(output), run_spec)
         shutil.copyfile(staged, self.run_root / 'next-case.json')
         if gate:
@@ -549,6 +551,23 @@ class IOSSimulatorAdapter(IOSAdapter):
         if not match:
             raise RunError('Simulator launch did not return an owned PID; collect the retained run')
         self.owned_process = match.group(1)
+        from process_network import ProcessNetworkCollector
+        self.network_collector = ProcessNetworkCollector(
+            self.collection_output / run_spec['launch_id'], int(self.owned_process),
+            run_spec['launch_id'], BUNDLE).start()
+
+    def stop_observers(self, run_ids=()):
+        """Stop only the owned native observer, retaining a pending uploader."""
+        if not self.network_collector:
+            return
+        from process_network import collection_end_ms
+        through_ms = None
+        for identifier in run_ids:
+            path = self.run_root / identifier / 'stress.jsonl'
+            if path.is_file():
+                events = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+                through_ms = collection_end_ms(events, identifier)
+        self.network_collector.stop(through_ms=through_ms)
 
     def finish_owned(self):
         current = self.current_process()
@@ -559,6 +578,7 @@ class IOSSimulatorAdapter(IOSAdapter):
         self.owned_process = None
 
     def pull(self, run_ids, output):
+        self.stop_observers(run_ids)
         root = Path(output) / 'runs'
         root.mkdir(parents=True, exist_ok=True)
         paths = []
@@ -568,8 +588,16 @@ class IOSSimulatorAdapter(IOSAdapter):
             if not (source / 'run.json').is_file() or not (source / 'summary.json').is_file():
                 raise RunError('Simulator run export is incomplete')
             shutil.copytree(source, destination)
+            if self.network_collector:
+                self.network_collector.export(destination)
             paths.append(destination)
         return paths
+
+    def close_observers(self):
+        if self.network_collector:
+            if not hasattr(self.network_collector, 'metadata'):
+                self.stop_observers()
+            self.network_collector = None
 
 
 def require_settled_history(adapter):
@@ -838,6 +866,16 @@ def build_run_spec(profile, args):
 
 def run_workflow(adapter, run_spec, profile, gate, app, output, runtime,
                  reporter, clock=time.monotonic, sleeper=time.sleep, prepared=False):
+    try:
+        return _run_workflow(adapter, run_spec, profile, gate, app, output, runtime,
+                             reporter, clock, sleeper, prepared)
+    finally:
+        if hasattr(adapter, 'close_observers'):
+            adapter.close_observers()
+
+
+def _run_workflow(adapter, run_spec, profile, gate, app, output, runtime,
+                  reporter, clock, sleeper, prepared):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     if not prepared:

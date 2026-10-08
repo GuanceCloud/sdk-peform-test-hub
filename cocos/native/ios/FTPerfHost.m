@@ -3,6 +3,7 @@
 #import <mach/mach.h>
 #import <sys/resource.h>
 #import <sys/utsname.h>
+#import <unistd.h>
 #import "PerfSystemMetrics.h"
 #import "PerfSDKDiagnostics.h"
 
@@ -38,6 +39,7 @@ static NSMutableDictionary<NSString *, PerfSDKDiagnostics *> *FTPerfMonitoring;
                 NSMutableDictionary *metrics = [PerfSystemMetrics.processSnapshot mutableCopy];
                 [metrics addEntriesFromDictionary:@{@"native_platform":@"ios", @"model":[NSString stringWithUTF8String:system.machine], @"os_version":UIDevice.currentDevice.systemVersion,
                          @"build_type":buildType, @"build_identity":@"FT_PERF_BUILD_ID_UNRECORDED", @"display_maximum_fps":@(UIScreen.mainScreen.maximumFramesPerSecond),
+                         @"process_id":@(getpid()), @"package":NSBundle.mainBundle.bundleIdentifier ?: @"",
                          @"native_sdk_version":PerfSDKDiagnostics.SDKVersion, @"session_replay_version":PerfSDKDiagnostics.SDKVersion,
                          @"native_sdk_versions":@{@"sdk":PerfSDKDiagnostics.SDKVersion, @"session_replay":PerfSDKDiagnostics.SDKVersion, @"diagnostics":PerfSDKDiagnostics.SDKVersion},
                          @"diagnostics_version":PerfSDKDiagnostics.SDKVersion, @"native_collector_source":@"PerfSystemMetrics",

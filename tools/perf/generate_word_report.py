@@ -649,6 +649,8 @@ def render_docx(analysis, output, lang='en'):
                 'disk_sdk_database_bytes', 'disk_sdk_database_bytes_max',
                 'render_fps', 'frame_time_p95_ms', 'frame_time_p99_ms', 'slow_frame_ratio']
         native = c.get('native_platform') or c['platform']
+        if c['platform'] == 'cocos':
+            keys = [key for key in keys if key not in ('render_fps', 'frame_time_p95_ms', 'frame_time_p99_ms', 'slow_frame_ratio')]
         keys = [key for key in keys if not (native == 'ios' and key.startswith('memory_pss_kb')) and not (native == 'android' and key.startswith(('memory_phys_footprint_bytes', 'memory_resident_bytes')))]
         if native == 'android':
             keys += [key + suffix for key in ('memory_java_heap_used_bytes', 'memory_native_heap_allocated_bytes', 'memory_private_dirty_kb') for suffix in ('', '_max')]
@@ -674,7 +676,8 @@ def render_docx(analysis, output, lang='en'):
         doc.add_paragraph(reason_text(UPLOAD_NOTE, lang))
         capture('performance')
         if c['platform'] == 'cocos':
-            keys = ['game_move_count', 'game_fire_count', 'game_hit_count', 'game_round_start_count', 'game_round_complete_count', 'replay_capture_attempt_count', 'replay_image_saved_count', 'replay_capture_skipped_count',
+            keys = ['render_fps', 'frame_time_p95_ms', 'frame_time_p99_ms', 'slow_frame_ratio',
+                    'game_move_count', 'game_fire_count', 'game_hit_count', 'game_round_start_count', 'game_round_complete_count', 'replay_capture_attempt_count', 'replay_image_saved_count', 'replay_capture_skipped_count',
                     'replay_skip_approx_static_count', 'replay_skip_dedupe_count', 'replay_capture_outcome_balance', 'cocos_scene_update_mean_ms', 'cocos_scene_update_window_p99_max_ms',
                      'cocos_created_nodes', 'cocos_destroyed_nodes', 'cocos_transform_updates', 'cocos_active_nodes_peak', 'replay_saved_fps', 'replay_observed_saved_fps', 'replay_image_mib_per_min',
                      'replay_image_payload_bytes', 'replay_segment_payload_bytes', 'replay_generated_observed_mib_per_min',

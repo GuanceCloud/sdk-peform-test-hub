@@ -19,6 +19,41 @@ spec.loader.exec_module(runner)
 
 
 class CocosRunTests(unittest.TestCase):
+    def test_simulator_pid_collection_covers_drain_and_exports_before_process_exit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            adapter = runner.IOSSimulatorAdapter('existing-udid')
+            adapter.run_root = root / 'device'; adapter.run_root.mkdir()
+            adapter.collection_output = root / 'observer'
+            source = adapter.run_root / 'owned-run'; source.mkdir()
+            for name, value in [('run.json', {'run_id': 'owned-run'}),
+                                ('summary.json', {'status': 'completed'})]:
+                (source / name).write_text(json.dumps(value))
+            (source / 'stress.jsonl').write_text(json.dumps({'run_id': 'owned-run',
+                'phase': 'drain_complete', 'time_ms': 3000}) + '\n')
+            with patch.object(adapter, 'require_idle'), \
+                 patch.object(adapter, 'command', return_value=runner.BUNDLE + ': 123'), \
+                 patch('process_network.ProcessNetworkCollector') as factory:
+                observer = factory.return_value.start.return_value
+                adapter.launch({'launch_id': 'launch', 'scenario': 'sdk_light',
+                                'replay_enabled': False, 'baseline_rate': 20}, {})
+                factory.assert_called_once_with(root / 'observer/launch', 123, 'launch', runner.BUNDLE)
+                paths = adapter.pull(['owned-run'], root / 'export')
+                observer.stop.assert_called_once_with(through_ms=3000)
+                observer.export.assert_called_once_with(paths[0])
+                adapter.close_observers()
+                observer.stop.assert_called_once()
+                self.assertIsNone(adapter.network_collector)
+                self.assertEqual(adapter.owned_process, '123')
+
+    def test_failed_workflow_closes_observer_without_stopping_uploader(self):
+        adapter = SimpleNamespace(close_observers=lambda: calls.append('observer closed'))
+        calls = []
+        with patch.object(runner, '_run_workflow', side_effect=runner.RunError('timeout')):
+            with self.assertRaisesRegex(runner.RunError, 'timeout'):
+                runner.run_workflow(adapter, {}, {}, None, None, Path('/unused'), {}, None)
+        self.assertEqual(calls, ['observer closed'])
+
     def setUp(self):
         self.profile = runner.read_json(ROOT / 'cocos/configs/standalone-default.json')
 

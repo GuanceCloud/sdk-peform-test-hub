@@ -20,7 +20,7 @@ from generate_report import (METRICS, comparison, display, load_run, numeric,
 from report_presentation import (assessment_card, bars, cards, chart_grid, document,
                                  comparison_timelines, resource_charts, stress_charts)
 from ios_report_presentation import SCENARIOS, CHARTS as IOS_CHARTS, chart as ios_chart, align_samples, grid as ios_grid, scenario_rows
-from cocos_report_presentation import scenario_panels as cocos_panels, panel_specs, render_specs
+from cocos_report_presentation import configuration_panels as cocos_panels, frame_specs, render_specs, frame_comparison_timelines
 
 from report_details import cocos_scene_statistics, cocos_scene_table
 from replay_evidence import replay_statistics, replay_table
@@ -827,6 +827,21 @@ def ios_network_comparison(summary, evidence):
     return ''.join(out)
 
 
+def comparison_run_sets(selected, evidence, labels):
+    """Keep recorded repetition identities when a condition splits into cohorts."""
+    sets = defaultdict(list)
+    for label, group in zip(labels, selected):
+        for index, identifier in enumerate(group['run_ids'] if group else []):
+            if identifier not in evidence:
+                continue
+            data = evidence[identifier]
+            match = re.search(r'(?:^|-)r([0-9]+)(?:-|$)', str(data['run'].get('matrix_case_id') or ''))
+            key = ('repetition', int(match[1])) if match else ('independent', index + 1)
+            sets[key].append((label, data))
+    return [(('Repetition ' if kind == 'repetition' else 'Independent run set ') + str(index), runs)
+            for (kind, index), runs in sorted(sets.items())]
+
+
 def ios_timeline_panels(selected, evidence, renderer=None, sample_source='resource_samples', transform=None, labels=None):
     repetitions = defaultdict(list)
     single = all(not g or len(g['run_ids']) <= 1 for g in selected)
@@ -859,9 +874,7 @@ def ios_timeline_panels(selected, evidence, renderer=None, sample_source='resour
 
 def render(summary, paths=(), lang="en"):
     from report_assets.svg_charts import cocos_bar_layout
-    cocos = any(group['conditions'].get('framework') == 'cocos' or group['conditions'].get('platform') == 'cocos'
-                for group in summary['groups'])
-    with cocos_bar_layout(cocos):
+    with cocos_bar_layout(False):
         return _render(summary, paths, lang)
 
 
@@ -871,8 +884,7 @@ def _render(summary, paths=(), lang="en"):
     # Only accepted run identities can supply presentation evidence. Raw samples
     # remain outside the statistical JSON schema and each timeline has its own clock.
     accepted = {row['run_id'] for row in summary['runs']}
-    from report_assets.svg_charts import uses_cocos_bar_layout
-    chart_groups = summary['groups'] if uses_cocos_bar_layout() else comparison_group_order(summary)
+    chart_groups = comparison_group_order(summary)
     chart_labels = {group['group_id']: chart_case_label(index, group['conditions'])
                     for index, group in enumerate(summary['groups'], 1)}
     evidence = {}
@@ -973,19 +985,16 @@ def _render(summary, paths=(), lang="en"):
                         ('rate_availability', 'Rate availability'),
                         ('ratio_availability', 'Ratio availability')])))
     panels = ios_scenario_panels(summary['groups'])
-    cocos = cocos_panels(summary['groups'])
+    cocos = cocos_panels(chart_groups, chart_labels)
     def cocos_heading(panel):
-        labels = [f'{identifier} {name}' for name, identifier in zip(SCENARIOS, panel['identifiers']) if identifier]
-        return '<h3>' + display(' / '.join(labels) or 'No matching cases') + '</h3>'
+        return '<h3>' + display(' / '.join(panel['labels'])) + '</h3>'
     comparison_panels = []
     for panel_overview, selected in panels:
         labels = [item['configuration'] or item['scenario'] for item in panel_overview]
         comparison_panels.append((labels, selected, '<h3>' + display(' / '.join(
             item['configuration'] for item in panel_overview if item['configuration']) or 'No matching cases') + '</h3>'))
     for panel in cocos:
-        labels = [f'{identifier} {name}' if identifier else name
-                  for name, identifier in zip(SCENARIOS, panel['identifiers'])]
-        comparison_panels.append((labels, panel['selected'], cocos_heading(panel)))
+        comparison_panels.append((panel['labels'], panel['selected'], cocos_heading(panel)))
     other = [(chart_labels[group['group_id']], group)
              for group in chart_groups
              if group['conditions'].get('platform') not in ('ios', 'cocos')]
@@ -1003,9 +1012,7 @@ def _render(summary, paths=(), lang="en"):
         workload_charts.append(heading + stress_charts(labels, metrics, targets, scenarios))
     sections = ['<p class="muted">Mean and peak bars show medians of per-run duration-weighted means and measured peaks, respectively. Exact values, ranges, sample counts and coverage remain in data evidence.</p>',
                 '<p class="muted">PSS, Java heap, Native heap and private dirty memory have different accounting scopes; do not add them together.</p>']
-    delta_note = ('Orange Δ labels show paired median differences in per-run means against the linked baseline. Peak differences remain in data evidence; missing pairs have no Δ label.'
-                  if uses_cocos_bar_layout() else
-                  'Orange Δ labels show medians of per-run paired differences against the linked baseline, separately for means and peaks; missing pairs have no Δ label.')
+    delta_note = 'Orange Δ labels show medians of per-run paired differences against the linked baseline, separately for means and peaks; missing pairs have no Δ label.'
     sections.append('<p class="muted">' + delta_note + '</p>')
     for panel_index, (labels, selected, heading) in enumerate(comparison_panels):
         metrics = [{key: value.get('median') for key, value in group['metrics'].items()} if group else {}
@@ -1017,7 +1024,8 @@ def _render(summary, paths=(), lang="en"):
         native_platform = next(iter(native_platforms)) if len(native_platforms) == 1 else None
         sections.append(heading + resource_charts(labels, metrics, paired_metrics=paired,
             prepend_charts=[traffic_chart] if panel_index == 0 and traffic_chart else None,
-            cpu_wide=False, native_platform=native_platform, include_peaks=True))
+            cpu_wide=False, native_platform=native_platform, include_peaks=True,
+            include_frames=not any(group and group['conditions'].get('platform') == 'cocos' for group in selected)))
     if traffic_chart and not comparison_panels:
         sections.append(chart_grid([traffic_chart]))
     sections.append('<div class="evidence-links">' + evidence_link('evidence-traffic', 'Total traffic and bandwidth values')
@@ -1053,17 +1061,18 @@ def _render(summary, paths=(), lang="en"):
     sections = groups['specialized']
     if any(g['conditions'].get('platform') == 'cocos' for g in summary['groups']):
         sections.append('<h3>Cocos Frame Quality</h3>')
+        sections.append('<p class="data-note">Cocos update callbacks and scene operations supplement the native collectors. Callback FPS is not GPU or display presentation FPS. Replay comparisons use the recorded same-load no-Replay control; they are configuration differences unless independent switching is verified.</p>')
         for panel in cocos:
-            sections += [cocos_heading(panel), '<div class="cocos-comparison">' + render_specs(panel_specs(panel, 'frames')) + '</div>']
+            sections += [cocos_heading(panel), render_specs(frame_specs(panel))]
         sections.append(cocos_scene_table(overview_rows))
         sections.append(replay_table(overview_rows))
-        from cocos_report_presentation import frame_rows, frame_timeline_grid
         for panel in cocos:
-            sections += ['<h3>Cocos Frame and Scene Timelines</h3>',
-                         '<div class="cocos-comparison">' + ios_timeline_panels(panel['selected'], evidence, frame_timeline_grid,
-                             sample_source='frame_samples', transform=frame_rows,
-                             labels=[f'{identifier} {name}' if identifier else None
-                                     for name, identifier in zip(SCENARIOS, panel['identifiers'])]) + '</div>']
+            for repetition, runs in comparison_run_sets(panel['selected'], evidence, panel['labels']):
+                sections += ['<h3>Cocos Frame and Scene Timelines</h3>', cocos_heading(panel),
+                             '<h4>' + display(repetition) + '</h4>',
+                             table([{'case': label, 'run_id': data['run']['run_id']} for label, data in runs],
+                                   [('case', 'Case'), ('run_id', 'Source run')]),
+                             frame_comparison_timelines(runs)]
     sections = groups['correctness']
     for item in completed_traffic:
         notes = evidence_presentation({'upload_settlement': item.get('upload_settlement')}, lang)['notes']
@@ -1089,21 +1098,13 @@ def _render(summary, paths=(), lang="en"):
                  '<h3>Request and delivery status</h3>', network_table(overview_rows)]
     sections = ['<p class="muted">Measured phase only. CPU windows align to each run’s first measured interval start; other metrics align to the first measured sample. Runs are independent; curves never join across runs. CPU legends show duration-weighted means; other legends show the last sample.</p>']
     for labels, selected, heading in comparison_panels:
-        repetitions = max((len(group['run_ids']) for group in selected if group), default=0)
-        for repetition in range(repetitions):
-            runs = []
-            identities = []
-            for label, group in zip(labels, selected):
-                if not group or repetition >= len(group['run_ids']):
-                    continue
-                identifier = group['run_ids'][repetition]
-                if identifier in evidence:
-                    runs.append((label, evidence[identifier]))
-                    identities.append({'case': label, 'run_id': identifier})
+        run_sets = comparison_run_sets(selected, evidence, labels)
+        for repetition, runs in run_sets:
+            identities = [{'case': label, 'run_id': data['run']['run_id']} for label, data in runs]
             if runs:
-                sections.append(heading + (f'<h4>Repetition {repetition + 1}</h4>' if repetitions > 1 else '')
+                sections.append(heading + ('<h4>' + display(repetition) + '</h4>' if len(run_sets) > 1 else '')
                                 + table(identities, [('case', 'Case'), ('run_id', 'Run ID')])
-                                + comparison_timelines(runs))
+                                + comparison_timelines(runs, include_frames=not any(data['run'].get('platform') == 'cocos' for _, data in runs)))
     if not evidence:
         sections.append('<p class="muted">N/A — raw run inputs were not supplied for time series.</p>')
     groups['performance'].append(report_block('timelines', 'Time Series', ''.join(sections)))
