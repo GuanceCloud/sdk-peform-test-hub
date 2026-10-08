@@ -22,6 +22,7 @@ pre{background:#f7f8fa;padding:12px;overflow:auto;white-space:pre-wrap;overflow-
 .chart-card[data-bar-chart]{overflow:visible}
 .bar-chart-layout{container-type:inline-size;min-width:0;width:100%}
 .bar-panels{display:grid;gap:18px}.bar-panels-medium,.bar-panels-compact,.bar-panels-small{display:none}
+.bar-comparison-group{display:grid;gap:18px;min-width:0}.bar-comparison-group>.chart-context{margin-bottom:0}
 .bar-panel{min-width:0;break-inside:avoid}.bar-panel svg{display:block;width:100%;height:auto;min-width:0}
 .bar-caption{paint-order:stroke;stroke:#fff;stroke-width:3px;stroke-linejoin:round}
 @container(max-width:880px){.bar-panels-large{display:none}.bar-panels-medium{display:grid}}

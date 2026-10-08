@@ -14,13 +14,14 @@ from test_measurement_contract import CONTRACT
 
 class MatrixReportTests(unittest.TestCase):
     def test_chart_order_uses_eligible_pairs_without_changing_ids_or_unpaired_order(self):
-        from generate_matrix_report import comparison_group_order, traffic_repetition_groups
+        from generate_matrix_report import comparison_group_order, comparison_bar_group_labels, traffic_repetition_groups
         groups = [{'group_id': str(index), 'conditions': {'scenario': scenario}, 'run_ids': [str(index)]}
                   for index, scenario in enumerate(('baseline', 'baseline', 'baseline',
                                                     'sdk_light', 'sdk_light', 'sdk_medium'), 1)]
         runs = [{'run_id': str(index), 'group_id': str(index)} for index in range(1, 7)]
         summary = {'groups': groups, 'runs': runs}
         self.assertEqual(comparison_group_order(summary), groups)
+        self.assertEqual(comparison_bar_group_labels(summary), {})
         for run, baseline in zip(runs[3:], ('2', '1', '3')):
             run['pair'] = {'eligible': True, 'baseline_run_id': baseline}
         original = copy.deepcopy(summary)
@@ -28,9 +29,16 @@ class MatrixReportTests(unittest.TestCase):
         self.assertEqual([group['group_id'] for group in ordered], ['2', '4', '1', '5', '3', '6'])
         self.assertEqual([group['label'].split()[0] for group in traffic_repetition_groups(groups, ordered)],
                          ['C2', 'C4', 'C1', 'C5', 'C3', 'C6'])
+        self.assertEqual(comparison_bar_group_labels(summary), {
+            'C1 baseline': 'C1 baseline', 'C2 baseline': 'C2 baseline', 'C3 baseline': 'C3 baseline',
+            'C4 sdk_light': 'C2 baseline', 'C5 sdk_light': 'C1 baseline', 'C6 sdk_medium': 'C3 baseline'})
         self.assertEqual(summary, original)
         runs[3]['pair']['eligible'] = False
         self.assertEqual(comparison_group_order(summary)[0], groups[1])
+        self.assertNotIn('C4 sdk_light', comparison_bar_group_labels(summary))
+        summary['runs'].append({'run_id': 'repeat-6', 'group_id': '6',
+                                'pair': {'eligible': True, 'baseline_run_id': '1'}})
+        self.assertNotIn('C6 sdk_medium', comparison_bar_group_labels(summary))
 
     def test_verdict_diagnostics_preserve_sources_and_strict_pair_reasons(self):
         from report_presentation import status_cards, verdict_diagnostics

@@ -600,16 +600,23 @@ def chart_case_label(index, condition):
     return f'C{index} {condition.get("scenario") or "unknown"}'
 
 
-def comparison_group_order(summary):
-    """Keep recorded case identities; adjacency follows verified pair links only."""
+def comparison_group_references(summary):
+    """Return the existing eligible baseline links without inferring new pairs."""
     groups = {group['group_id']: group for group in summary['groups']}
     run_groups = {run['run_id']: run['group_id'] for run in summary['runs']}
     references = {}
     for run in summary['runs']:
         pair = run.get('pair') or {}
         baseline = run_groups.get(pair.get('baseline_run_id')) if pair.get('eligible') else None
-        if baseline:
+        if baseline and groups[baseline]['conditions'].get('scenario') == 'baseline':
             references.setdefault(run['group_id'], set()).add(baseline)
+    return references
+
+
+def comparison_group_order(summary):
+    """Keep recorded case identities; adjacency follows verified pair links only."""
+    groups = {group['group_id']: group for group in summary['groups']}
+    references = comparison_group_references(summary)
     deferred = {next(iter(baselines)) for baselines in references.values() if len(baselines) == 1}
     ordered, seen = [], set()
     for group in summary['groups']:
@@ -621,6 +628,17 @@ def comparison_group_order(summary):
                 ordered.append(groups[identifier])
                 seen.add(identifier)
     return ordered + [group for group in summary['groups'] if group['group_id'] not in seen]
+
+
+def comparison_bar_group_labels(summary):
+    """Layout families require one unambiguous, eligible baseline group."""
+    labels = {group['group_id']: chart_case_label(index, group['conditions'])
+              for index, group in enumerate(summary['groups'], 1)}
+    references = comparison_group_references(summary)
+    anchors = {identifier: next(iter(baselines)) for identifier, baselines in references.items()
+               if len(baselines) == 1}
+    anchors.update({baseline: baseline for baseline in list(anchors.values())})
+    return {labels[identifier]: labels[baseline] for identifier, baseline in anchors.items()}
 
 
 def traffic_repetition_groups(groups, ordered=None):
@@ -887,8 +905,8 @@ def ios_timeline_panels(selected, evidence, renderer=None, sample_source='resour
 
 
 def render(summary, paths=(), lang="en"):
-    from report_assets.svg_charts import cocos_bar_layout
-    with cocos_bar_layout(False):
+    from report_assets.svg_charts import cocos_bar_layout, comparison_bar_groups
+    with cocos_bar_layout(False), comparison_bar_groups(comparison_bar_group_labels(summary)):
         return _render(summary, paths, lang)
 
 

@@ -53,6 +53,13 @@ chart container's width. CPU denominators, signed baseline differences, partial
 subtotals and missing observations retain their existing meaning. Validated
 baseline links place matching matrix groups next to each other while preserving
 case IDs and the normalized summary order.
+Matrix bar layouts also retain the boundaries of those baseline comparison
+groups. A wide chart keeps a baseline and its linked SDK configurations on the
+same panel when they fit; narrower containers split only within that group and
+show its case labels above the panels. A row never joins the tail of one linked
+baseline group to another. Only unambiguous eligible pair links establish these
+groups; matching rates or adjacent labels do not. All panels retain the chart's
+shared Y range and the original metric values.
 Native resource charts annotate both mean and peak bars with their respective
 valid paired differences. Each annotation is the median of per-run SDK minus
 linked-baseline values, not the difference between the two displayed medians.

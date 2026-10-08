@@ -3,7 +3,7 @@ import copy
 import re
 import unittest
 import xml.etree.ElementTree as ET
-from report_assets.svg_charts import build_grouped_bar_chart, build_traffic_chart, cocos_bar_layout
+from report_assets.svg_charts import build_grouped_bar_chart, build_traffic_chart, cocos_bar_layout, comparison_bar_groups
 
 
 def large_panels(markup):
@@ -12,6 +12,46 @@ def large_panels(markup):
 
 
 class BarLayoutTests(unittest.TestCase):
+    def test_responsive_rows_preserve_baseline_families_and_share_one_scale(self):
+        labels = ['C1 baseline', 'C3 sdk_light', 'C4 sdk_light', 'C2 baseline', 'C5 sdk_medium']
+        families = dict(zip(labels, ['C1 baseline'] * 3 + ['C2 baseline'] * 2))
+        series = [
+            {'label': 'Total', 'color': '#64748b', 'values': [178470, 1580000, 479550, 2940000, 5910000]},
+            {'label': 'Delta', 'color': '#ea580c', 'values': [None, 1400000, 301080, None, 2960000],
+             'signed': True, 'not_applicable': [True, False, False, True, False]},
+            {'label': 'RUM', 'color': '#0891b2', 'values': [None, 220030, 212090, None, 1190000],
+             'not_applicable': [True, False, False, True, False]},
+            {'label': 'Log', 'color': '#059669', 'values': [None, 28570, 27870, None, 23340],
+             'not_applicable': [True, False, False, True, False]},
+            {'label': 'Replay', 'color': '#7c3aed', 'values': [None, 1060000, None, None, 1060000],
+             'not_applicable': [True, False, False, True, False]},
+        ]
+        from report_presentation import traffic_byte_label
+        original = copy.deepcopy((families, series))
+        with comparison_bar_groups(families):
+            output = build_traffic_chart('Traffic', labels, series, traffic_byte_label, 'note', 'Bytes')
+        scales = set()
+        for layout in ('large', 'medium', 'compact', 'small'):
+            block = re.split(r'<div class="bar-panels bar-panels-(?:large|medium|compact|small)">', output)
+            block = block[('large', 'medium', 'compact', 'small').index(layout) + 1]
+            sections = re.split(r'<div class="bar-comparison-group" data-comparison-group="([^"]*)">', block)
+            self.assertEqual(sections[1::2], ['C1 baseline', 'C2 baseline'])
+            for family, content, expected in zip(sections[1::2], sections[2::2], (labels[:3], labels[3:])):
+                svgs = [ET.fromstring(svg) for svg in re.findall(r'<svg.*?</svg>', content, re.S)]
+                cases = [rect.attrib['data-case'] for svg in svgs for rect in svg.findall('rect')]
+                self.assertEqual(list(dict.fromkeys(cases)), expected)
+                for svg in svgs:
+                    self.assertTrue(all(families[rect.attrib['data-case']] == family for rect in svg.findall('rect')))
+                    scales.add((svg.attrib['data-y-min'], svg.attrib['data-y-max']))
+        desktop = [ET.fromstring(svg) for svg in re.findall(r'<svg.*?</svg>', large_panels(output), re.S)]
+        self.assertEqual([list(dict.fromkeys(rect.attrib['data-case'] for rect in svg.findall('rect')))
+                          for svg in desktop], [labels[:3], labels[3:]])
+        self.assertEqual(len(scales), 1)
+        self.assertEqual((families, series), original)
+        # Context is scoped to one report; independent charts retain their layout.
+        plain = build_traffic_chart('Traffic', labels, series, traffic_byte_label, 'note', 'Bytes')
+        self.assertNotIn('data-comparison-group=', plain)
+
     def test_sparse_cards_can_share_a_row_but_dense_comparisons_need_full_width(self):
         def chart(groups, channels=2, formatter=lambda value: f'{value:.2f}'):
             return build_grouped_bar_chart('Comparison', [f'C{i} sdk_light' for i in range(groups)],

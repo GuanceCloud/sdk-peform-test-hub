@@ -14,6 +14,7 @@ from measurement_contract import pairing_reasons
 
 class CocosReportTests(unittest.TestCase):
     def test_scene_evidence_matches_chart_order_and_case_values(self):
+        from test_svg_charts import large_panels
         # Distinct values expose a row/label swap that equal real pool counts
         # would hide. IDs retain input order; eligible pairs change adjacency.
         with tempfile.TemporaryDirectory() as temporary:
@@ -51,9 +52,9 @@ class CocosReportTests(unittest.TestCase):
             self.assertEqual([row[0] for row in rows], expected)
             for title, columns in [('Scene Node Activity', [('Active nodes peak', 1), ('Nodes created', 2), ('Nodes destroyed', 3)]),
                                    ('Scene Pool Activity', [('Pool acquisitions', 5), ('Pool returns', 6), ('Pool misses', 7)])]:
-                chart = next(ET.fromstring(svg) for svg in re.findall(r'<svg.*?</svg>', markup, re.S)
-                             if ET.fromstring(svg).attrib.get('aria-label') == title)
-                bars = [rect for rect in chart.findall('rect') if 'data-case' in rect.attrib]
+                charts = [ET.fromstring(svg) for svg in re.findall(r'<svg.*?</svg>', large_panels(markup), re.S)
+                          if ET.fromstring(svg).attrib.get('aria-label') == title]
+                bars = [rect for chart in charts for rect in chart.findall('rect') if 'data-case' in rect.attrib]
                 self.assertEqual(list(dict.fromkeys(rect.attrib['data-case'] for rect in bars)), expected)
                 for row in rows:
                     for series, column in columns:

@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 _cocos_layout = ContextVar('cocos_bar_layout', default=False)
+_comparison_groups = ContextVar('comparison_bar_groups', default=None)
 
 
 def uses_cocos_bar_layout():
@@ -19,6 +20,29 @@ def cocos_bar_layout(enabled=True):
         yield
     finally:
         _cocos_layout.reset(token)
+
+
+@contextmanager
+def comparison_bar_groups(groups):
+    """Keep validated baseline families together within each responsive chart."""
+    token = _comparison_groups.set(dict(groups) if groups else None)
+    try:
+        yield
+    finally:
+        _comparison_groups.reset(token)
+
+
+def _bar_comparison_sections(labels):
+    groups = _comparison_groups.get()
+    if not groups or not any(label in groups for label in labels):
+        return None
+    sections = []
+    for index, label in enumerate(labels):
+        baseline = groups.get(label)
+        if not sections or sections[-1][0] != baseline:
+            sections.append((baseline, []))
+        sections[-1][1].append(index)
+    return sections
 
 def numeric_value(row, key, scale=1.0):
     if isinstance(row.get(key), bool):
@@ -360,15 +384,24 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_mi
     parts = [f'<div class="chart-card chart-card-{card_layout}" data-bar-chart '
              f'data-bar-groups="{len(labels)}" data-bar-required-width="{required_width:.0f}">',
              f'<h4>{html.escape(title)}</h4>', '<div class="bar-chart-layout">']
+    comparison_sections = _bar_comparison_sections(labels)
     for layout, width in (('large', 1100), ('medium', 720), ('compact', 520), ('small', 360)):
         per_panel = min(6, max(1, (width-116)//slot))
-        if per_panel > 1 and per_panel < len(labels):
+        if comparison_sections is None and per_panel > 1 and per_panel < len(labels):
             per_panel -= per_panel % 2
         parts.append(f'<div class="bar-panels bar-panels-{layout}">')
-        for start in range(0, len(labels), per_panel):
-            indices = list(range(start, min(len(labels), start+per_panel)))
-            parts.append('<div class="bar-panel">' + _bar_panel(title, labels, prepared, y_formatter,
-                         show_missing, indices, width, bounds, axis_label) + '</div>')
+        for baseline, members in comparison_sections or [(None, list(range(len(labels))))]:
+            if comparison_sections is not None:
+                parts.append('<div class="bar-comparison-group" data-comparison-group="'
+                             + html.escape(baseline or '', quote=True) + '">')
+                parts.append('<p class="chart-context muted">'
+                             + html.escape(' / '.join(labels[index] for index in members)) + '</p>')
+            for start in range(0, len(members), per_panel):
+                indices = members[start:start+per_panel]
+                parts.append('<div class="bar-panel">' + _bar_panel(title, labels, prepared, y_formatter,
+                             show_missing, indices, width, bounds, axis_label) + '</div>')
+            if comparison_sections is not None:
+                parts.append('</div>')
         parts.append('</div>')
     parts.append('</div><div class="legend">')
     for item in prepared:
