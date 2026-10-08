@@ -230,7 +230,8 @@ int main(int argc, const char **argv) { @autoreleasepool {
         for key in ('headline', 'gate', 'conclusion', 'rule', 'primary_reason'):
             self.assertIn(view[key], text)
         self.assertIn("assessment-card assessment-" + view['tone'], text)
-        self.assertIn(view['formal_conclusion'], text)
+        self.assertIn('Workload and report validity', text)
+        self.assertNotIn('Formal physical-device acceptance', text.split('<script', 1)[0])
         self.assertIn(view['scope_note'], text)
         self.assertIn("<details id='assessment-details'>", text)
         self.assertNotIn("<div class='metric-label'>Report verdict</div>", text)

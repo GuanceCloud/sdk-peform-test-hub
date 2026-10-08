@@ -17,6 +17,23 @@ import test_matrix_report as matrix_fixtures
 
 
 class WordReportTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec('docx'), 'python-docx optional Word dependency unavailable')
+    def test_verdict_diagnostics_match_shared_projection(self):
+        from docx import Document
+        from report_presentation import verdict_diagnostics
+        paths = [self.fixture.run_fixture('source-base'),
+                 self.fixture.run_fixture('source-sdk', baseline='source-base')]
+        analysis = build_analysis(paths)
+        for lang in ('en', 'zh'):
+            output = self.root / f'diagnostics-{lang}.docx'
+            render_docx(analysis, output, lang)
+            tables = [[[cell.text for cell in row.cells] for row in table.rows]
+                      for table in Document(output).tables]
+            header = 'Diagnostic source' if lang == 'en' else '诊断来源'
+            diagnostic = next(table for table in tables if header in table[0])
+            self.assertEqual(diagnostic[1:], [[row[key] for key in ('scope', 'source', 'evidence')]
+                             for row in verdict_diagnostics(analysis, lang)])
+
     def setUp(self):
         self.fixture = matrix_fixtures.MatrixReportTests()
         self.fixture.setUp()
@@ -247,7 +264,7 @@ class WordReportTests(unittest.TestCase):
         self.assertEqual([p.text for p in doc.paragraphs if p.style.name == 'Heading 1'],
                          [en for _, en, _ in SECTIONS])
         self.assertIn('Android', doc.paragraphs[0].text)
-        self.assertIn('Performance verdict: Cannot determine whether performance meets the limits', '\n'.join(p.text for p in doc.paragraphs))
+        self.assertIn('Workload achievement: Workload achievement needs more evidence', '\n'.join(p.text for p in doc.paragraphs))
         self.assertIn('api_calls_returned_no_sdk_internal_readback', '\n'.join(p.text for p in doc.paragraphs))
 
     def test_android_applied_config_rejects_unknown_schema(self):
@@ -430,15 +447,15 @@ class WordReportTests(unittest.TestCase):
         self.assertEqual([p.text for p in doc.paragraphs if p.style.name == 'Heading 1'],
                          [zh for _, _, zh in SECTIONS])
         self.assertIn('仅功能证据', paragraphs)
-        self.assertIn('未形成最优配置结论', paragraphs)
-        self.assertIn('验收状态：未配置验收规则', paragraphs)
-        self.assertIn('性能结论：暂无法判定是否达标', paragraphs)
-        self.assertIn('未配置版本化验收阈值', paragraphs)
+        self.assertIn('资源实测值与基线差值由用户自行判断', paragraphs)
+        self.assertIn('报告有效性：报告数据证据不足', paragraphs)
+        self.assertIn('负载达成：需补充证据或复测', paragraphs)
+        self.assertIn('缺少负载评估证据', paragraphs)
         self.assertIn('N/A', paragraphs)
         # SDK-only call charts are omitted for an SDK-off baseline.
         self.assertGreaterEqual(len(doc.inline_shapes), 4)
         status = next(table for table in doc.tables if table.cell(0, 0).text == '运行')
-        self.assertEqual(status.cell(1, 4).text, '不适用')
+        self.assertEqual([cell.text for cell in status.rows[0].cells], ['运行', '执行', '测量', '上传'])
         with ZipFile(output) as archive:
             self.assertNotIn('Android SDK 机型性能瓶颈分析报告', archive.read('word/document.xml').decode())
 

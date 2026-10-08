@@ -341,7 +341,11 @@ static NSArray *ReadRows(NSURL *directory, NSDictionary *entry, NSString *name) 
     html=specializedSection;
     [html appendString:@"<h3>SDK Inner Log Signals</h3><p class='muted'>N/A — no structured SDK log signal summary is recorded by this native adapter.</p>"];
     html=correctnessSection;
-    [html appendString:Table(result[@"cases"],@[@[@"case_id",@"Case"],@[@"workload_status",@"Execution"],@[@"measurement_status",@"Measurement"],@[@"delivery_status",@"Delivery"],@[@"verdict",@"Verdict"]])];
+    NSMutableArray *statusColumns = [@[@[@"case_id",@"Case"],@[@"workload_status",@"Execution"],@[@"measurement_status",@"Measurement"],@[@"delivery_status",@"Delivery"]] mutableCopy];
+    if ([result[@"report_status"][@"assessment_scope"] isEqual:@"engineering"] ||
+        [result[@"report_status"][@"assessment_scope"] isEqual:@"acceptance"])
+        [statusColumns addObject:@[@"verdict",@"Verdict"]];
+    [html appendString:Table(result[@"cases"],statusColumns)];
     [html appendString:@"<h3>Compatibility</h3>"];
     NSDictionary *commonCompatibility = [PerfReportCore compatibilityCases:compatibility error:nil];
     if (commonCompatibility) compatibility = [commonCompatibility[@"cases"] mutableCopy];

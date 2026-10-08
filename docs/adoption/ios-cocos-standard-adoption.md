@@ -1,7 +1,7 @@
 # iOS and Cocos Standard Adoption
 
 This is the maintained adoption/acceptance record for
-[Performance Project Standard v1](../standards/performance-project-standard.md), using the
+[Performance Project Standard v2](../standards/performance-project-standard.md), using the
 [onboarding template](../templates/new-performance-project-template.md). It records an explicit
 input/runner migration. It does not certify all existing reports or device performance.
 
@@ -9,7 +9,7 @@ input/runner migration. It does not certify all existing reports or device perfo
 
 | Project | platform × framework | Versions | Status |
 | --- | --- | --- | --- |
-| `ios/` | ios × native; device/simulator | GuanceSDK Agent, Replay and Diagnostics 1.6.8-alpha.8; UIKit; XcodeGen/CocoaPods inputs | Shared native collectors compiled and tested; earlier simulator smoke remains historical; new-version device acceptance pending |
+| `ios/` | ios × native; device/simulator | GuanceSDK Agent, Replay and Diagnostics 1.6.8-alpha.9; UIKit; XcodeGen/CocoaPods inputs | Three simulator Light pairs at 3/s completed on 2026-10-08; workload/evidence assessments passed; physical-device acceptance pending |
 | `cocos/` | ios × cocos; device/simulator | Creator 3.8.8; both npm packages 0.1.0-alpha.7; native GuanceSDK 1.6.8-alpha.8 with Diagnostics | ARM64 simulator pilot 6/6 and default core campaign 18/18 completed on 2026-09-25; shared HTML/Word model parity verified; device acceptance pending |
 | `cocos/` | android × cocos; device/emulator | Same Creator/npm pins; Android native dependency identity retained by host | Shared native collector integration and exploratory transport implemented; device acceptance pending |
 
@@ -166,14 +166,27 @@ full P2 report compliance.
 | Native `PerfReport` / `PerfComparison` and History exports | Offline in-app HTML and old comparison artifacts; active `PerfComparison` and native `PerfReport` preview renderer use the shared eight-section catalog | Resource weighted, merged frame-timing, duration scope and legacy mapping, repeated-run, scalar-pair, per-case and report-level status, contract-level pair, strict status/workload prerequisites, baseline-link/cache-isolation, workload/HTTP-fixture and target/build/environment checks use bundled `report_core.js`; Replay rule has an offline fixture but the active App has no Replay increment pair, and versioned threshold evaluation/full format consistency remain unverified |
 | `generate_ios_network_report.py`, native transport/UI/Replay suites | Specialized functional/transport evidence | Specialized layouts/status vocabulary need explicit P2 adapters |
 
-Threshold review lines remain heuristic review flags, not versioned performance
-acceptance. No missing threshold, successful execution, queue-empty observation,
-synthetic fixture, simulator run or report preview yields a performance pass.
+The default matrix HTML/Word view now follows standard v2: workload achievement
+and report evidence validity are evaluated independently, while resource values
+and eligible paired differences remain descriptive. Workload-only defaults are
+version `2.0.0`; throughput requires 95% of target, three independent rounds and
+54 seconds covered per round, with required CPU/native-memory coverage and the
+declared settlement/pairing evidence. Explicit legacy threshold views remain
+available. A valid simulator report is scoped to its recorded environment; it
+does not establish physical-device performance acceptance or backend ingestion.
 Retained previews belong in `perf-results/<platform-or-framework>/report-preview-<topic>/`.
 Future P2 work must preserve raw artifacts and add sanitized valid/failed/unsupported/
 missing-metric fixtures before changing report decisions or layout.
 
 ## Acceptance checks
+
+Current native iOS runtime coverage: on 2026-10-08, six cases (three Light
+baseline/SDK pairs at 3 samples/s) completed on one existing simulator with
+GuanceSDK `1.6.8-alpha.9`. The shared report recorded `load_verdict=pass` and
+`validity_verdict=pass`. Physical G1, all load levels, full compatibility/network
+coverage and parity across every historical renderer remain separate checks.
+Retained raw artifacts are local evidence; current launch and regeneration
+commands are maintained in the [iOS guide](../../ios/README.md#build-and-run).
 
 Validation on 2026-09-22: the full Python suite ran 234 tests successfully
 (231 passed, 3 skipped); the final configuration regression suite passed all

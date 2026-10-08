@@ -16,8 +16,8 @@ from report_presentation import chart_unit, throughput_availability, REPLAY_CAPT
 from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows, CPU_PEAK_COLUMNS, cpu_peak_rows
 from generate_matrix_report import THRESHOLDS, chart_case_label, collect_inputs, replay_state, summarize, traffic_repetition_groups
 from generate_report import METRICS, load_run, numeric, read_json, redact
-from report_presentation import (ASSESSMENT_COLUMNS, DEFAULT_ACCEPTANCE_NOTE, assessment_details,
-                                 assessment_rule_rows, status_value, report_reason_text, stress_chart_data)
+from report_presentation import (ASSESSMENT_COLUMNS, DEFAULT_ACCEPTANCE_NOTE, assessment_details, assessment_validity_rows,
+                                 assessment_rule_rows, status_value, report_reason_text, stress_chart_data, verdict_diagnostics, status_source_text)
 from report_sections import SECTIONS
 from report_review_context import review_text
 from default_acceptance import select_acceptance_policy
@@ -188,7 +188,7 @@ def reason_text(reason, lang):
     return translations.get(reason, report_reason_text([reason], lang)) if lang == 'zh' else reason
 
 
-def build_analysis(paths, links=None, planned=None, thresholds=None, acceptance_profile=None, *, acceptance_policy='none', compatibility_paths=(), assessment_scope='engineering', review_context=None):
+def build_analysis(paths, links=None, planned=None, thresholds=None, acceptance_profile=None, *, acceptance_policy='none', compatibility_paths=(), assessment_scope='workload', review_context=None):
     result = summarize(paths, links, thresholds, allowed_platforms=('android', 'ios', 'cocos'),
                        acceptance_profile=acceptance_profile,
                        acceptance_policy=acceptance_policy, assessment_scope=assessment_scope,
@@ -410,7 +410,11 @@ def render_docx(analysis, output, lang='en'):
         doc.add_paragraph(tr(lang, 'Synthetic layout fixture only. No SDK or device performance test was executed.',
                              '仅用于版式验证的合成数据。未执行 SDK 或设备性能测试。'))
     functional = any(g['status'] == 'functional_only' for g in groups)
-    if analysis['report_status'].get('acceptance_evaluation'):
+    workload = analysis['report_status'].get('assessment_scope', 'workload') == 'workload'
+    if workload:
+        doc.add_paragraph(tr(lang, 'Automatic assessment covers workload achievement and report evidence validity. Resource values and baseline differences are left to user judgment.',
+                             '自动评估仅判断负载是否达成及报告数据是否有效；资源实测值与基线差值由用户自行判断。'))
+    elif analysis['report_status'].get('acceptance_evaluation'):
         doc.add_paragraph(tr(lang,
             'This report evaluates the declared versioned acceptance rules against available evidence. '
             'The verdict and limitations below determine the result; no optimal configuration is established.',
@@ -434,11 +438,13 @@ def render_docx(analysis, output, lang='en'):
                          f'{len(groups)} 个配置组 · {len(analysis["runs"])} 个有证据的已完成运行'))
     parent_status=analysis['report_status']
     assessment = assessment_details(parent_status, lang)
-    doc.add_heading(tr(lang, 'Performance conclusion', '性能结论'), 2)
+    workload = assessment['assessment_scope'] == 'workload'
+    doc.add_heading(tr(lang, 'Workload and report validity', '负载达成与报告有效性') if workload else tr(lang, 'Performance conclusion', '性能结论'), 2)
     doc.add_paragraph(assessment['headline'])
-    doc.add_paragraph(tr(lang, 'Acceptance status: ', '验收状态：') + assessment['gate'])
-    doc.add_paragraph(tr(lang, 'Performance verdict: ', '性能结论：') + assessment['conclusion'])
-    doc.add_paragraph(tr(lang, 'Formal physical-device acceptance: ', '正式真机验收：') + assessment['formal_conclusion'])
+    doc.add_paragraph((tr(lang, 'Report validity: ', '报告有效性：') if workload else tr(lang, 'Acceptance status: ', '验收状态：')) + assessment['gate'])
+    doc.add_paragraph((tr(lang, 'Workload achievement: ', '负载达成：') if workload else tr(lang, 'Performance verdict: ', '性能结论：')) + assessment['conclusion'])
+    if not workload:
+        doc.add_paragraph(tr(lang, 'Formal physical-device acceptance: ', '正式真机验收：') + assessment['formal_conclusion'])
     doc.add_paragraph(assessment['scope_note'])
     if assessment['rule']:
         doc.add_paragraph(tr(lang, 'Rule version: ', '规则版本：') + assessment['rule'])
@@ -470,11 +476,25 @@ def render_docx(analysis, output, lang='en'):
             headings = dict(ASSESSMENT_COLUMNS)
             add_table(doc, [report_reason_text([headings[key]], lang) for key in keys],
                       [[row[key] for key in keys] for row in rule_rows], widths)
+    validity_rows = assessment_validity_rows(assessment, lang, {
+        group['group_id']: chart_case_label(index, group['conditions']) for index, group in enumerate(groups, 1)})
+    if validity_rows:
+        doc.add_heading(tr(lang, 'Core metric evidence validity', '核心指标数据有效性'), 3)
+        keys = ('case', 'metric', 'repetitions', 'coverage', 'result')
+        headings = dict(ASSESSMENT_COLUMNS) | {'result': 'Evidence result'}
+        add_table(doc, [report_reason_text([headings[key]], lang) for key in keys],
+                  [[row[key] for key in keys] for row in validity_rows], [1.8, 4, 2.2, 4, 5.4])
     for reason in assessment['reasons']:
         doc.add_paragraph(reason, style='List Bullet')
     doc.add_heading(tr(lang, 'Next steps', '下一步'), 3)
     for step in assessment['next_steps']:
         doc.add_paragraph(step, style='List Number')
+    doc.add_heading(tr(lang, 'Verdict diagnostics', '结论诊断'), 2)
+    add_table(doc, [tr(lang, 'Run / scope', '运行 / 范围'),
+                    tr(lang, 'Diagnostic source', '诊断来源'),
+                    tr(lang, 'Recorded evidence / reason', '记录证据 / 原因')],
+              [[row[key] for key in ('scope', 'source', 'evidence')]
+               for row in verdict_diagnostics(analysis, lang)], [4.2, 5.2, 8.0])
     capture('summary')
     if groups:
         doc.add_heading(tr(lang, 'Evidence overview', '证据概览'), 2)
@@ -485,12 +505,16 @@ def render_docx(analysis, output, lang='en'):
                              group['valid_repetitions'], group['independent_baselines'], evidence_label(group['status'], lang)])
         add_table(doc, [tr(lang, 'Group and scenario', '组与场景'), 'samples/s', tr(lang, 'Runs', '运行数'),
                         tr(lang, 'Baselines', '独立基线'), tr(lang, 'Scope', '证据范围')], overview, [6, 2, 1.6, 2, 5.8])
-        add_table(doc, [tr(lang, 'Run', '运行'), tr(lang, 'Execution', '执行'), tr(lang, 'Measurement', '测量'),
-                        tr(lang, 'Delivery', '上传'), tr(lang, 'Verdict', '结论')], [
+        status_keys = ('execution', 'measurement', 'delivery') if workload else ('execution', 'measurement', 'delivery', 'verdict')
+        status_headings = [tr(lang, 'Run', '运行'), tr(lang, 'Execution', '执行'), tr(lang, 'Measurement', '测量'),
+                           tr(lang, 'Delivery', '上传')]
+        if not workload:
+            status_headings.append(tr(lang, 'Verdict', '结论'))
+        add_table(doc, status_headings, [
             [row['run_id']] + [status_value((row.get('status_dimensions') or {}).get(key, 'N/A'), lang)
-                               for key in ('execution', 'measurement', 'delivery', 'verdict')]
+                               for key in status_keys]
             for row in analysis['runs']
-        ], [4.2, 3.1, 3.4, 3.1, 3.6])
+        ], [5.4, 4, 4, 4] if workload else [4.2, 3.1, 3.4, 3.1, 3.6])
         capture('summary')
         doc.add_heading(tr(lang, 'Configuration Overview', '配置总览'), 2)
         config_rows = []
@@ -734,7 +758,7 @@ def render_docx(analysis, output, lang='en'):
                 label, unit, divisor = metric_info(flag['metric'], lang)
                 doc.add_paragraph(tr(lang, 'Review: ', '待核查：') + f'{label} {number(flag["median"]/divisor)} {unit}; ' +
                                   tr(lang, 'review line ', '检查阈值 ') + f'{number(flag["threshold"]/divisor)} {unit}. ' + text(reason_text(flag['reason'], lang)))
-        else:
+        elif not workload:
             doc.add_paragraph(tr(lang, 'No available median crossed the configured review lines. This is not proof of no overhead or a passed performance test.',
                                      '可用中位数未触发配置的检查阈值；这不能证明无开销，也不代表性能测试通过。'))
         doc.add_paragraph(tr(lang, 'SDK internal logs and server ingestion are not verified by this report. Only completed workloads with usable measurements contribute to comparisons.',
@@ -742,6 +766,8 @@ def render_docx(analysis, output, lang='en'):
         capture('correctness')
     traffic_items = analysis.get('sdk_traffic', analysis.get('android_sdk_traffic', []))
     for item in traffic_items:
+        doc.add_paragraph(text(item['run_id']) + ' · ' + status_source_text(item['status_dimensions'], 'delivery' if workload else 'verdict', lang))
+        capture('correctness')
         notes = evidence_presentation({'upload_settlement': item.get('upload_settlement')}, lang)['notes']
         if notes:
             doc.add_heading(text(item['run_id']), 3)
@@ -838,8 +864,8 @@ def main(argv=None):
                         help='Explicit versioned acceptance rules; review lines are separate')
     parser.add_argument('--acceptance-policy', choices=('default', 'none'),
                         help='Use project defaults automatically (default), or disable acceptance evaluation')
-    parser.add_argument('--assessment-scope', choices=('engineering', 'acceptance'), default='engineering',
-                        help='Primary result: recorded-environment engineering thresholds (default) or formal physical acceptance')
+    parser.add_argument('--assessment-scope', choices=('workload', 'engineering', 'acceptance'), default='workload',
+                        help='Workload achievement and report validity (default); legacy threshold views are explicit opt-ins')
     for key, default in THRESHOLDS.items():
         parser.add_argument('--' + key.replace('_', '-'), type=float, default=default)
     args = parser.parse_args(argv)

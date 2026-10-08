@@ -38,16 +38,19 @@ NSString *PerfReportEscape(id value) {
 }
 NSString *PerfReportAssessment(NSDictionary *status, NSString *evidenceHref) {
     NSDictionary *view = [PerfReportCore reportAssessment:status error:nil];
-    if (!view) return @"<section class='assessment-card assessment-neutral'><h3>Performance conclusion</h3><p>Performance assessment unavailable</p><p>Shared analysis is unavailable</p></section>";
+    if (!view) return @"<section class='assessment-card assessment-neutral'><h3>Workload and report validity</h3><p>Report validity needs more evidence</p><p>Shared analysis is unavailable</p></section>";
+    BOOL workload = [view[@"assessment_scope"] isEqual:@"workload"];
     NSMutableString *html = [NSMutableString stringWithFormat:
-        @"<section class='assessment-card assessment-%@' aria-labelledby='performance-assessment-title'><div class='assessment-heading'><h3 id='performance-assessment-title'>Performance conclusion</h3><span class='assessment-badge'>%@</span></div><dl class='assessment-status'><div><dt>Acceptance status</dt><dd>%@</dd></div><div><dt>Performance verdict</dt><dd>%@</dd></div></dl>",
-        PerfReportEscape(view[@"tone"]), PerfReportEscape(view[@"headline"]), PerfReportEscape(view[@"gate"]), PerfReportEscape(view[@"conclusion"])];
-    [html appendFormat:@"<p><strong>Formal physical-device acceptance</strong>: <span>%@</span></p><p class='assessment-scope'>%@</p>",
-        PerfReportEscape(view[@"formal_conclusion"]), PerfReportEscape(view[@"scope_note"])];
+        @"<section class='assessment-card assessment-%@' aria-labelledby='performance-assessment-title'><div class='assessment-heading'><h3 id='performance-assessment-title'>%@</h3><span class='assessment-badge'>%@</span></div><dl class='assessment-status'><div><dt>%@</dt><dd>%@</dd></div><div><dt>%@</dt><dd>%@</dd></div></dl>",
+        PerfReportEscape(view[@"tone"]), workload ? @"Workload and report validity" : @"Performance conclusion",
+        PerfReportEscape(view[@"headline"]), workload ? @"Report validity" : @"Acceptance status", PerfReportEscape(view[@"gate"]),
+        workload ? @"Workload achievement" : @"Performance verdict", PerfReportEscape(view[@"conclusion"])];
+    if (!workload) [html appendFormat:@"<p><strong>Formal physical-device acceptance</strong>: <span>%@</span></p>", PerfReportEscape(view[@"formal_conclusion"])];
+    [html appendFormat:@"<p class='assessment-scope'>%@</p>", PerfReportEscape(view[@"scope_note"])];
     if ([view[@"rule"] isKindOfClass:NSString.class] && [view[@"rule"] length])
         [html appendFormat:@"<p class='assessment-rule'><span>Rule version</span>: <span data-no-i18n>%@</span></p>", PerfReportEscape(view[@"rule"])];
     if ([view[@"uses_project_defaults"] boolValue])
-        [html appendString:@"<p class='muted'>Project default thresholds are engineering budgets, not an official SDK SLA. Device and cases are matched automatically; evidence requirements remain mandatory.</p>"];
+        [html appendString:@"<p class='muted'>Project defaults assess completed workload throughput and evidence validity. Resource values and baseline differences are left to user judgment.</p>"];
     [html appendFormat:@"<p class='assessment-reason'><span>Reason</span>: <span>%@</span></p><p class='muted'>%@</p>",
         PerfReportEscape(view[@"primary_reason"]), PerfReportEscape(view[@"usage"])];
     NSMutableArray *findings = [NSMutableArray new];
@@ -75,6 +78,17 @@ NSString *PerfReportAssessment(NSDictionary *status, NSString *evidenceHref) {
         [html appendString:PerfReportTable(rows, @[@[@"case",@"Case"],@[@"metric",@"Metric"],@[@"limit",@"Threshold"],
             @[@"median",@"Measured median"],@[@"range",@"Observed range"],@[@"repetitions",@"Valid / required repetitions"],
             @[@"coverage",@"Minimum / required coverage"],@[@"observation",@"Value comparison"],@[@"result",@"Rule result"]])];
+    }
+    if ([view[@"validity_checks"] count]) {
+        NSMutableArray *rows = [NSMutableArray new];
+        for (NSDictionary *check in view[@"validity_checks"]) {
+            NSMutableDictionary *row = [check[@"display"] mutableCopy];
+            row[@"case"] = check[@"case_id"];
+            [rows addObject:row];
+        }
+        [html appendString:@"<h4>Core metric evidence validity</h4>"];
+        [html appendString:PerfReportTable(rows, @[@[@"case",@"Case"],@[@"metric",@"Metric"],
+            @[@"repetitions",@"Valid / required repetitions"],@[@"coverage",@"Minimum / required coverage"],@[@"result",@"Evidence result"]])];
     }
     if ([view[@"reasons"] count]) {
         [html appendString:@"<ul>"];

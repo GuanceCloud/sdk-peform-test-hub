@@ -42,6 +42,13 @@ def fixture(platform='ios'):
 
 
 class UploadedEventTests(unittest.TestCase):
+    def test_ios_alpha9_preserves_serial_batch_counts_and_rejects_unknown_versions(self):
+        for version, expected in [('1.6.8-alpha.8', 5), ('1.6.8-alpha.9', 5), ('1.6.8-alpha.10', None)]:
+            data = fixture('ios')
+            data['run']['sdk_version'] = version
+            with self.subTest(version=version):
+                self.assertEqual(uploaded_events(**data)['value'], expected)
+
     def test_repeated_count_median_preserves_fractional_values(self):
         from report_details import uploaded_event_cells
         value, _ = uploaded_event_cells(dict(median=5.5, min=5, max=6, count=2), {})

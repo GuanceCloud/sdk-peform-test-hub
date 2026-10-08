@@ -225,11 +225,13 @@ def run_case(args, profile, source_environment=None):
     # Pending uploads keep their process and original container. Export only the
     # run evidence; never treat its successful copy as permission to uninstall.
     run = json.loads((directory / 'run.json').read_text())
+    settlement_failure = {}
     try:
         require_settled_upload(run, summary)
         settled = True
-    except RuntimeError:
+    except RuntimeError as error:
         settled = False
+        settlement_failure['reason'] = str(error)
     if settled:
         command('xcrun', 'simctl', 'terminate', args.device, BUNDLE)
     args.output.mkdir(parents=True, exist_ok=True)
@@ -240,5 +242,6 @@ def run_case(args, profile, source_environment=None):
     print(json.dumps({'run_dir': str(destination), 'status': summary['status'], 'report': report,
                       'workload_status': summary.get('workload_status', summary['status']),
                       'upload_completion': summary.get('upload_completion'),
-                      'sdk_storage_retained': True, 'upload_settled': settled}, indent=2))
+                      'sdk_storage_retained': True, 'upload_settled': settled,
+                      **settlement_failure}, indent=2))
     return 0 if settled and summary['status'] == 'completed' else 1

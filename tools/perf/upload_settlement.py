@@ -84,6 +84,14 @@ def require_settled_upload(run, summary, recovery_attempts=()):
     boundary = summary.get('upload_completion')
     if not isinstance(boundary, dict):
         raise RuntimeError('Missing upload settlement evidence; retain SDK storage')
+    # Native iOS v4 boxed a C logical expression as NSNumber(0/1). Accept
+    # exactly its numeric false on read, without rewriting retained evidence
+    # or relaxing any run identity, policy, producer or queue checks below.
+    if (run.get('platform') == 'ios' and boundary.get('version') == 4
+            and boundary.get('policy') == 'progress_aware_queue_drain_v1'
+            and type(boundary.get('next_round_blocked')) is int
+            and boundary['next_round_blocked'] == 0):
+        boundary = {**boundary, 'next_round_blocked': False}
     status = summary.get('status')
     if run.get('run_id') and summary.get('run_id') == run['run_id']:
         if status in ('completed', 'stopped') and settled_v4(run['run_id'], boundary, run):

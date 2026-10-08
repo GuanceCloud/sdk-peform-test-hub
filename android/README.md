@@ -80,8 +80,8 @@ If multiple devices or emulators are connected, use the serial-aware flow below.
 
 ## Fastest Report Path
 
-Use this path for a single connected device when you want the fastest route from
-APK install to a generated HTML report.
+Use this path for a functional single-run check on one selected existing device.
+For repeated baseline comparisons, use the workflow below.
 
 ```bash
 cd android/ft-perf-test-app
@@ -93,7 +93,7 @@ adb shell am start -n com.ft.perftest/.MainActivity \
   --es dataway_url "https://rum-openway-url" \
   --es client_token "xxxx" \
   --es rum_app_id "appid_xxxxx" \
-  --es scenario "all" \
+  --es scenario "sdk_light" \
   --ez auto_run true
 
 bash tools/perf/pull_perf_run.sh
@@ -105,46 +105,55 @@ The report is generated as `report.html` under the latest local run directory.
 
 ## Recommended End-To-End Flow
 
-Use this variant when multiple devices or emulators are connected, or when you
-want to pass an explicit run directory into each report command.
+Use the shared runner for repeated, rate-matched comparisons. Build and install
+the APK on one selected device after accounting for any previous active uploads:
 
 ```bash
 cd android/ft-perf-test-app
 adb devices
-DEVICE_SERIAL=<device_serial>
+DEVICE_SERIAL='<device-serial>'
 
 ./gradlew :perf-test-app:assembleDebug
 adb -s "${DEVICE_SERIAL}" install -r .external-build/_perf-test-app/outputs/apk/debug/perf-test-app-debug.apk
 
-adb -s "${DEVICE_SERIAL}" shell am start -n com.ft.perftest/.MainActivity \
-  --es dataway_url "https://rum-openway-url" \
-  --es client_token "xxxx" \
-  --es rum_app_id "appid_xxxxx" \
-  --ez auto_run true \
-  --es scenario all \
-  --ei duration_seconds 30 \
-  --ei light_rate_per_second 20 \
-  --ei medium_rate_per_second 80 \
-  --ei thread_count 2
+cd ../..
+set -a
+source .env.android.local
+set +a
+RUN_DIR="perf-results/android/usage-stress-sqlite-$(date +%Y%m%d-%H%M%S)"
+python3 tools/perf/run.py --platform android --framework native \
+  --target device --device "$DEVICE_SERIAL" --mode compare --tiers light medium \
+  --profile android/configs/native-usage-stress-sqlite.json \
+  --output "$RUN_DIR/compare"
 ```
 
-After the run finishes, pull the latest run and generate reports:
+The runner collects each case automatically and writes a combined report.
+Generate the HTML and Word views from the same manifest, from the repository root:
 
 ```bash
-RUN_DIR="$(bash tools/perf/pull_perf_run.sh -s "${DEVICE_SERIAL}")"
-python3 tools/perf/generate_perf_report.py --lang en "${RUN_DIR}"
-python3 tools/perf/generate_perf_word_report.py --lang en "${RUN_DIR}"
+python3 tools/perf/generate_matrix_report.py --matrix "$RUN_DIR/compare/matrix.json" \
+  --output "$RUN_DIR/report" --lang zh \
+  --acceptance-policy default --assessment-scope workload
+python3 tools/perf/generate_word_report.py --matrix "$RUN_DIR/compare/matrix.json" \
+  --output "$RUN_DIR/report/android-analysis.docx" --lang zh \
+  --acceptance-policy default --assessment-scope workload
 ```
 
 The generated reports are written to:
 
 ```text
-<run_dir>/report.html
-<run_dir>/performance-bottleneck-report.docx
+<RUN_DIR>/compare/matrix.json
+<RUN_DIR>/compare/runs/<run_id>/
+<RUN_DIR>/report/matrix_report.html
+<RUN_DIR>/report/matrix_summary.json
+<RUN_DIR>/report/android-analysis.docx
+<RUN_DIR>/report/android-analysis.analysis.json
 ```
 
-If `summary.json` does not show a completed run, wait for the test to finish on
-the device and run `tools/perf/pull_perf_run.sh` again.
+Create the ignored `.env.android.local` from the root `.env.example` and fill its
+runtime values before sourcing it. This profile runs 12 sequential cases at 3/s
+and 50/s with SQLite. See the profile details below. Manual app runs still use
+`pull_perf_run.sh`; a pulled standalone run has no automatically inferred baseline.
 
 ## App Usage
 
@@ -190,14 +199,65 @@ and SDK storage. The shared scheduler links each SDK case to its same-load
 baseline and writes one `matrix_report.html`. It does not create virtual devices.
 The in-app/intent multi-scenario `all`, `stress`, and `compare` paths remain blocked;
 the host orchestrates separate `single` launches. Matrix/network and fresh-install
-remain unsupported. Android end-to-end validation is still pending; compilation
-and synthetic scheduler/report tests do not establish device acceptance.
+remain unsupported. Physical-device repeated comparisons and the workload/evidence
+report view were verified on 2026-10-07 with SDK `1.7.6-alpha08`, SQLite and real
+compressed uploads, including three matched rounds at 3/s and 50/s. Both workload
+achievement and report evidence validity passed. This coverage does not certify
+every storage mode, functional suite or strict clean-storage performance acceptance.
 
 Defaults are 60 seconds measured, 10 seconds warmup, 15 seconds cooldown, three
 repetitions, 20/80 samples per second and two producer threads. Use
 `--repetitions 1` for the first complete workflow check. Workload HTTP uses a
 fixed localhost response exposed to the selected device through a temporary ADB
 reverse mapping. SDK endpoints continue to come from the supplied environment.
+
+### Normal-use reference and sustained stress with SQLite
+
+Use the maintained [usage/stress SQLite profile](configs/native-usage-stress-sqlite.json)
+for a lower-input Light reference and a sustained Medium stress comparison:
+
+| Tier | Target samples/s across both producers | Nominal inputs in 60 measured seconds |
+| --- | --- | --- |
+| Light: normal-use reference | 3 | 180 Logs, 180 RUM Actions, 180 workload HTTP requests |
+| Medium: sustained stress | 50 | 3,000 Logs, 3,000 RUM Actions, 3,000 workload HTTP requests |
+
+These are synthetic active-use reference inputs, not a measured production usage
+distribution. Each sample retains the existing mixed workload, including a manual
+RUM error when its index is a multiple of 50. HTTP instrumentation can produce
+RUM Resources and Trace data; Replay and other automatic SDK activity have their
+own cadence. Samples/s therefore does not mean uploaded events/s. Lowering input
+does not remove fixed SDK, Replay, animation or measurement costs.
+
+This versioned profile selects SQLite (`enable_file_datastore=false`), compressed
+real uploads, all four SDK modules, 100% Log/Trace sampling and SDK debug logging.
+It keeps 60 measured seconds, 10 warmup seconds, 15 cooldown seconds and three
+repetitions. Compare runs pair each tier with a baseline at that tier's rate;
+a standalone baseline defaults to 3 samples/s under this profile. The shared
+20/80 defaults and existing profiles remain available for historical reproduction.
+Explicit CLI rates override this profile, so omit old `--light-rate 20` arguments.
+
+Run from the repository root on one existing physical device with the test APK
+installed. Set `DEVICE_SERIAL` to its ADB serial. Runtime upload destinations and
+credentials come exclusively from the selected ignored environment file:
+
+```sh
+set -a
+source .env.android.local
+set +a
+RUN_DIR="perf-results/android/usage-stress-sqlite-$(date +%Y%m%d-%H%M%S)"
+python3 tools/perf/run.py --platform android --framework native \
+  --target device --device "$DEVICE_SERIAL" --mode compare --tiers light medium \
+  --profile android/configs/native-usage-stress-sqlite.json \
+  --output "$RUN_DIR/compare"
+python3 tools/perf/generate_matrix_report.py --matrix "$RUN_DIR/compare/matrix.json" \
+  --output "$RUN_DIR/report" --lang zh \
+  --acceptance-policy default --assessment-scope workload
+```
+
+This executes 12 sequential cases. Report assessment checks target workload
+achievement and evidence validity only; CPU, memory and other performance values
+are left to user judgment. Debug builds and retained SDK storage keep their
+recorded comparison limitations. Saved 20 samples/s results retain their original workload identity.
 
 The pinned SDK queue adapter observes persistent records, Replay files, producer
 queues, in-flight uploads and diagnostic loss signals. Three consecutive empty
@@ -256,9 +316,10 @@ new launches reject both. Explicit
 (previously the runner incorrectly executed all three). Unknown scenario/mode
 values are rejected rather than expanded to all tests.
 
-Additional native intent extras are `mode=single|compare|compatibility`,
+Additional native intent extras are `mode=single|compatibility`,
 `repetitions`, `cooldown_seconds`, `warmup_seconds`, and `baseline_rate_per_second`.
-Repetitions and cooldown apply to compare mode. `baseline_rate_per_second` applies
+Repetitions and cooldown apply to host compare mode; in-app compare is blocked.
+`baseline_rate_per_second` applies
 to a single baseline; paired comparisons use their light/medium rates instead.
 The legacy Android intent sampling fields remain fractions (0–1); shared CLI
 `--log-sample-rate` and `--trace-sample-rate` use percentages (0–100).
@@ -272,14 +333,14 @@ value with its host evidence label and the app's Debug/Release build type.
 Manually launched runs without that host check leave the simulator field
 unrecorded rather than guessing from a device model string.
 
-An SDK run keeps the SDK uploader and storage available after workload completion.
-Its `summary.json` records `delivery_status=pending`, an inconclusive verdict,
-and a partial traffic observation. A durable private marker blocks another run,
-including after process restart. The shared Android CLI pulls the raw result and
-generates HTML, records `upload_pending` in `launch.json`, and exits nonzero.
-There is no automatic marker clearing because the pinned SDK has no verified
-whole-round acknowledgement. Existing unmarked SDK caches cannot be certified
-clean by this marker; a fresh process alone is not isolation evidence.
+An SDK run retains SDK storage after workload completion and observes the queue
+boundary described above. A settled boundary permits the next exploratory process;
+it does not certify clean storage or backend ingestion. If upload remains pending,
+the uploader/storage stay available and `summary.json` preserves that status and
+partial traffic. The shared CLI collects available evidence, records `upload_pending`
+in `launch.json` and exits nonzero for an unsettled single run. Existing boundary
+markers must be resolved through supported observation/recovery, never manual
+deletion. Unmarked SDK caches are not certified clean by a fresh process.
 The direct Word command uses the shared eight-section report for current Android
 runs. It retains pending-delivery observations in a DOCX and companion analysis
 JSON. Explicitly completed workloads may participate in exploratory repetition
@@ -289,13 +350,13 @@ fixed-template renderer remains available with `--legacy-layout`; it refuses
 pending runs because it cannot express their partial traffic or inconclusive
 verdict.
 
-Run the full test set:
+Run one baseline case for a functional check:
 
 ```bash
 adb shell am start -n com.ft.perftest/.MainActivity \
   --ez auto_run true \
-  --es scenario all \
-  --ei duration_seconds 30 \
+  --es scenario baseline \
+  --ei duration_seconds 60 \
   --ei light_rate_per_second 20 \
   --ei medium_rate_per_second 80 \
   --ei thread_count 2
@@ -309,12 +370,12 @@ adb shell am start -n com.ft.perftest/.MainActivity \
   --es scenario compatibility
 ```
 
-Run only stress scenarios:
+Run one SDK Light case for a functional check:
 
 ```bash
 adb shell am start -n com.ft.perftest/.MainActivity \
   --ez auto_run true \
-  --es scenario stress \
+  --es scenario sdk_light \
   --ei duration_seconds 60 \
   --ei light_rate_per_second 50 \
   --ei medium_rate_per_second 100 \
@@ -326,7 +387,7 @@ Common intent arguments:
 | Argument | Type | Description |
 | --- | --- | --- |
 | `auto_run` | boolean | Automatically start after launch |
-| `scenario` | string | `all`, `compatibility`, `compat`, `stress`, `baseline`, `sdk_light`, or `sdk_medium` |
+| `scenario` | string | `compatibility`, `compat`, `baseline`, `sdk_light`, or `sdk_medium`; legacy `all`/`stress` rejected |
 | `dataway_url` | string | Dataway upload URL |
 | `client_token` | string | Dataway client token |
 | `datakit_url` | string | Datakit URL |
@@ -336,11 +397,11 @@ Common intent arguments:
 | `light_rate_per_second` | int | Light stress target rate |
 | `medium_rate_per_second` | int | Medium stress target rate |
 | `rate_per_second` | int | Overrides both light and medium rates |
-| `thread_count` | int | Producer thread count, normalized to 1-8 |
+| `thread_count` | int | Producer thread count, integer 1–8 |
 | `page_size` | int | SDK sync page size |
 | `sync_sleep_time_ms` | int | SDK sync interval, capped at 5000 ms |
-| `log_sampling_rate` | float | Log sampling rate, normalized to 0.0-1.0; pass with `--ef` |
-| `trace_sampling_rate` | float | Trace sampling rate, normalized to 0.0-1.0; pass with `--ef` |
+| `log_sampling_rate` | float | Fraction 0–1 representing a whole percentage; pass with `--ef` |
+| `trace_sampling_rate` | float | Fraction 0–1 representing a whole percentage; pass with `--ef` |
 | `enable_log` | boolean | Enable Log |
 | `enable_rum` | boolean | Enable RUM |
 | `enable_trace` | boolean | Enable Trace |
@@ -368,7 +429,7 @@ Typical artifacts:
 | `compatibility.jsonl` | Per-case compatibility results |
 | `stress.jsonl` | Stress scenario events and samples |
 | `resource_samples.jsonl` | Periodic CPU, memory, disk, network, thread, and FD samples |
-| `resource_summary.json` | Resource summary, scenario breakdown, and baseline-relative overhead estimate |
+| `resource_summary.json` | Resource summary and scenario breakdown; linked baseline differences are validated by host reports |
 | `sdk-inner.log` | SDK internal log |
 | `sdk_diagnostics.json` | Run identity, diagnostics version, final SDK transport counters, collection/export errors |
 | `sdk-diagnostics/summary.json`, `sdk-diagnostics/events.jsonl` | Original stopped diagnostic session and bounded per-attempt evidence |
@@ -420,11 +481,12 @@ storage uses the private `ft-diagnostics/perf-main` directory with the collector
 default retention; exported run evidence is outside that retention policy.
 
 `stress.jsonl` completion records include `sdk_traffic_window` snapshots for each
-warmup/measured phase. Monotonic snapshot timestamps define each traffic window;
+warmup/measured/drain phase. Monotonic snapshot timestamps define each traffic window;
 the entire body count is attributed when a transport attempt completes, including
 attempts begun earlier. Whole-session totals include setup and finalization and
-are displayed separately from phase windows. Android still has no explicit SDK
-upload drain wait: stopping diagnostics only drains its own writer queue.
+remain separate from phase windows in companion JSON. The native upload adapter
+waits for the versioned queue-settlement boundary; stopping Diagnostics drains
+only its own writer queue and is not that boundary.
 
 Shared and legacy HTML, and legacy Word reports use `tools/perf/sdk_traffic.py`
 for the same Log, RUM, Replay and other channel totals, window-average B/s,
@@ -437,31 +499,30 @@ bytes for a direction, that direction's total/rate is N/A and the model preserve
 the partial observed sum. In-flight attempts, omitted detail records and collector
 errors remain visible; incomplete windows cannot establish complete traffic.
 
-HTML resource evidence leads with full-test SDK traffic total, average rate and
-observation duration. Total combines observed TX and RX across all SDK channels;
-average rate divides that total by the same window duration. The total-traffic
-chart groups baseline, light and medium cases, with four adjacent bars in fixed
-order: UID, RUM, Log, Replay. Each bar combines TX and RX. UID uses measured raw
-byte deltas, with a phase/coverage-verified summary fallback for older exports;
-SDK channels reuse the normalized diagnostic windows. Join by exact case identity,
-preserve repetitions and differently loaded baselines, and mark absent scenarios
-N/A. The default shared HTML and `--legacy-layout` both include these charts;
-switching to the historical layout is not required. The existing scenario UID
-average/peak network chart remains available. Shared UID means are weighted by
-valid measured sampling duration; peaks are sampling-interval peaks, not
-instantaneous bandwidth. Raw RX and TX rates are combined only when both exist.
-UID includes application-wide traffic, while SDK channels count HTTP bodies;
-they do not form an accounting equality. A matching comparison table is included
-in Word, using the same normalized data. The SDK average-rate chart continues to
-show one combined value per case. Warmup is included
-in the full-test overview but excluded from scenario charts; overlapping windows
-are never added together. Direction/channel tables are collapsed details.
+Current shared reports show one combined traffic chart: total application TX +
+RX, its eligible matched baseline difference, and SDK RUM/Log/Replay HTTP body
+bytes. SDK channel bars apply only to SDK-enabled cases. The accompanying
+bandwidth chart shows observed application mean and sampled peak rates. Primary
+traffic/bandwidth spans measured-work start through upload-drain end, excluding
+warmup; complete phase boundaries and counter coverage are required. Older
+measured-only exports retain their explicit scope. Missing application evidence
+cannot be replaced by workload HTTP or device-interface counters.
+
+Application traffic uses recorded Android UID counters. UID traffic and SDK
+HTTP body bytes have different scopes and are not an accounting equality.
+Repetition bars use medians of per-run duration-weighted means and sampled peaks;
+paired differences are calculated before aggregation. Keep repetitions, build
+conditions and different baseline rates distinct. Network timelines, phase/direction
+and channel tables, workload HTTP details and proxy diagnostics remain in raw
+artifacts and companion JSON. Historical renderers retain their own layouts;
+`--legacy-layout` is not the current shared presentation contract.
 
 Shared normalization preserves the observed subtotal when bytes are missing,
 labels it partial, and leaves the complete total unavailable. Overview values
 use a lower-bound marker and scenario labels use an asterisk for partial data.
 Missing components are never filled with zeros. An entirely unobserved window
-remains N/A; explicit zero-byte observations remain zero. HTML and Word share
+remains N/A; explicit zero-byte observations remain zero. An incomplete lifecycle
+counter remains a partial subtotal without a complete total or paired delta. HTML and Word share
 these aggregate values and completeness status. No instantaneous bandwidth peaks
 or independently isolated overhead are inferred.
 
@@ -479,12 +540,12 @@ platform marker. The direct Word command uses the shared eight-section Word
 model for those runs. Pass `--legacy-layout` to either direct command to request
 its historical renderer; unversioned Android exports use the historical
 renderers automatically. These paths display the normalized SDK traffic model
-in resource evidence. The shared Word entry point also groups Android raw runs
-and retains SDK traffic detail; full cross-format metric parity still needs
-verification.
+in resource evidence. Shared matrix HTML and Word use the same normalized model
+for repeated comparisons, with diagnostic traffic detail in companion JSON.
+This does not certify parity with every historical renderer.
 The app exposes the monitoring item and exports raw results; it has no Android
-in-app HTML renderer. Repeated comparisons use the shared Word CLI with multiple
-raw run directories. The historical Word template cannot represent them.
+in-app HTML renderer. Repeated comparisons use the shared matrix/Word CLI with `--matrix` to retain
+recorded case and baseline links, or explicitly linked raw run directories. The historical Word template cannot represent them.
 Other hosts do not collect this Android-specific API. Existing report layouts
 retain their documented legacy limitations; this addition does not certify full
 Section 6 migration. Historical runs remain readable and show SDK traffic as N/A.
@@ -683,7 +744,8 @@ See the [shared policy and limitations](../tools/perf/README.md#starting-after-u
 `resource_samples.jsonl` adds process RSS (`memory_resident_bytes`) from
 `/proc/self/status` VmRSS. This inexpensive kernel counter is approximate and
 includes shared resident mappings. Existing PSS, Private Dirty and Java/native
-heap metrics remain distinct; PSS acceptance limits are unchanged. RSS read
+heap metrics remain distinct; the default report checks their evidence rather
+than imposing resource-value budgets. RSS read
 failures remain null with provenance.
 
 SDK database occupancy (`disk_sdk_database_bytes`) reads logical file sizes for

@@ -1,9 +1,11 @@
 # iOS performance configuration
 
 Status: native UIKit host, in-app metrics, JSON export and host-side HTML/Word reports
-implemented. Earlier Release simulator baseline and SDK-on smoke runs have completed.
-The current GuanceSDK 1.6.8-alpha.8 + Diagnostics integration has build and
-host-side collector-test coverage; those earlier runs do not validate this SDK upgrade.
+implemented. GuanceSDK 1.6.8-alpha.9 + Diagnostics has build, collector-test and
+repeated simulator comparison coverage. On 2026-10-08, three baseline/SDK-light
+pairs at 3 samples/s completed with workload achievement and report evidence
+validity both passing in the shared report. This verifies the recorded simulator
+workflow; it does not validate every load or target.
 UIKit/WKWebView functional navigation and bridge probes are available separately.
 Physical-device acceptance and the full compatibility/network matrix remain
 pending. Simulator results do not satisfy the iOS performance gate.
@@ -69,13 +71,14 @@ window with 30-second progress extensions and a 300-second hard limit
 for zero SDK database records, zero nonempty Replay segment/resource upload files,
 and zero observed SDK HTTP requests in flight, across three one-second polls.
 Empty database files/directories and Replay resource-ID metadata are not pending
-uploads. Queue inspection is pinned to SDK 1.6.8-alpha.8 internals and runs during
+uploads. Queue inspection is pinned to SDK 1.6.8-alpha.9 internals and runs during
 the drain phase. The host synchronizes the RUM/logger producers and flushes the
 in-memory log batch before checking the database. Three readable empty samples
 with no discarded/rejected batches end the run as `completed`; the version 4
 upload boundary records `queue_empty` and `next_round_blocked=false`.
 The blocked flag is exported as a canonical JSON boolean. Shared readers retain
-compatibility with the earlier schema-3 alpha.8 numeric-zero encoding without
+compatibility with earlier native schema-3 exports whose version-4 boundary uses
+a numeric-zero encoding, without
 changing raw history or relaxing queue/transport checks.
 `delivery_status=unknown` in the raw summary is conservative; shared reports
 evaluate SDK upload success and complete queue settlement to confirm upload.
@@ -114,11 +117,12 @@ Previously exported `same_process_preserved` reports remain readable in History;
 they are exploratory and are not retroactively converted into isolated results.
 Simulator device-interface traffic still includes unrelated host activity; clean
 test storage does not make Device Network an SDK-only traffic measurement.
-The matrix report's Time Series includes a combined Device Network chart for
-the recorded scenarios in each repetition, using the light-load baseline when
-available and a shared RX/TX scale. These aligned measured phases show environment
-traffic changes; run boundaries remain separate and do not represent continuous
-wall-clock time. Per-run interface charts remain available in the network details.
+Current reports show combined application traffic (TX + RX), eligible matched
+baseline differences and SDK RUM/Log/Replay HTTP body bytes, plus average/peak
+observed bandwidth. Device-interface totals, network timelines, workload HTTP
+detail and per-phase transport tables remain in raw artifacts and companion JSON.
+They are not rendered as additional network charts or substituted for missing
+application traffic.
 
 Physical native performance runs now default to RVI + Apple tcpdump (`-k NPDI`)
 instead of using proxy HTTP bodies as an application total. Connect the selected
@@ -252,10 +256,10 @@ Physical-device and historical exports keep their existing measurement scope.
 Shared host reports also project validated PID samples into process RX/TX
 timelines. They retain original counter timestamps and measured-window boundary
 offsets; app resource samples are not rewritten or filled by interpolation.
-The visible SDK phase table separates warmup, measured work, upload drain and
+The companion JSON separates warmup, measured work, upload drain and
 the whole diagnostic session. If Log/RUM uploads complete only during drain,
 measured body bytes remain unavailable with that reason, while the drain and
-whole-session observations remain visible. SDK-off baseline channels are not
+whole-session observations remain available in the evidence. SDK-off baseline channels are not
 applicable. Primary traffic totals now span measured-work start through upload
 drain end, excluding warmup; they use one cumulative counter difference. The
 original measured-only model remains available alongside
@@ -263,15 +267,16 @@ original measured-only model remains available alongside
 before drain end retain a partial observed subtotal, not a complete total or
 paired delta. Do not substitute upload-tail bytes for measured-phase traffic.
 
-Simulator comparison reports default to a scoped engineering threshold result.
-The shared defaults require three independent baseline/SDK pairs, sufficient
-coverage and the declared upload policy. The formal physical-device acceptance
-result remains separate. Reproduce a report through
+Simulator comparison reports default to workload achievement and report evidence
+validity. The shared workload-only defaults require three independent analytical
+baseline/SDK pairs, sufficient core metric coverage and the declared upload
+policy. Resource values and baseline differences are left to user judgment.
+Reproduce a report through
 `tools/perf/generate_matrix_report.py --matrix <matrix.json> --output <directory>
---lang zh --acceptance-policy default --assessment-scope engineering`.
-Use `--assessment-scope acceptance` when requesting the formal acceptance view.
+--lang zh --acceptance-policy default --assessment-scope workload`.
+Explicit `engineering`/`acceptance` scopes preserve historical custom-policy views.
 
-`GuanceSDK/Diagnostics` in version `1.6.8-alpha.8` supplies the public
+`GuanceSDK/Diagnostics` in version `1.6.8-alpha.9` supplies the public
 `FTDiagnostics` lifecycle and local export API. `PerfSDKDiagnostics` starts it on
 a worker before SDK initialization, records snapshots, then stops and exports it
 on a worker before the run summary is finalized. Management never blocks the UI
@@ -410,7 +415,7 @@ replace the physical-device acceptance requirements documented below.
 ## Build and run
 
 Requires Xcode, XcodeGen and CocoaPods. SDK dependencies are pinned to the public
-GuanceSDK `1.6.8-alpha.8` Git tag and recorded in `Podfile.lock`. The Podfile
+GuanceSDK `1.6.8-alpha.9` Git tag and recorded in `Podfile.lock`. The Podfile
 selects `Agent`, `FTSessionReplay` and the optional `Diagnostics` subspec.
 
 ```sh
@@ -492,6 +497,34 @@ python3 tools/perf/run.py --platform ios --framework native \
 Rebuild the Release host first. This light-only example runs baseline at 20/s and
 SDK light at 20/s. Omit `--tiers light` to run baseline at 20/s, SDK light at
 20/s, baseline at 80/s, and SDK medium at 80/s (or the supplied rates).
+For the verified lower-input simulator workflow, use the following command instead.
+It retains the maintained iOS profile's SDK configuration and changes the Light
+input rate explicitly; the Android SQLite preset is not an iOS profile.
+
+```sh
+set -a
+source .env.ios.local
+set +a
+RUN_DIR="perf-results/ios/compare-light-$(date +%Y%m%d-%H%M%S)"
+python3 tools/perf/run.py --platform ios --framework native \
+  --target simulator --device '<simulator-UDID>' \
+  --mode compare --tiers light --repetitions 3 \
+  --profile ios/configs/runner-default.json --light-rate 3 \
+  --duration-seconds 60 --warmup-seconds 10 --cooldown-seconds 15 \
+  --output "$RUN_DIR"
+python3 tools/perf/generate_matrix_report.py --matrix "$RUN_DIR/matrix.json" \
+  --output "$RUN_DIR/report" --lang zh \
+  --acceptance-policy default --assessment-scope workload
+python3 tools/perf/generate_word_report.py --matrix "$RUN_DIR/matrix.json" \
+  --output "$RUN_DIR/report/ios-analysis.docx" --lang zh \
+  --acceptance-policy default --assessment-scope workload
+```
+
+Create the ignored `.env.ios.local` from `.env.example` and fill its runtime values
+before sourcing it. This runs six sequential cases on the selected existing
+simulator. Each SDK case is linked to its 3/s baseline. Samples/s describes host
+inputs, not uploaded SDK events/s or a measured production usage distribution.
+
 The scheduler records explicit links to each adjacent
 same-load baseline, holds the device lock throughout the comparison, and starts
 a fresh app process for each case. It preserves SDK storage and requires the
@@ -933,11 +966,12 @@ produces a standalone report. A standalone SDK run without a supplied baseline
 has no paired delta. The command prints the result status and absolute report
 path. No runtime connection credentials are needed for this read-only export.
 
-The generated HTML follows the Android report layout and reuses its SVG chart
-renderers: overview cards, Stress Evidence (target/actual throughput, completion
-ratio, separate sample/SDK-fragment/HTTP P95 and P99, and generated event counts), Resource Evidence (configuration comparisons,
-eligible baseline overhead and per-run time series), Compatibility, Raw Tables
-and Raw JSON. Matrix chart IDs map to the configuration overview; medians and
+The generated HTML follows the shared eight-section layout: summary, environment
+and versions, cases and configuration, core performance, comparisons, specialized
+results, correctness and stability, and evidence/reproduction. Workload evidence
+includes target/completed throughput, sample counts and API latency; resource
+evidence includes configuration comparisons, eligible baseline differences and
+measured trends. Matrix chart IDs map to the configuration overview; medians and
 ranges retain their per-run statistical scope. Timelines show only measured
 samples and never join separate runs. Unavailable or ineligible overhead remains
 N/A with reasons. iOS footprint/RSS, Android PSS and CPU denominators are labeled
@@ -945,12 +979,13 @@ separately; missing native SDK log counters are not substituted with Android dat
 All chart assets are embedded for offline use. App, single-run and matrix HTML
 share `tools/perf/report_assets/` and support an English/Chinese switch. Desktop
 generators accept `--lang en|zh`; the App starts in the system language.
-Byte-valued table cells and memory overview values retain the original byte
+Memory table cells and overview values retain the original byte
 amount and append a binary-unit reading, for example `1,048,576 bytes (1 MiB)`.
-The same formatting applies to absolute byte deltas and Replay byte limits;
-percentages and sample counts retain their own units. Raw JSON remains numeric.
+The same binary formatting applies to memory deltas and Replay byte limits.
+Traffic uses decimal B/KB/MB/GB/TB; percentages and sample counts retain their
+own units. Raw JSON remains numeric.
 The Android and host-side iOS/Cocos HTML renderers, iOS in-app comparison HTML,
-and iOS/Cocos Word report use the eight-section order in
+and Android/iOS/Cocos Word report use the eight-section order in
 `tools/perf/report_assets/sections.json`. The App comparison report includes
 recorded environment and case fields, with N/A for missing older data. Its
 per-case execution, measurement, delivery and verdict fields use the same
@@ -981,39 +1016,47 @@ comparison reports use the shared offline language controls,
 overview cards and chart styling. They include throughput,
 completion ratio, API latency, resource comparisons and measured trends.
 The comparison charts share `tools/perf/ios_report_charts.json`, including
-series, colors, units and explanatory notes. The app also retains detailed
-sample/SDK/HTTP timing charts and tables. The chart contract defines these slots:
+series, colors, units and explanatory notes. Current presentation follows the
+shared standard; historical chart definitions do not require rendering every
+diagnostic series. The report shows these metric families:
 
 - Stress: target/actual throughput, completion ratio, API P95/P99 and SDK event
   volume (Log, RUM action, resource and error counts).
-- Scenario resources: CPU mean/peak, footprint mean/peak, process network and
-  thread/FD peaks.
-- Overhead: CPU/footprint deltas and thread/FD peak deltas.
-- Timelines: both CPU denominators, footprint/RSS, process network, device
-  network, run output size and thread/FD counts.
+- Scenario resources: CPU mean/peak, footprint mean/peak and thread/FD peaks.
+- Comparisons: eligible CPU/footprint mean and peak differences and thread/FD
+  peak differences against each case's linked baseline.
+- Network: combined application traffic and SDK HTTP body bytes, plus observed
+  average/peak bandwidth. Transport detail stays in companion JSON/raw artifacts.
+- Timelines: measured CPU, memory, storage and thread/FD observations, with run
+  boundaries and missing intervals preserved.
 
 Stress and resource charts show only recorded scenarios, ordered `baseline`,
 `sdk_light`, then `sdk_medium`; overhead charts show recorded SDK scenarios.
-Uncollected process/device network and FD series retain their slots, legends and explicit
-N/A explanations. HTTP workload bytes never stand in for process traffic.
-SDK event counts represent generated calls, not confirmed server ingestion.
+Missing metrics retain explicit N/A explanations. HTTP workload bytes and
+device-interface totals never stand in for application traffic. Generated SDK
+call counts and evidence-backed uploaded event counts are separate; neither
+establishes backend ingestion.
 The Scenario Comparison section places the recorded scenarios side by side in
 the same CPU and memory charts, with mean and peak bars for each scenario. A
 light-only comparison omits `sdk_medium`. CPU uses the all-active-cores
 denominator; memory uses iOS physical footprint, not Android PSS. Mean bars are medians of per-run duration-weighted
-means; peak bars are the highest measured sample across completed runs. Warmup
+means; peak bars are medians of per-run sampled peaks, with CPU peaks normalized
+to complete windows at the recorded cadence. Warmup
 and incomplete runs do not contribute. Missing metrics for recorded stages stay N/A.
 
-Full comparison collects two SDK-off loads. The main chart's `baseline` is the
-light-load SDK-off configuration; the medium-load baseline remains in detailed
-tables and the medium run's paired delta. The two baselines are never pooled.
+Full comparison collects two SDK-off loads. Keep each baseline configuration
+visible and distinct, with each SDK case linked to its own same-load baseline.
+The two baselines are never pooled. Paired mean and peak deltas are calculated
+per baseline/SDK pair before taking repetition medians and ranges; subtracting
+group medians does not produce that statistic.
 Host matrix charts keep distinct devices, builds and recorded settings in
 separate panels and retain all configurations in the detailed tables.
 The scenario comparison shows total app usage at each load, not isolated SDK
 overhead. CPU deltas use the all-active-cores denominator; CPU timelines show
 both all-core and one-core values. FPS values in the summary describe
-CADisplayLink callbacks. Native paired deltas remain
-exploratory same-process comparisons, not fresh-install acceptance evidence.
+CADisplayLink callbacks. Fresh-process retained-storage pairs remain exploratory.
+Historical saved same-process comparisons retain their original isolation scope;
+neither establishes fresh-install acceptance.
 
 Timelines align the measured phases of the recorded scenarios into one plot per
 repetition, with colored scenario bands and source run IDs. This axis omits
@@ -1033,7 +1076,10 @@ Repeated runs show median, min–max and valid counts; different baseline rates 
 separate. Disk tables show first/last measured observations, growth and minimum
 free space. Directory growth is not SDK cache size or total writes. Process
 traffic, test HTTP body bytes and SDK uploaded event counts remain distinct;
-unavailable observations are N/A. SDK upload request counts cannot substitute for
+unavailable observations are N/A. The default matrix/Word view separately shows
+workload achievement and report evidence validity; CPU, memory, frames, latency,
+disk, network and deltas remain descriptive without automatic resource budgets.
+SDK upload request counts cannot substitute for
 uploaded event counts. Server-received event counts are outside test scope.
 Wide tables scroll inside their containers.
 `raw/report.html` remains the original App output; new App builds use shared
@@ -1102,7 +1148,7 @@ duration-weighted means, sampled peaks and coverage in `resource_summary.json`:
 | `fd_count` | `/dev/fd` enumeration excluding the enumerator's own descriptor, with bounded `fcntl(F_GETFD)` fallback. Non-atomic process snapshot. |
 | `network_total_rx_bytes_per_sec`, `network_total_tx_bytes_per_sec` | `getifaddrs(AF_LINK)` deltas over `en*`/`pdp_ip*` physical interfaces. Includes other apps; excludes VPN, loopback and peer-to-peer interfaces to avoid duplicate accounting. |
 | `network_workload_rx_bytes_per_sec`, `network_workload_tx_bytes_per_sec`, `network_workload_bytes_per_sec` | Workload `NSURLSessionTaskMetrics`, headers plus encoded body across transactions/redirects. Charged on task completion; excludes SDK uploads, socket/TLS overhead and in-flight traffic. |
-| `disk_sdk_database_bytes` | Logical size of `Documents/ZYFMDB.sqlite` plus `-wal`, `-shm`, `-journal`, source layout checked against GuanceSDK **1.6.8-alpha.8**. Excludes Replay storage and in-memory queues. No database records are read. |
+| `disk_sdk_database_bytes` | Logical size of `Documents/ZYFMDB.sqlite` plus `-wal`, `-shm`, `-journal`, source layout checked against GuanceSDK **1.6.8-alpha.9**. Excludes Replay storage and in-memory queues. No database records are read. |
 | `disk_sdk_event_cache_bytes` | SDK event-cache logical occupancy. This SDK uses the same SQLite + WAL/SHM/journal files as the database component. Records `sdk_event_cache_files` with storage type `sqlite`, including retained history; excludes Replay, host outputs and memory queues. No fallback is applied to historical exports without the new field. |
 | `collector_duration_ms` | Time spent gathering each resource sample; useful for observing measurement overhead. |
 
@@ -1190,6 +1236,13 @@ into reports. Do not disable SDK certificate validation or save an unredacted
 flow dump. See mitmproxy's official [proxy modes](https://docs.mitmproxy.org/stable/concepts/modes/)
 and [certificate guidance](https://docs.mitmproxy.org/stable/concepts/certificates/).
 
+If developer-app verification works only with the phone's proxy disabled, keep
+Apple's verification TLS connection intact with
+`--ignore-hosts '^ppq\.apple\.com:443$'` (or the same `ignore_hosts` value in
+mitmweb Options). This forwards that verification host without TLS inspection;
+the SDK intake host remains captured. Restore the phone's proxy before both
+baseline and SDK measurements so workload routing matches.
+
 Set `FT_PERF_DATAWAY_URL`, `FT_PERF_CLIENT_TOKEN` and `FT_PERF_RUM_APP_ID` in
 the launch environment using the **iOS Sample** application's settings. Keep
 them out of profiles, command logs, run artifacts and Git. Launch one SDK
@@ -1213,13 +1266,14 @@ establish upload routing, not physical-device performance acceptance.
 
 Implementation references: [Apple getifaddrs](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man3/getifaddrs.3.html),
 [Apple transaction byte counts](https://developer.apple.com/documentation/foundation/urlsessiontasktransactionmetrics/countofresponsebodybytesreceived),
-and [pinned SDK database layout](https://github.com/GuanceCloud/datakit-ios/blob/1.6.8-alpha.8/Sources/Core/DataManager/Storage/FTTrackerEventDBTool.m).
+and [pinned SDK database layout](https://github.com/GuanceCloud/datakit-ios/blob/1.6.8-alpha.9/Sources/Core/DataManager/Storage/FTTrackerEventDBTool.m).
 
 Repeated-run reports group identical device, build, sampling interval and workload
 conditions, compute metrics per run, then show their median and range. They count
-independent matched baselines and exclude failed or duplicate runs. Review lines
-are configurable investigation thresholds; they do not establish acceptance or
-recommend a configuration. Simulator results remain functional evidence only.
+independent matched baselines and exclude failed or duplicate runs. The default
+assessment checks workload achievement and report evidence validity. Configurable
+resource review lines apply only to explicitly selected legacy threshold views.
+Simulator results retain their recorded target limitations.
 Known legacy `simulator` and `performance_eligible` fields encoded as integer
 0/1 are read compatibly; new native outputs use JSON booleans.
 
@@ -1292,7 +1346,7 @@ for its strict acceptance claim/registration; build success, simulator execution
 and a diagnostic export do not satisfy that audit. See the
 [single-device workflow](../docs/standards/single-device-test-workflow.md).
 
-The alpha.8 collector integration can be checked without starting a simulator:
+The current alpha.9 collector integration can be checked without starting a simulator:
 
 ```sh
 # Repository root; requires installed iOS Pods and Darwin Foundation.
@@ -1307,12 +1361,14 @@ xcodebuild -workspace ios/FTPerfTestApp/FTPerfTestApp.xcworkspace \
   CODE_SIGNING_ALLOWED=NO build-for-testing
 ```
 
-On 2026-09-25 these collector tests and the generic application/test build passed.
+Historical alpha.8 validation on 2026-09-25 passed these collector tests and the
+generic application/test build. Current alpha.9 simulator comparison coverage is
+recorded at the start of this guide.
 The Diagnostics test executes the installed SDK collector with local transport/
 queue test doubles; it validates exports, byte counters, baseline handling,
 failed export preservation and rejected-upload settlement. It does not send a
-real SDK workload or establish device collection/ingestion. No new simulator or
-physical-device run is part of this verification.
+real SDK workload or establish device collection/ingestion. Those collector-only
+checks do not substitute for the subsequent simulator comparison or a physical run.
 
 ## iOS acceptance gate
 

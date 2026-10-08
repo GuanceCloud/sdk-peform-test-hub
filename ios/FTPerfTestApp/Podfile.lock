@@ -1,68 +1,68 @@
 PODS:
-  - GuanceSDK/Agent (1.6.8-alpha.8):
+  - GuanceSDK/Agent (1.6.8-alpha.9):
     - GuanceSDK/Core
-  - GuanceSDK/Core (1.6.8-alpha.8):
-    - GuanceSDK/Core/BaseUtils (= 1.6.8-alpha.8)
-    - GuanceSDK/Core/DataManager (= 1.6.8-alpha.8)
-    - GuanceSDK/Core/FTRUM (= 1.6.8-alpha.8)
-    - GuanceSDK/Core/FTWKWebView (= 1.6.8-alpha.8)
-    - GuanceSDK/Core/Logger (= 1.6.8-alpha.8)
-    - GuanceSDK/Core/Protocol (= 1.6.8-alpha.8)
-    - GuanceSDK/Core/RemoteConfig (= 1.6.8-alpha.8)
-    - GuanceSDK/Core/URLSessionAutoInstrumentation (= 1.6.8-alpha.8)
-  - GuanceSDK/Core/BaseUtils (1.6.8-alpha.8):
-    - GuanceSDK/Core/BaseUtils/Base (= 1.6.8-alpha.8)
-    - GuanceSDK/Core/BaseUtils/Swizzle (= 1.6.8-alpha.8)
-    - GuanceSDK/Core/BaseUtils/Thread (= 1.6.8-alpha.8)
-  - GuanceSDK/Core/BaseUtils/Base (1.6.8-alpha.8):
+  - GuanceSDK/Core (1.6.8-alpha.9):
+    - GuanceSDK/Core/BaseUtils (= 1.6.8-alpha.9)
+    - GuanceSDK/Core/DataManager (= 1.6.8-alpha.9)
+    - GuanceSDK/Core/FTRUM (= 1.6.8-alpha.9)
+    - GuanceSDK/Core/FTWKWebView (= 1.6.8-alpha.9)
+    - GuanceSDK/Core/Logger (= 1.6.8-alpha.9)
+    - GuanceSDK/Core/Protocol (= 1.6.8-alpha.9)
+    - GuanceSDK/Core/RemoteConfig (= 1.6.8-alpha.9)
+    - GuanceSDK/Core/URLSessionAutoInstrumentation (= 1.6.8-alpha.9)
+  - GuanceSDK/Core/BaseUtils (1.6.8-alpha.9):
+    - GuanceSDK/Core/BaseUtils/Base (= 1.6.8-alpha.9)
+    - GuanceSDK/Core/BaseUtils/Swizzle (= 1.6.8-alpha.9)
+    - GuanceSDK/Core/BaseUtils/Thread (= 1.6.8-alpha.9)
+  - GuanceSDK/Core/BaseUtils/Base (1.6.8-alpha.9):
     - GuanceSDK/Core/BaseUtils/Thread
-  - GuanceSDK/Core/BaseUtils/Swizzle (1.6.8-alpha.8):
+  - GuanceSDK/Core/BaseUtils/Swizzle (1.6.8-alpha.9):
     - GuanceSDK/Core/BaseUtils/Base
-  - GuanceSDK/Core/BaseUtils/Thread (1.6.8-alpha.8)
-  - GuanceSDK/Core/DataManager (1.6.8-alpha.8):
+  - GuanceSDK/Core/BaseUtils/Thread (1.6.8-alpha.9)
+  - GuanceSDK/Core/DataManager (1.6.8-alpha.9):
     - GuanceSDK/Core/BaseUtils/Base
     - GuanceSDK/Core/BaseUtils/Thread
     - GuanceSDK/Core/Protocol
-  - GuanceSDK/Core/FTRUM (1.6.8-alpha.8):
+  - GuanceSDK/Core/FTRUM (1.6.8-alpha.9):
     - GuanceSDK/Core/BaseUtils/Base
     - GuanceSDK/Core/Protocol
-  - GuanceSDK/Core/FTWKWebView (1.6.8-alpha.8):
+  - GuanceSDK/Core/FTWKWebView (1.6.8-alpha.9):
     - GuanceSDK/Core/BaseUtils/Swizzle
     - GuanceSDK/Core/Protocol
-  - GuanceSDK/Core/Logger (1.6.8-alpha.8):
+  - GuanceSDK/Core/Logger (1.6.8-alpha.9):
     - GuanceSDK/Core/BaseUtils/Base
     - GuanceSDK/Core/Protocol
-  - GuanceSDK/Core/Protocol (1.6.8-alpha.8)
-  - GuanceSDK/Core/RemoteConfig (1.6.8-alpha.8):
+  - GuanceSDK/Core/Protocol (1.6.8-alpha.9)
+  - GuanceSDK/Core/RemoteConfig (1.6.8-alpha.9):
     - GuanceSDK/Core/DataManager
-  - GuanceSDK/Core/URLSessionAutoInstrumentation (1.6.8-alpha.8):
+  - GuanceSDK/Core/URLSessionAutoInstrumentation (1.6.8-alpha.9):
     - GuanceSDK/Core/BaseUtils/Swizzle
     - GuanceSDK/Core/Protocol
-  - GuanceSDK/Diagnostics (1.6.8-alpha.8):
+  - GuanceSDK/Diagnostics (1.6.8-alpha.9):
     - GuanceSDK/Core/BaseUtils/Base
-  - GuanceSDK/FTSessionReplay (1.6.8-alpha.8):
+  - GuanceSDK/FTSessionReplay (1.6.8-alpha.9):
     - GuanceSDK/SessionReplay
-  - GuanceSDK/SessionReplay (1.6.8-alpha.8):
+  - GuanceSDK/SessionReplay (1.6.8-alpha.9):
     - GuanceSDK/Core
 
 DEPENDENCIES:
-  - GuanceSDK/Agent (from `https://github.com/GuanceCloud/datakit-ios.git`, tag `1.6.8-alpha.8`)
-  - GuanceSDK/Diagnostics (from `https://github.com/GuanceCloud/datakit-ios.git`, tag `1.6.8-alpha.8`)
-  - GuanceSDK/FTSessionReplay (from `https://github.com/GuanceCloud/datakit-ios.git`, tag `1.6.8-alpha.8`)
+  - GuanceSDK/Agent (from `https://github.com/GuanceCloud/datakit-ios.git`, tag `1.6.8-alpha.9`)
+  - GuanceSDK/Diagnostics (from `https://github.com/GuanceCloud/datakit-ios.git`, tag `1.6.8-alpha.9`)
+  - GuanceSDK/FTSessionReplay (from `https://github.com/GuanceCloud/datakit-ios.git`, tag `1.6.8-alpha.9`)
 
 EXTERNAL SOURCES:
   GuanceSDK:
     :git: https://github.com/GuanceCloud/datakit-ios.git
-    :tag: 1.6.8-alpha.8
+    :tag: 1.6.8-alpha.9
 
 CHECKOUT OPTIONS:
   GuanceSDK:
     :git: https://github.com/GuanceCloud/datakit-ios.git
-    :tag: 1.6.8-alpha.8
+    :tag: 1.6.8-alpha.9
 
 SPEC CHECKSUMS:
-  GuanceSDK: 355a9dc8ea340de2fd307fb156f1d984b78e3224
+  GuanceSDK: a8f24b08710d8a427d622b31108887deb7bac864
 
-PODFILE CHECKSUM: 0c6ba2c332f31d9ef8e1a25625286cf2aba2cde2
+PODFILE CHECKSUM: 13636f9b05d37e055f76f5e921a3c15a6c38e1e1
 
 COCOAPODS: 1.16.2

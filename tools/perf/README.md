@@ -239,8 +239,12 @@ Stop the collector after the uploader settles. Validate its protocol with
 
 `single` executes one workload. By default, `compare` describes SDK-off/on workloads at light and
 medium rates. Native iOS uses four cases per repetition, with a separate baseline at each rate;
-native Android uses the same one-device, four-process scheduler (runtime
-validation pending). Historical Android comparisons used one process. Cocos uses
+native Android uses the same one-device, four-process scheduler. Native Android
+physical-device comparisons with SQLite and compressed uploads were verified on
+2026-10-07; native iOS alpha.9 simulator Light comparison was verified on
+2026-10-08. These recorded workflows passed the workload/evidence report view;
+other profiles and strict physical acceptance retain their documented status.
+Historical Android comparisons used one process. Cocos uses
 the same scheduler with six cases per repetition (two rates, each with SDK-off,
 SDK without Replay and SDK with Replay) and one owned process per case.
 Use `--tiers light` with `--mode compare` for only the light-load matched pair;
@@ -254,6 +258,9 @@ execution remain gated on whole-round SDK delivery. Matrix planning still descri
 fresh installations per case. iOS single runs retain storage and finish after
 observed queue settlement. Subsequent iOS single runs use fresh processes with
 preserved caches; discarded batches or drain timeouts block continuation. Queue settlement does not authorize fresh-install deletion.
+The continuation check accepts the legacy native iOS v4 `next_round_blocked: 0`
+encoding as `false`, while retaining all identity, producer and queue checks.
+It does not rewrite historical artifacts or resume a failed comparison manifest.
 Cocos currently supports matrix planning only. `compatibility` and `network` select functional checks, requiring the
 appropriate profile and runtime endpoints. Neither compare nor core means all
 functional checks or all suites.
@@ -268,6 +275,13 @@ per measured case; simulator results cannot establish physical performance.
 Explicit CLI values override profile values; otherwise profile defaults apply.
 `--seconds`/`--cooldown` and the previous iOS mode flags remain legacy aliases.
 Use canonical `--mode` and unit-bearing arguments in new documentation/scripts.
+
+For an Android native normal-use reference and sustained stress comparison, use
+[`android/configs/native-usage-stress-sqlite.json`](../../android/configs/native-usage-stress-sqlite.json).
+It explicitly selects Light at 3 samples/s, Medium at 50 samples/s and SQLite;
+see the [Android workflow and sample contents](../../android/README.md#normal-use-reference-and-sustained-stress-with-sqlite).
+The scheduler pairs each tier with its same-rate baseline. These inputs are an
+active-use proxy and a sustained stress preset, not production event-rate evidence.
 
 ## Adapter availability
 
@@ -661,6 +675,12 @@ the report core does not recompute them without raw duration samples. Shared
 report-level status aggregation now records execution, measurement, delivery,
 verdict and reasons for shared single-run, matrix and active iOS App reports. Raw `pass`
 or `fail` claims and a threshold version string cannot establish a verdict.
+Matrix HTML and Word summaries include workload/evidence diagnostics with run IDs,
+recorded execution/measurement/upload sources and analytical pair rejection
+reasons. Explicit legacy views retain formal-verdict diagnostics. Status cards
+also show their normalized source; absent source
+metadata is explicitly unavailable. These are projections of existing evidence,
+not a new verdict calculation or an inferred device failure.
 The single-run HTML, matrix/Word and active iOS App comparison paths now use
 the same workload-validity reasons to downgrade invalid measurements. Same-input
 regressions cover Android, iOS and Cocos valid, pending, incomplete and missing
@@ -725,7 +745,7 @@ as such instead of implying missing upload evidence.
 SDK uploaded event counts (`uploaded_count`) remain a separate report metric.
 They require SDK-side event evidence and stay N/A when unavailable; successful
 upload request counts and HTTP body bytes cannot substitute for event counts.
-For native Android `1.7.6-alpha08` and iOS `1.6.8-alpha.8`, the shared
+For native Android `1.7.6-alpha08` and iOS `1.6.8-alpha.8` / `1.6.8-alpha.9`, the shared
 `report_core.js` reconstructs Log + RUM counts from complete
 `sdk-diagnostics/events.jsonl` exports. Each channel must have an unambiguous
 serial `batch(count) -> upload_start(attempt_id) -> upload_end(success, 2xx)`
@@ -812,35 +832,32 @@ guess or internal group ID is required. `--acceptance-policy none` explicitly
 retains data-only reporting. An explicit `--acceptance-profile <json>` overrides
 the defaults; it cannot be combined with `--acceptance-policy none`.
 
-The primary report result defaults to `--assessment-scope engineering`. It gives
-`pass`, `fail`, or `inconclusive` for the declared engineering thresholds in the
-recorded environment, including simulator runs. It uses the same evaluated metric
-rules, definitions, independent repetitions, per-run coverage, declared delivery
-policy and validated analytical baseline pairs. Missing observations, reused
-baselines, mismatched targets, synthetic or unverified input provenance and ranges
-crossing a limit cannot produce a pass.
-Historical native exports without a synthetic flag can use recorded build hashes,
-process IDs and launch IDs for engineering input provenance; their formal
-non-synthetic acceptance evidence remains unverified.
-The normalized `report_status.verdict` remains the formal acceptance verdict;
-`assessment.engineering_verdict` records the separate engineering result. HTML,
-Word and native presentation use the shared core and show formal physical-device
-acceptance separately. Select `--assessment-scope acceptance` to make the stricter
-formal result primary. Neither scope changes measurements or threshold values.
+The primary report result defaults to `--assessment-scope workload`. It reports
+workload achievement and report evidence validity separately. Completed throughput
+must reach at least 95% of the configured target with three distinct rounds and
+at least 54 seconds of measured coverage per round. A repeat range crossing the
+bound remains inconclusive. A below-target workload can still produce valid data.
 
-For an existing actual-run matrix, no manual threshold input is required:
+Validity checks use completed usable runs, recorded execution provenance,
+collection coverage, declared upload settlement and independent analytical
+baseline pairs. Core CPU and native PSS/footprint require three covered rounds;
+Cocos also requires render FPS evidence. Debug/simulator/preserved-storage results
+retain their limitations without being rejected solely for formal physical-device
+isolation. Missing required evidence blocks a valid-data result.
+
+CPU, memory, FPS, latency, storage and network values and baseline differences are
+shown for user judgment. Their magnitudes have no automatic overhead budget or
+review flag in this view. Both HTML and Word use the same shared calculation and
+save `assessment.load_verdict`, `assessment.validity_verdict` and the combined
+`assessment.report_verdict`. The legacy normalized `report_status.verdict` is not
+the default view's conclusion. Historical/custom threshold presentation remains
+available only through explicit `engineering` or `acceptance` scope selection.
 
 ```sh
 python3 tools/perf/generate_matrix_report.py \
-  --matrix perf-results/ios/compare-light/matrix.json \
-  --output perf-results/ios/compare-light-engineering-report \
-  --lang zh --acceptance-policy default --assessment-scope engineering
+  --matrix <recorded-matrix.json> --output <new-ignored-report-dir> \
+  --lang zh --acceptance-policy default --assessment-scope workload
 ```
-
-Use the recorded matrix path from your run. `--cpu-delta-pp`,
-`--memory-delta-mib` and other review-line arguments do not replace acceptance
-profile rules; project defaults or an explicit `--acceptance-profile` supply the
-versioned grading thresholds.
 
 The custom file must contain
 `schema_version: 1`, a `profile_id`, a `version`, a `target` with `platform`,
@@ -856,30 +873,23 @@ needed if the grouped condition ID changes.
 
 Maintained `android/configs/acceptance-defaults.json`,
 `ios/configs/acceptance-defaults.json` and `cocos/configs/acceptance-defaults.json`
-define version `1.0.0` of the initial project engineering budgets:
+define version `2.0.0` of the workload-only policy:
 
-| Rule | Default budget |
+| Check | Default requirement |
 | --- | --- |
 | Completed workload throughput / target | At least 95% |
-| Paired all-core process CPU increase | At most 5 percentage points |
-| Paired PSS (Android) or footprint (iOS) increase | At most 20 MiB |
-| Paired render callback FPS change (Cocos) | At least -5% |
-| Evidence | At least three independent rounds; at least 54 seconds covered per round; verified physical Release, clean process/storage and applicable delivery/comparison evidence |
+| Required evidence | At least three independent rounds and 54 seconds covered per round; completed workloads, execution provenance, core measurement coverage, upload settlement and analytical comparison eligibility |
 
-These budgets reuse the project's initial review values. They are a starting
-engineering policy, not an official SDK SLA or a device-calibrated business
-requirement. Baselines are checked for completed throughput; SDK cases add paired
-CPU/memory and applicable frame rules. Required missing metrics are retained as
-inconclusive rules. Issued-count fallback cannot satisfy a completion rule.
-Mixed devices/platforms must be reported separately for default acceptance.
+Resource values have no automatic performance limits. Required absent metrics
+remain inconclusive; optional unavailable metrics retain N/A and their reasons.
+Issued-count fallback cannot satisfy a completion rule. Mixed devices/platforms
+must be reported separately. These validity requirements do not constitute an SDK
+SLA or backend ingestion confirmation.
 
-The report resolves the exact recorded device model and every configuration ID.
 HTML saves `resolved_acceptance_profile.json`; Word saves a companion
 `.acceptance-profile.json`. Both analyses retain the policy source, version,
-observations, distinct round identities and coverage. Rule details distinguish
-the observed value's relation to a budget from its evidence-backed verdict.
-For example, a single observed CPU increase over 5 pp prompts repeat testing;
-it does not establish a physical-device performance failure.
+observations, round identities and coverage. Raw measurements and historical
+reports keep their original rule version; regenerate into a new ignored folder.
 
 Run the usual report command without extra threshold arguments:
 
@@ -892,8 +902,8 @@ Python library calls preserve the historical `acceptance_policy='none'` default;
 pass `acceptance_policy='default'` to `summarize` or `build_analysis` to select the
 same CLI policy. Native in-app exports and specialized single/network reports
 retain their documented scope; regenerate their raw matrix through the shared
-CLI for automatic defaults. Current native runs still lack a complete strict
-evidence chain, so providing a default policy does not certify them as passing.
+CLI for automatic defaults. A workload/evidence pass does not certify an SDK
+performance budget or establish backend ingestion.
 `fixtures/acceptance_rules.json` is synthetic test input. Numeric review-line
 options remain separate and cannot silently change acceptance budgets.
 `test_default_acceptance.py` verifies raw-backed automatic pass/fail/overlap,
@@ -903,7 +913,7 @@ HTML/Word model agreement.
 Native Android/iOS SDK transport traffic is normalized by `sdk_traffic.py` from
 `sdk_diagnostics.json` and phase snapshots in `stress.jsonl`. The shared
 single-run, matrix HTML and Word entry points consume the same `sdk_traffic`
-records, including Cocos hosts. iOS GuanceSDK `1.6.8-alpha.8` Diagnostics uses the
+records, including Cocos hosts. iOS GuanceSDK `1.6.8-alpha.8` / `1.6.8-alpha.9` Diagnostics uses the
 same schema-1 counters and phase-window envelope as Android FTDiagnostics;
 `collector_source` and `collector_version` retain the actual collector provenance.
 The matrix HTML compares total application traffic, validated baseline differences,

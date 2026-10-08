@@ -1,15 +1,11 @@
 {
   "schema_version": 1,
   "policy_id": "project-default-cocos",
-  "version": "1.0.0",
-  "description": "Initial project engineering budgets, not an official SDK SLA. Evidence gates remain mandatory.",
+  "version": "2.0.0",
+  "description": "Workload completion and report evidence only. Resource overhead is presented for user judgment.",
   "min_valid_count": 3,
   "min_coverage_ms_per_run": 54000,
   "rules": [
-    {"metric_id": "throughput_ratio", "case_kind": "all", "operator": "min", "limit": 0.95},
-    {"metric_id": "cpu_process_pct_total_delta", "case_kind": "sdk", "operator": "max", "limit": 5},
-    {"metric_id": "memory_pss_kb_delta", "case_kind": "sdk", "native_platform": "android", "operator": "max", "limit": 20480},
-    {"metric_id": "memory_phys_footprint_bytes_delta", "case_kind": "sdk", "native_platform": "ios", "operator": "max", "limit": 20971520},
-    {"metric_id": "render_fps_relative_pct", "case_kind": "sdk", "operator": "min", "limit": -5}
+    {"metric_id": "throughput_ratio", "case_kind": "all", "operator": "min", "limit": 0.95}
   ]
 }

@@ -449,38 +449,48 @@ approach zero. Version thresholds by device tier, case, and metric definition.
 Compare releases only for matching targets; mark conclusions inconclusive when
 measurement noise prevents a defensible decision.
 
-Shared matrix HTML and Word CLIs provide a versioned project default acceptance
-policy, resolved from the recorded platform, device model and configuration IDs.
-The initial `1.0.0` engineering budgets are completed throughput at least 95% of
-target, paired all-core CPU increase at most 5 pp, paired native PSS/footprint
-increase at most 20 MiB, and Cocos render callback FPS change at least -5%.
-Maintain the templates in the owning project's `configs/acceptance-defaults.json`
-and the exact metric definitions in the shared acceptance catalog. These are
-project budgets, not an official SDK SLA or calibrated business requirements.
-Save resolved device/case profiles with run/report artifacts. Explicit custom
-profiles override defaults; data-only reporting remains available explicitly.
+Shared matrix HTML and Word CLIs default to `--assessment-scope workload`.
+Automatic assessment is limited to two independent questions:
 
-Default selection never relaxes validity, physical Release, non-synthetic,
-process/storage isolation or declared delivery requirements. Require three
-independent rounds and at least 54 seconds of measured coverage per rule and
-round; paired rules require three distinct matched baselines and coverage on
-both sides. Required absent metrics remain inconclusive. Throughput completion
-rules reject legacy attempted-count fallback. Separately describe observed
-values within/outside a budget and the evidence-backed verdict; numerical
-compliance alone cannot promote an inconclusive acceptance result.
+- **Workload achievement:** completed samples per measured second divided by the
+  configured target must reach at least 95%. Use completed counts, never issued
+  or legacy attempted-count fallback. Report pass, fail or inconclusive from the
+  independent repeat range; a range crossing the bound needs more evidence.
+- **Report evidence validity:** require completed usable workloads, recorded
+  execution provenance, matching targets, the declared upload settlement policy,
+  independent analytical baseline pairs where comparisons are reported, and
+  sufficient collection coverage. Require at least three distinct rounds and
+  54 seconds per round for completed throughput and core CPU/native-memory
+  observations; Cocos also requires render FPS evidence. Missing required
+  observations are inconclusive. Optional unavailable metrics remain N/A with
+  their reason and do not become zero.
 
-Reports may provide a separate engineering threshold result for the recorded
-environment. The default primary presentation is `--assessment-scope engineering`;
-`--assessment-scope acceptance` selects the formal verdict. Engineering results
-reuse the evaluated metric rules and require completed usable workloads, the
-declared delivery policy, matching targets, independent analytical comparisons,
-repetitions and per-run coverage. They do not require physical clean-storage
-isolation, and therefore cannot establish physical-device SDK overhead acceptance.
-Keep the formal normalized verdict unchanged and visible separately. Missing
-required metrics, reused baselines, or ranges crossing a threshold remain
-inconclusive. Do not change limits or move upload-tail observations into the
-measured phase to obtain a result. Record the selected scope and both results in
-the shared model, and use the same assessment in every output format.
+Workload failure does not invalidate otherwise complete measurements. Conversely,
+a reached target does not make a report valid when required evidence is missing.
+Show both results and their reasons. CPU, memory, frames, disk, network, API
+latency and baseline differences remain descriptive values and ranges. Do not
+apply automatic overhead budgets, review flags, pass/fail colors or performance
+compliance conclusions to their magnitudes in the default workload view. Users
+judge the practical performance impact.
+
+Maintain version `2.0.0` workload-only defaults in the owning project's
+`configs/acceptance-defaults.json` and metric definitions in the shared catalog.
+Save the resolved device/case profile and both assessment results with each run's
+report artifacts. HTML, Word and native presentations use the same shared core.
+The validity result describes the recorded environment: Debug builds, simulators
+and preserved storage retain visible provenance and comparison limitations, but
+are not rejected solely for lacking formal physical-device isolation. Queue
+settlement remains distinct from a backend ingestion receipt.
+
+For compatibility, explicit `--assessment-scope engineering` or `acceptance`
+can render historical/custom threshold policies. They are opt-in legacy views;
+new default policies contain no CPU, memory or FPS budgets. Existing normalized
+formal verdict fields remain readable for historical consumers and are not the
+workload view's conclusion. Current presentation uses
+`assessment.load_verdict`, `assessment.validity_verdict` and the combined
+`assessment.report_verdict`. Never overwrite raw exports or previously generated
+reports to change their historical rule version. Rebuild into a new result
+bundle when changing assessment policy.
 
 Use one short case label (`C1 baseline`, `C2 sdk_light`, and so on) consistently
 across a matrix report's charts and summary tables. Put the label-to-configuration

@@ -67,12 +67,12 @@ class ReportAssessmentTests(unittest.TestCase):
     def test_no_rules_explains_the_gate_without_claiming_a_failure(self):
         status = report_status({'sdk_light': {**self.source['cases']['sdk_light']['status'], 'verdict': 'inconclusive'}})
         view = report_assessment(status)
-        self.assertEqual(view['tone'], 'neutral')
-        self.assertEqual(view['gate'], 'Acceptance rules not configured')
-        self.assertEqual(view['primary_reason'], 'No versioned acceptance thresholds configured')
-        self.assertIn('not performed', view['headline'])
+        self.assertEqual(view['tone'], 'warning')
+        self.assertEqual(view['validity_verdict'], 'inconclusive')
+        self.assertEqual(view['primary_reason'], 'Workload evaluation evidence is unavailable')
+        self.assertIn('needs more evidence', view['headline'])
         self.assertNotIn('failed', view['conclusion'])
-        self.assertIn('Configure versioned acceptance rules for this device and scenario', view['next_steps'])
+        self.assertIn('Complete the missing execution, collection, upload or pairing evidence', view['next_steps'])
 
     def test_threshold_results_have_distinct_states_and_the_same_rule_version(self):
         for low, median, high, verdict, tone in (
@@ -129,8 +129,20 @@ class ReportAssessmentTests(unittest.TestCase):
 
     def test_missing_status_never_displays_a_pass_in_the_details(self):
         card = assessment_card({})
-        self.assertIn('Performance assessment unavailable', card)
+        self.assertIn('Report validity needs more evidence', card)
         self.assertNotIn('passed', card)
+
+    def test_crossing_throughput_range_cannot_hide_insufficient_repetitions(self):
+        source = copy.deepcopy(self.source)
+        source['cases']['sdk_light']['metrics']['throughput_ratio'].update(min=.9, count=1)
+        status = self.status(source)
+        status['assessment_scope'] = 'workload'
+        view = report_assessment(status)
+        self.assertEqual(view['load_verdict'], 'inconclusive')
+        self.assertEqual(view['validity_verdict'], 'inconclusive')
+        self.assertTrue(any('Completed throughput repetitions or coverage are insufficient' in reason
+                            for reason in view['reasons']))
+        self.assertEqual({row['metric_id'] for row in view['rule_rows']}, {'throughput_ratio'})
 
     def test_html_localizes_the_entire_card_and_retains_protected_rule_ids(self):
         status = self.status(comparison_eligible=False)

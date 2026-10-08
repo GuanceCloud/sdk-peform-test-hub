@@ -652,6 +652,7 @@ var FTPerfReportCore = (function () {
       var verdict = caseReasons.length || rules.some(function (rule) { return rule.verdict === 'inconclusive'; }) ?
         'inconclusive' : rules.some(function (rule) { return rule.verdict === 'fail'; }) ? 'fail' : 'pass';
       outcomes[caseID] = {verdict: verdict, reasons: caseReasons, rules: rules,
+        data_metrics: item.data_metrics || {},
         engineering_eligible: (target.synthetic === false ||
           (target.synthetic == null && target.recorded_device_execution === true)) && status.execution === 'completed' &&
           (status.measurement === 'valid' || status.measurement === 'exploratory') &&
@@ -747,7 +748,7 @@ var FTPerfReportCore = (function () {
         (version || blocked ? 'inconclusive' : 'not_applicable'),
       threshold_version: version, planned_count: planned, normalized_count: ids.length,
       excluded_count: excluded, reasons: reasons,
-      assessment_scope: 'engineering',
+      assessment_scope: 'workload',
       acceptance_evaluation: evaluation};
   }
 
@@ -841,8 +842,9 @@ var FTPerfReportCore = (function () {
       return rule.observed_relation === 'outside_limit';
     })) headline = 'Repeat testing required: observed limits were exceeded';
     var formalConclusion = verdict;
-    var scope = status.assessment_scope || 'engineering';
-    if (scope !== 'engineering' && scope !== 'acceptance') throw new TypeError('Invalid assessment scope');
+    var scope = status.assessment_scope || 'workload';
+    if (scope !== 'workload' && scope !== 'engineering' && scope !== 'acceptance') throw new TypeError('Invalid assessment scope');
+    if (scope === 'workload') return workloadAssessment(status, ruleRows);
     var engineeringReasons = [];
     if (!evaluated || !ruleRows.length) engineeringReasons.push('No evaluated engineering threshold rules');
     if (status.execution !== 'completed' || status.measurement === 'invalid' || !available)
@@ -882,6 +884,83 @@ var FTPerfReportCore = (function () {
       usage: status.measurement === 'exploratory' ? 'Available measurements support exploratory trend review' :
         status.measurement === 'valid' ? 'Review the measured values and their recorded evidence' :
           'Review raw evidence and unresolved measurement conditions'};
+  }
+
+  function workloadAssessment(status, allRules) {
+    // Only throughput values have a budget. Resource evidence is checked for
+    // completeness and coverage; resource magnitudes never affect this result.
+    var evaluation = status.acceptance_evaluation;
+    var rules = allRules.filter(function (rule) { return rule.metric_id === 'throughput_ratio'; });
+    var validityReasons = [], checks = [];
+    function issue(reason) { if (validityReasons.indexOf(reason) === -1) validityReasons.push(reason); }
+    if (!evaluation || !rules.length) issue('Workload evaluation evidence is unavailable');
+    if (status.execution !== 'completed') issue('Report execution is not fully completed');
+    if (status.measurement !== 'valid' && status.measurement !== 'exploratory') issue('Report measurement evidence is unusable');
+    if (status.delivery !== 'confirmed' && status.delivery !== 'not_required') issue('Report upload settlement evidence is incomplete');
+    (status.reasons || []).forEach(function (reason) {
+      if (/target platform|device tier does not match|device model is not|case set|claimed threshold version|Excluded or unreadable|Planned cases without|Shared analysis is unavailable/.test(reason)) issue(reason);
+    });
+    var cases = evaluation && evaluation.cases || {};
+    Object.keys(cases).forEach(function (id) {
+      var item = cases[id], rule = rules.find(function (row) { return row.case_id === id; });
+      if (item.engineering_eligible !== true) issue(id + ': Execution, upload or analytical pairing evidence is incomplete');
+      if (!rule) { issue(id + ': Completed throughput evidence is unavailable'); return; }
+      if (rule.verdict === 'inconclusive' && rule.reason !== 'Observed repeat range crosses the threshold')
+        issue(id + ': Completed throughput repetitions or coverage are insufficient');
+      var metrics = item.data_metrics;
+      if (!metrics || !Object.keys(metrics).length) issue(id + ': Core metric validity evidence is unavailable');
+      Object.keys(metrics || {}).forEach(function (key) {
+        var fact = metrics[key], definition = fact && fact.definition || {};
+        var valid = !!fact && ['version', 'unit', 'scope', 'method'].every(function (name) {
+          return typeof definition[name] === 'string' && definition[name];
+        }) && finite(fact.min) && finite(fact.median) && finite(fact.max) &&
+          fact.min <= fact.median && fact.median <= fact.max &&
+          Number.isInteger(fact.count) && fact.count >= rule.min_valid_count &&
+          Array.isArray(fact.round_ids) && fact.round_ids.length === fact.count &&
+          fact.round_ids.every(function (value) { return typeof value === 'string' && value; }) &&
+          new Set(fact.round_ids).size === fact.count && finite(fact.minimum_run_coverage_ms) &&
+          fact.minimum_run_coverage_ms >= rule.min_coverage_ms_per_run;
+        var metricLabels = {cpu_process_pct_total: 'Process CPU (all cores)',
+          memory_pss_kb: 'PSS', memory_phys_footprint_bytes: 'Physical footprint', render_fps: 'Render FPS'};
+        checks.push({case_id: id, metric_id: key, verdict: valid ? 'pass' : 'inconclusive',
+          valid_count: fact && fact.count, min_valid_count: rule.min_valid_count,
+          minimum_run_coverage_ms: fact && fact.minimum_run_coverage_ms,
+          min_coverage_ms_per_run: rule.min_coverage_ms_per_run,
+          display: {metric: metricLabels[key] || key,
+            repetitions: (fact && Number.isInteger(fact.count) ? fact.count : 'N/A') + ' / ' + rule.min_valid_count,
+            coverage: (fact && finite(fact.minimum_run_coverage_ms) ? (fact.minimum_run_coverage_ms / 1000).toFixed(3) + ' s' : 'N/A') +
+              ' / ' + (rule.min_coverage_ms_per_run / 1000) + ' s',
+            result: valid ? 'Metric evidence valid' : 'Metric evidence incomplete'}});
+        if (!valid) issue(id + ' / ' + key + ': Metric observations, repetitions or coverage are insufficient');
+      });
+    });
+    var loadVerdict = !rules.length || rules.some(function (rule) { return rule.verdict === 'inconclusive'; }) ?
+      'inconclusive' : rules.some(function (rule) { return rule.verdict === 'fail'; }) ? 'fail' : 'pass';
+    var validityVerdict = validityReasons.length ? 'inconclusive' : 'pass';
+    var overall = validityVerdict !== 'pass' ? 'inconclusive' : loadVerdict;
+    var labels = {pass: 'Workload target achieved', fail: 'Workload target not achieved',
+      inconclusive: 'Workload achievement needs more evidence'};
+    var headline = validityVerdict !== 'pass' ? 'Report validity needs more evidence' :
+      loadVerdict === 'pass' ? 'Workload target achieved; report evidence valid' : labels[loadVerdict];
+    var loadReasons = rules.filter(function (rule) { return rule.reason; }).map(function (rule) {
+      return rule.case_id + ' / throughput_ratio: ' + rule.reason;
+    });
+    var reasons = validityReasons.concat(loadReasons);
+    var steps = [];
+    if (validityReasons.length) steps.push('Complete the missing execution, collection, upload or pairing evidence');
+    if (loadVerdict === 'fail') steps.push('Review completed samples and missed scheduling opportunities against the target');
+    if (loadVerdict === 'inconclusive') steps.push('Collect completed throughput repetitions with sufficient coverage');
+    if (!steps.length) steps.push('Use resource values and baseline differences to make your own performance judgment');
+    return {assessment_scope: 'workload', tone: overall === 'pass' ? 'success' : overall === 'fail' ? 'danger' : 'warning',
+      headline: headline, gate: validityVerdict === 'pass' ? 'Report evidence valid' : 'Report validity needs more evidence',
+      conclusion: labels[loadVerdict], load_verdict: loadVerdict, validity_verdict: validityVerdict,
+      report_verdict: overall, validity_checks: checks, rule_rows: rules,
+      formal_conclusion: '', scope_note: 'Only workload achievement and report evidence validity are evaluated; resource performance is left to the user',
+      uses_project_defaults: !!evaluation && typeof evaluation.profile_id === 'string' && evaluation.profile_id.indexOf('project-default-') === 0,
+      rule: evaluation ? [evaluation.profile_id, evaluation.threshold_version].join(' · ') : null,
+      primary_reason: reasons[0] || 'Completed throughput, collection coverage, upload settlement and matching evidence are sufficient',
+      reasons: reasons, next_steps: steps,
+      usage: 'CPU, memory, frames, disk and network values and baseline differences are descriptive measurements'};
   }
 
   function stableStringify(value) {
@@ -1335,7 +1414,7 @@ var FTPerfReportCore = (function () {
       return result;
     }
     if (!((run.platform === 'android' && run.sdk_version === '1.7.6-alpha08') ||
-          (run.platform === 'ios' && run.sdk_version === '1.6.8-alpha.8')) ||
+          (run.platform === 'ios' && ['1.6.8-alpha.8', '1.6.8-alpha.9'].indexOf(run.sdk_version) !== -1)) ||
         (run.framework && run.framework !== 'native'))
       return unavailable('SDK batch association is not verified for this version');
     if (input.complete_case_count !== 1)

@@ -13,7 +13,7 @@ SDK = ROOT / 'ios/FTPerfTestApp/Pods/GuanceSDK/Sources'
 
 @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('xcrun') and
                      (SDK / 'Diagnostics/FTDiagnostics.m').is_file(),
-                     'Requires Darwin Foundation and installed alpha.8 Diagnostics pod')
+                     'Requires Darwin Foundation and installed Diagnostics pod')
 class IOSDiagnosticsTests(unittest.TestCase):
     def test_shared_lifecycle_exports_actual_diagnostics_and_preserves_failures(self):
         with tempfile.TemporaryDirectory() as temporary:

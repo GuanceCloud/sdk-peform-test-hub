@@ -32,6 +32,31 @@ class MatrixReportTests(unittest.TestCase):
         runs[3]['pair']['eligible'] = False
         self.assertEqual(comparison_group_order(summary)[0], groups[1])
 
+    def test_verdict_diagnostics_preserve_sources_and_strict_pair_reasons(self):
+        from report_presentation import status_cards, verdict_diagnostics
+        paths = [self.run_fixture('diagnostic-base'),
+                 self.run_fixture('diagnostic-sdk', baseline='diagnostic-base')]
+        result = summarize(paths, assessment_scope='engineering')
+        original = copy.deepcopy(result)
+        rows = verdict_diagnostics(result)
+        self.assertTrue(any(row['source'].endswith('report_status.threshold_version')
+                            and 'No versioned' in row['evidence'] for row in rows))
+        strict = next(row for row in rows if row['scope'] == 'diagnostic-sdk'
+                      and row['source'].endswith('pair.strict_reasons'))
+        for reason in result['runs'][1]['pair']['strict_reasons']:
+            self.assertIn(reason, strict['evidence'])
+        for lang, heading in [('en', 'Verdict diagnostics'), ('zh', '结论诊断')]:
+            rendered = render(result, paths, lang)
+            visible = rendered.split('<script', 1)[0]
+            self.assertIn(heading, visible)
+            self.assertIn('runs[].pair.strict_reasons', visible)
+            self.assertIn('diagnostic-sdk', visible)
+        self.assertEqual(result, original)
+        cards = status_cards({'verdict': 'inconclusive',
+                              'sources': {'verdict': 'summary.verdict<script>'}})
+        self.assertIn('summary.verdict&lt;script&gt;', cards)
+        self.assertIn('Diagnostic source not recorded', cards)
+
     def test_stress_evidence_distinguishes_event_values_and_measurement_phases(self):
         rows = [
             {'source_run': 'baseline', 'phase': 'start', 'measurement_phase': 'warmup',
@@ -544,7 +569,7 @@ class MatrixReportTests(unittest.TestCase):
         paths = []
         for index, cpu in enumerate((17, 19, 18)):
             paths += [self.run_fixture(f'base{index}', cpu=10), self.run_fixture(f'sdk{index}', cpu=cpu, baseline=f'base{index}', fps=54)]
-        result = summarize(paths)
+        result = summarize(paths, assessment_scope='engineering')
         sdk = next(group for group in result['groups'] if group['conditions']['scenario'] == 'sdk_light')
         self.assertEqual(sdk['paired_repetitions'], 3)
         self.assertEqual(sdk['strict_paired_repetitions'], 0)

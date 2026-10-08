@@ -13,6 +13,10 @@
       "version": "1", "unit": "bytes", "scope": "measured_ios_physical_footprint_sdk_minus_baseline",
       "method": "median_of_independent_paired_differences", "platforms": ["ios", "cocos"]
     },
+    "render_fps": {
+      "version": "1", "unit": "fps", "scope": "measured_render_callbacks",
+      "method": "median_of_duration_weighted_run_means", "platforms": ["cocos"]
+    },
     "render_fps_relative_pct": {
       "version": "1", "unit": "%", "scope": "measured_render_callbacks_relative_to_matched_baseline",
       "method": "median_of_independent_paired_relative_changes", "platforms": ["cocos"]

@@ -1,4 +1,4 @@
-"""Resolve versioned project budgets against recorded report configurations.
+"""Resolve versioned workload requirements against recorded configurations.
 
 Templates are maintained configuration; resolved case/device profiles are run
 artifacts. This module never supplies observations or upgrades evidence status.
@@ -50,7 +50,7 @@ def resolve_default_acceptance(groups):
                                     'comparison_required': not baseline, 'rules': rules}
     profile = {'schema_version': 1, 'profile_id': defaults['policy_id'],
                'version': defaults['version'],
-               'target': {'platform': platform, 'device_tier': 'recorded-device-project-budget',
+               'target': {'platform': platform, 'device_tier': 'recorded-device-workload-validity',
                           'device_models': [model]}, 'cases': cases}
     source = {'kind': 'project_default', 'path': str(path.relative_to(ROOT)),
               'policy_id': defaults['policy_id'], 'version': defaults['version']}

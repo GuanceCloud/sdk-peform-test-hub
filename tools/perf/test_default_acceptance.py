@@ -1,5 +1,6 @@
 """Project defaults resolve from raw evidence; fixtures never execute a device."""
 import copy
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -9,7 +10,7 @@ from unittest.mock import patch
 
 from default_acceptance import resolve_default_acceptance, select_acceptance_policy
 from generate_matrix_report import render, summarize
-from generate_word_report import build_analysis
+from generate_word_report import build_analysis, render_docx
 from portable_report_core import report_assessment
 import generate_matrix_report as matrix_reports
 import test_matrix_report as raw_fixtures
@@ -60,33 +61,67 @@ class DefaultAcceptanceTests(unittest.TestCase):
         analysis = summarize(paths, acceptance_policy='default')
         self.assertEqual(analysis['acceptance_policy_source']['kind'], 'project_default')
         self.assertEqual(analysis['report_status']['verdict'], 'pass', analysis['report_status']['reasons'])
-        self.assertEqual(analysis['report_status']['threshold_version'], '1.0.0')
+        self.assertEqual(analysis['report_status']['threshold_version'], '2.0.0')
         self.assertEqual([group['strict_paired_repetitions'] for group in analysis['groups']], [0, 3])
         sdk = next(group for group in analysis['groups'] if group['conditions']['scenario'] == 'sdk_light')
         facts = analysis['acceptance_input']['cases'][sdk['group_id']]['metrics']
-        self.assertEqual(facts['cpu_process_pct_total_delta']['median'], 2)
-        self.assertEqual(facts['cpu_process_pct_total_delta']['minimum_run_coverage_ms'], 60000)
-        self.assertEqual(facts['cpu_process_pct_total_delta']['definition']['unit'], 'pp')
+        self.assertEqual(set(facts), {'throughput_ratio'})
+        self.assertEqual(sdk['paired_deltas']['cpu_process_pct_total_delta']['median'], 2)
+        self.assertEqual(analysis['assessment']['load_verdict'], 'pass')
+        self.assertEqual(analysis['assessment']['validity_verdict'], 'pass')
         self.assertEqual(build_analysis(paths, acceptance_policy='default')['report_status'], analysis['report_status'])
         visible = render(analysis, paths, lang='zh').split('<script', 1)[0]
-        for value in ('≥ 95 %', '≤ 5 pp', '≤ 20 MiB', '3 / 3', '60 s / 54 s', 'C2 sdk_light'):
+        for value in ('≥ 95 %', '3 / 3', '60 s / 54 s', 'C2 sdk_light', '负载达成', '报告数据有效'):
             self.assertIn(value, visible)
+        for value in ('≤ 5 pp', '≤ 20 MiB', '正式真机验收', '性能验收失败'):
+            self.assertNotIn(value, visible)
 
-    def test_default_rules_produce_fail_and_overlap_without_changing_budgets(self):
+    def test_large_resource_overhead_is_descriptive_and_does_not_fail_assessment(self):
         paths = self.complete_pairs((6, 7, 8))
-        failed = summarize(paths, acceptance_policy='default')
-        self.assertEqual(failed['report_status']['verdict'], 'fail', failed['report_status']['reasons'])
-        cpu_rule = next(rule for case in failed['report_status']['acceptance_evaluation']['cases'].values()
-                        for rule in case['rules'] if rule['metric_id'] == 'cpu_process_pct_total_delta')
-        self.assertEqual((cpu_rule['limit'], cpu_rule['observed_relation']), (5, 'outside_limit'))
-        for index, path in enumerate(paths[1::2]):
+        for path in paths[1::2]:
             row = json.loads((path / 'resource_samples.jsonl').read_text())
-            row['cpu_process_pct_total'] = 3 + (4, 5, 6)[index]
+            row['memory_phys_footprint_bytes'] = 2 * 1024 ** 3
             (path / 'resource_samples.jsonl').write_text(json.dumps(row) + '\n')
-        varied = summarize(paths, acceptance_policy='default')
-        self.assertEqual(varied['report_status']['verdict'], 'inconclusive')
-        self.assertEqual(report_assessment(varied['report_status'])['engineering_verdict'], 'inconclusive')
-        self.assertEqual(report_assessment(varied['report_status'])['headline'], 'Engineering threshold assessment needs more evidence')
+        analysis = summarize(paths, acceptance_policy='default')
+        self.assertEqual(analysis['assessment']['load_verdict'], 'pass')
+        self.assertEqual(analysis['assessment']['validity_verdict'], 'pass')
+        self.assertEqual(analysis['assessment']['report_verdict'], 'pass')
+        sdk = next(group for group in analysis['groups'] if group['conditions']['scenario'] == 'sdk_light')
+        self.assertEqual(sdk['paired_deltas']['cpu_process_pct_total_delta']['median'], 7)
+        self.assertGreater(sdk['paired_deltas']['memory_phys_footprint_bytes_delta']['median'], 20 * 1024 ** 2)
+        self.assertEqual(sdk['review_flags'], [])
+        if importlib.util.find_spec('docx'):
+            from docx import Document
+            output = self.fixtures.root / 'workload-only.docx'
+            render_docx(analysis, output, 'zh')
+            doc = Document(output)
+            content = '\n'.join([*(p.text for p in doc.paragraphs),
+                                 *(cell.text for table in doc.tables for row in table.rows for cell in row.cells)])
+            for label in ('负载达成：已达到目标负载', '报告有效性：报告数据有效', '核心指标数据有效性'):
+                self.assertIn(label, content)
+            for label in ('性能验收失败', '≤ 5 pp', '≤ 20 MiB', '正式真机验收：'):
+                self.assertNotIn(label, content)
+
+    def test_load_failure_and_overlap_do_not_invalidate_usable_report_data(self):
+        paths = self.complete_pairs()
+        for counts, expected in (((1000, 1010, 1020), 'fail'), ((1120, 1160, 1200), 'inconclusive')):
+            for path, count in zip(paths[1::2], counts):
+                event = json.loads((path / 'stress.jsonl').read_text())
+                event['sample_completed_count'] = count
+                (path / 'stress.jsonl').write_text(json.dumps(event) + '\n')
+            analysis = summarize(paths, acceptance_policy='default')
+            self.assertEqual(analysis['assessment']['load_verdict'], expected)
+            self.assertEqual(analysis['assessment']['validity_verdict'], 'pass')
+
+    def test_missing_core_measurement_never_produces_a_valid_report(self):
+        paths = self.complete_pairs()
+        row = json.loads((paths[-1] / 'resource_samples.jsonl').read_text())
+        row.pop('cpu_process_pct_total')
+        (paths[-1] / 'resource_samples.jsonl').write_text(json.dumps(row) + '\n')
+        analysis = summarize(paths, acceptance_policy='default')
+        self.assertEqual(analysis['assessment']['load_verdict'], 'pass')
+        self.assertEqual(analysis['assessment']['validity_verdict'], 'inconclusive')
+        self.assertTrue(any('cpu_process_pct_total' in reason for reason in analysis['assessment']['reasons']))
 
     def test_legacy_attempt_counts_do_not_pass_completion_acceptance(self):
         analysis = summarize(self.complete_pairs(completed_counts=False), acceptance_policy='default')
@@ -104,7 +139,7 @@ class DefaultAcceptanceTests(unittest.TestCase):
         analysis = summarize([paths[0], *paths[1::2]], acceptance_policy='default')
         self.assertEqual(analysis['report_status']['verdict'], 'inconclusive')
         self.assertIn('Independent comparison eligibility is unverified', analysis['report_status']['reasons'])
-        self.assertEqual(analysis['assessment']['engineering_verdict'], 'inconclusive')
+        self.assertEqual(analysis['assessment']['validity_verdict'], 'inconclusive')
 
     def test_exploratory_baselines_cannot_complete_three_distinct_strict_baselines(self):
         paths = self.complete_pairs((2, 2, 2, 2, 2))
@@ -154,8 +189,7 @@ class DefaultAcceptanceTests(unittest.TestCase):
                                                    'device': {'model': 'Fixture'}, 'scenario': 'sdk_light'}}]
         profile, _ = resolve_default_acceptance(groups)
         rules = profile['cases']['sdk']['rules']
-        self.assertIn('memory_pss_kb_delta', [rule['metric_id'] for rule in rules])
-        self.assertNotIn('memory_phys_footprint_bytes_delta', [rule['metric_id'] for rule in rules])
+        self.assertEqual([rule['metric_id'] for rule in rules], ['throughput_ratio'])
         groups[1]['conditions']['device']['model'] = 'Other'
         with self.assertRaises(ValueError):
             resolve_default_acceptance(groups)

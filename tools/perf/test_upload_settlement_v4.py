@@ -1,5 +1,6 @@
 """Shared v4 policy and append-only recovery contract fixtures."""
 import json
+import copy
 import sys
 import tempfile
 import unittest
@@ -27,6 +28,43 @@ def boundary():
 
 
 class UploadSettlementV4Tests(unittest.TestCase):
+    def test_native_ios_legacy_numeric_false_keeps_all_queue_checks(self):
+        run = {'run_id': RUN, 'platform': 'ios', 'scenario': 'sdk_light'}
+        summary = {'run_id': RUN, 'status': 'completed', 'workload_status': 'completed',
+                   'upload_completion': boundary()}
+        summary['upload_completion']['next_round_blocked'] = 0
+        original = copy.deepcopy(summary)
+        require_settled_upload(run, summary)
+        self.assertEqual(summary, original)
+        self.assertIs(type(summary['upload_completion']['next_round_blocked']), int)
+        # Only the native iOS writer's boxed C false is supported, not general
+        # truthiness coercion or relaxation of the strict v4 contract.
+        self.assertFalse(settled_v4(RUN, summary['upload_completion']))
+        for platform in ('android', 'cocos', None):
+            with self.subTest(platform=platform), self.assertRaises(RuntimeError):
+                require_settled_upload({**run, 'platform': platform, 'native_platform': 'ios'}, summary)
+        for value in (1, -1, 'false', '0', 0.0, None):
+            changed = copy.deepcopy(summary)
+            changed['upload_completion']['next_round_blocked'] = value
+            with self.subTest(value=value), self.assertRaises(RuntimeError):
+                require_settled_upload(run, changed)
+        for scope, field, value in (
+                ('boundary', 'run_id', 'other'), ('boundary', 'producer_closed', False),
+                ('boundary', 'status', 'timeout'), ('boundary', 'version', 99),
+                ('boundary', 'policy', 'unknown'), ('boundary', 'consecutive_empty_samples', 2),
+                ('boundary', 'queue_coverage', ['aggregate_sdk_database']),
+                ('queues', 'readable', False), ('queues', 'empty', False),
+                ('queues', 'storage_record_count', 1), ('queues', 'replay_pending_file_count', 1),
+                ('queues', 'inflight_request_count', 1), ('queues', 'pending_worker_count', 1),
+                ('queues', 'discard_count', 1), ('queues', 'upload_rejected_count', 1)):
+            changed = copy.deepcopy(summary)
+            target = changed['upload_completion']
+            if scope == 'queues':
+                target = target['queue_snapshot']
+            target[field] = value
+            with self.subTest(scope=scope, field=field), self.assertRaises(RuntimeError):
+                require_settled_upload(run, changed)
+
     def test_policy_precedence_bounds_and_outer_budget(self):
         policy = resolve({'hard_seconds': 240}, {'hard_seconds': 300, 'step_seconds': 15})
         self.assertEqual(policy['hard_seconds'], 300)

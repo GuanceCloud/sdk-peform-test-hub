@@ -347,7 +347,8 @@ def status_cards(dimensions, lang='en', *, include_verdict=True):
     keys = ('execution', 'measurement', 'delivery', 'verdict')
     values = [dimensions.get(key) or 'N/A' for key in keys]
     values = [status_value(value, lang) for value in values]
-    return cards([(label, value, '') for label, value in zip(labels[lang], values)
+    return cards([(label, value, status_source_text(dimensions, key, lang))
+                  for key, label, value in zip(keys, labels[lang], values)
                   if include_verdict or label != labels[lang][-1]])
 
 
@@ -366,8 +367,8 @@ def assessment_details(status, lang='en'):
     return details
 
 
-DEFAULT_ACCEPTANCE_NOTE = ('Project default thresholds are engineering budgets, not an official SDK SLA. '
-                           'Device and cases are matched automatically; evidence requirements remain mandatory.')
+DEFAULT_ACCEPTANCE_NOTE = ('Project defaults assess completed workload throughput and evidence validity. '
+                           'Resource values and baseline differences are left to user judgment.')
 ASSESSMENT_COLUMNS = [('case', 'Case'), ('metric', 'Metric'), ('limit', 'Threshold'),
                       ('median', 'Measured median'), ('range', 'Observed range'),
                       ('repetitions', 'Valid / required repetitions'), ('coverage', 'Minimum / required coverage'),
@@ -380,6 +381,14 @@ def assessment_rule_rows(details, lang='en', case_labels=None):
              **{key: _translate_report_text(str(value), dictionary)
                 for key, value in rule['display'].items()}}
             for rule in details['rule_rows']]
+
+
+def assessment_validity_rows(details, lang='en', case_labels=None):
+    dictionary = json.loads((ASSETS / 'translations.json').read_text()) if lang == 'zh' else {}
+    return [{'case': (case_labels or {}).get(check['case_id'], check['case_id']),
+             **{key: _translate_report_text(str(value), dictionary)
+                for key, value in check['display'].items()}}
+            for check in details.get('validity_checks', [])]
 
 
 def assessment_card(status, lang='en', *, evidence_href='#section-evidence', case_labels=None):
@@ -406,12 +415,23 @@ def assessment_card(status, lang='en', *, evidence_href='#section-evidence', cas
     policy_note = ('<p class="muted">' + label(DEFAULT_ACCEPTANCE_NOTE) + '</p>') if details['uses_project_defaults'] else ''
     rule = ('<p class="assessment-rule"><span>' + label('Rule version') + '</span>: '
             + '<span data-no-i18n>' + esc(details['rule']) + '</span></p>') if details['rule'] else ''
+    workload = details['assessment_scope'] == 'workload'
+    validity_rows = assessment_validity_rows(details, lang, case_labels)
+    validity_columns = [('case', 'Case'), ('metric', 'Metric'), ('repetitions', 'Valid / required repetitions'),
+                        ('coverage', 'Minimum / required coverage'), ('result', 'Evidence result')]
+    validity_table = ('<h4>' + label('Core metric evidence validity') + '</h4><div class="scroll"><table><thead><tr>'
+                      + ''.join('<th>' + label(title) + '</th>' for _, title in validity_columns)
+                      + '</tr></thead><tbody>'
+                      + ''.join('<tr>' + ''.join('<td>' + esc(row[key]) + '</td>' for key, _ in validity_columns)
+                                + '</tr>' for row in validity_rows) + '</tbody></table></div>') if validity_rows else ''
+    status_html = ('<div><dt>' + label('Report validity' if workload else 'Acceptance status') + '</dt><dd>' + esc(details['gate']) + '</dd></div>'
+                   + '<div><dt>' + label('Workload achievement' if workload else 'Performance verdict') + '</dt><dd>' + esc(details['conclusion']) + '</dd></div>')
+    if not workload:
+        status_html += '<div><dt>' + label('Formal physical-device acceptance') + '</dt><dd>' + esc(details['formal_conclusion']) + '</dd></div>'
     return ('<section class="assessment-card assessment-' + details['tone'] + '" aria-labelledby="performance-assessment-title">'
-            '<div class="assessment-heading"><h3 id="performance-assessment-title">' + label('Performance conclusion') + '</h3>'
+            '<div class="assessment-heading"><h3 id="performance-assessment-title">' + label('Workload and report validity' if workload else 'Performance conclusion') + '</h3>'
             '<span class="assessment-badge">' + esc(details['headline']) + '</span></div>'
-            '<dl class="assessment-status"><div><dt>' + label('Acceptance status') + '</dt><dd>' + esc(details['gate']) + '</dd></div>'
-            '<div><dt>' + label('Performance verdict') + '</dt><dd>' + esc(details['conclusion']) + '</dd></div>'
-            '<div><dt>' + label('Formal physical-device acceptance') + '</dt><dd>' + esc(details['formal_conclusion']) + '</dd></div></dl>'
+            '<dl class="assessment-status">' + status_html + '</dl>'
             '<p class="assessment-scope">' + esc(details['scope_note']) + '</p>' + rule + policy_note
             + '<p class="assessment-reason"><span>' + label('Reason') + '</span>: <span>' + esc(details['primary_reason']) + '</span></p>'
             '<p class="muted">' + esc(details['usage']) + '</p>'
@@ -419,9 +439,57 @@ def assessment_card(status, lang='en', *, evidence_href='#section-evidence', cas
             + '<div class="assessment-links"><a href="' + esc(evidence_href) + '">' + label('View metrics and source evidence') + '</a>'
             '<a href="#assessment-details">' + label('View assessment details') + '</a></div>'
             '<details id="assessment-details"><summary>' + label('Assessment details') + '</summary>'
-            + rules_table
+            + rules_table + validity_table
             + ('<ul>' + reasons + '</ul>' if reasons else '<p>' + esc(details['primary_reason']) + '</p>')
             + '<h4>' + label('Next steps') + '</h4><ol>' + steps + '</ol></details></section>')
+
+
+def status_source_text(dimensions, key, lang='en'):
+    source = (dimensions.get('sources') or {}).get(key)
+    if not source:
+        return '诊断来源未记录' if lang == 'zh' else 'Diagnostic source not recorded'
+    return ('诊断来源：' if lang == 'zh' else 'Diagnostic source | ') + report_reason_text([source], lang)
+
+
+def verdict_diagnostics(summary, lang='en'):
+    """Project existing verdict evidence for HTML and Word without reevaluating it."""
+    rows = []
+    def add(scope, source, evidence):
+        rows.append({'scope': '报告' if lang == 'zh' and scope == 'Report' else scope, 'source': source,
+                     'evidence': report_reason_text(evidence, lang) if lang == 'zh' else ' | '.join(evidence)})
+    status = summary.get('report_status') or {}
+    if status.get('assessment_scope') == 'workload':
+        details = summary.get('assessment') or assessment_details(status)
+        add('Report', 'matrix_summary.json → assessment.reasons', details['reasons'] or [details['primary_reason']])
+        for row in summary.get('runs', []):
+            dimensions = row.get('status_dimensions') or {}
+            for key in ('execution', 'measurement', 'delivery'):
+                add(row['run_id'], (dimensions.get('sources') or {}).get(key) or key,
+                    [status_value(dimensions.get(key) or 'N/A', lang)])
+            pair = row.get('pair') or {}
+            if pair.get('reasons'):
+                add(row['run_id'], 'matrix_summary.json → runs[].pair.reasons', pair['reasons'])
+        return rows
+    if status.get('reasons'):
+        add('Report', 'matrix_summary.json → report_status.reasons', status['reasons'])
+    add('Report', 'matrix_summary.json → report_status.threshold_version',
+        [str(status.get('threshold_version')) if status.get('threshold_version') is not None
+         else 'No versioned acceptance thresholds configured'])
+    for row in summary.get('runs', []):
+        identifier = row['run_id']
+        dimensions = row.get('status_dimensions') or {}
+        for key in ('measurement', 'verdict'):
+            source = (dimensions.get('sources') or {}).get(key)
+            # Sources may be rule explanations rather than raw field pointers.
+            pointer = ('summary.json → ' + source[len('summary.'):]
+                       if source and source.startswith('summary.') else source)
+            add(identifier, pointer or f'matrix_summary.json → runs[].status_dimensions.{key} (Diagnostic source not recorded)',
+                [status_value(dimensions.get(key) or 'N/A', lang)])
+        pair = row.get('pair') or {}
+        if pair.get('strict_reasons'):
+            add(identifier, 'matrix_summary.json → runs[].pair.strict_reasons',
+                list(dict.fromkeys(pair['strict_reasons'])))
+    return rows
 
 
 def chart_grid(charts, missing='N/A — no valid measurements recorded.'):

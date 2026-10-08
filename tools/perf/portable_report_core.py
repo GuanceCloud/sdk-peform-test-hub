@@ -221,6 +221,21 @@ def workload_throughput(cases):
     return invoke({'operation': 'workload_throughput', 'cases': selected}, selected)
 
 
+def selected_metric_facts(metrics):
+    """Keep public measurement evidence, excluding unrelated metadata."""
+    metrics = metrics if isinstance(metrics, dict) else {}
+    def select(source, fields):
+        source = source if isinstance(source, dict) else {}
+        return {key: json_safe(source[key]) for key in fields if key in source}
+    return {metric_id: {**select(fact, ('median', 'min', 'max', 'count', 'minimum_run_coverage_ms')),
+                        'round_ids': [fingerprint(identifier) if isinstance(identifier, str) and identifier else None
+                                      for identifier in fact['round_ids']]
+                        if isinstance(fact, dict) and isinstance(fact.get('round_ids'), list) else None,
+                        'definition': select(fact.get('definition') if isinstance(fact, dict) else {},
+                                             ('version', 'unit', 'scope', 'method'))}
+            for metric_id, fact in metrics.items()}
+
+
 def selected_acceptance_input(value):
     """Send only rule fields and normalized metric facts to the portable core."""
     if not isinstance(value, dict):
@@ -254,20 +269,12 @@ def selected_acceptance_input(value):
     for case_id, item in cases.items():
         if not isinstance(item, dict):
             raise ValueError('Acceptance case evidence must be an object')
-        metrics = item.get('metrics')
-        metrics = metrics if isinstance(metrics, dict) else {}
         selected_cases[case_id] = {
             'status': select(item.get('status'), ('execution', 'measurement', 'delivery')),
             'comparison_eligible': item.get('comparison_eligible') if type(item.get('comparison_eligible')) is bool else None,
             'analytical_comparison_eligible': item.get('analytical_comparison_eligible') if type(item.get('analytical_comparison_eligible')) is bool else None,
-            'metrics': {metric_id: {**select(fact, ('median', 'min', 'max', 'count',
-                                                   'minimum_run_coverage_ms')),
-                                    'round_ids': [fingerprint(identifier) if isinstance(identifier, str) and identifier else None
-                                                  for identifier in fact['round_ids']]
-                                    if isinstance(fact, dict) and isinstance(fact.get('round_ids'), list) else None,
-                                    'definition': select(fact.get('definition') if isinstance(fact, dict) else {},
-                                                         ('version', 'unit', 'scope', 'method'))}
-                        for metric_id, fact in metrics.items()}}
+            'metrics': selected_metric_facts(item.get('metrics')),
+            'data_metrics': selected_metric_facts(item.get('data_metrics'))}
     return {'profile': {**select(profile, ('schema_version', 'profile_id', 'version')),
                         'target': select(profile.get('target'), ('platform', 'device_tier', 'device_models')),
                         'cases': policies},
@@ -285,7 +292,9 @@ def report_assessment(status):
         selected['acceptance_evaluation'] = {key: evaluation.get(key) for key in
                                             ('profile_id', 'threshold_version')}
         selected['acceptance_evaluation']['cases'] = {
-            case_id: {'engineering_eligible': case.get('engineering_eligible'), 'rules': [{key: json_safe(rule.get(key)) for key in
+            case_id: {'engineering_eligible': case.get('engineering_eligible'),
+                      'data_metrics': selected_metric_facts(case.get('data_metrics')),
+                      'rules': [{key: json_safe(rule.get(key)) for key in
                                 ('metric_id', 'verdict', 'reason', 'median', 'min', 'max', 'limit', 'operator',
                                  'observed_relation', 'valid_count', 'min_valid_count',
                                  'minimum_run_coverage_ms', 'min_coverage_ms_per_run')}

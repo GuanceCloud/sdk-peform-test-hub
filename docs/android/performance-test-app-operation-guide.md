@@ -41,7 +41,8 @@ Android Gradle project:
 cd "/path/to/ft-sdk-perform-test-hub/android/ft-perf-test-app"
 ```
 
-All commands below assume this directory unless stated otherwise.
+Legacy ADB/pull commands below use this directory. Shared runner and repeated-report
+commands explicitly start from the repository root.
 
 ### 1.3 Dependency Notes
 
@@ -106,9 +107,10 @@ FT Perf Test
 
 The home screen contains:
 
-- `Run All Tests`
+- `Run Baseline`
+- `Run SDK Light`
+- `Run SDK Medium`
 - `Run Compatibility`
-- `Run Stress`
 - `Configuration`
 - `History`
 - `Export Latest Zip`
@@ -121,14 +123,14 @@ Open `Configuration` to edit:
 | `Client Token` | Dataway token | empty |
 | `Datakit URL` | Datakit URL | empty |
 | `RUM App ID` | RUM app ID | `perf_offline_rum_app` |
-| `Duration seconds` | Duration for each stress scenario | `60` |
+| `Duration seconds` | Measured duration for one performance case | `60` |
 | `Light rate / sec` | Light stress target rate | `20` |
 | `Medium rate / sec` | Medium stress target rate | `80` |
 | `Threads` | Producer thread count, normalized to at most 8 | `2` |
 | `Page size` | SDK sync page size | `10` |
 | `Sync sleep ms` | SDK sync interval | `0` |
-| `Log sampling rate` | Log sampling rate, normalized to 0.0-1.0 | `1.0` |
-| `Trace sampling rate` | Trace sampling rate, normalized to 0.0-1.0 | `1.0` |
+| `Log sampling percent` | Requested integer percentage, 0–100 | `100` |
+| `Trace sampling percent` | Requested integer percentage, 0–100 | `100` |
 | `Enable Log` | Enable Log | on |
 | `Enable RUM` | Enable RUM | on |
 | `Enable Trace` | Enable Trace | on |
@@ -140,116 +142,94 @@ Open `Configuration` to edit:
 
 Tap `Save` after editing.
 
+Warmup, cooldown and repetitions are explicit shared CLI/profile values, rather
+than additional fields on this configuration form. The usage/stress SQLite
+profile below overrides the default form's 20/80 rates and FileDataStore choice.
+
 Never commit real tokens, private Dataway URLs, or private Datakit URLs.
 
 ## 5. Run Tests
 
-### 5.1 Full Manual Run
+### 5.1 Single Performance Case
 
-Tap:
-
-```text
-Run All Tests
-```
-
-The full run executes compatibility cases followed by stress scenarios.
+Tap `Run Baseline`, `Run SDK Light` or `Run SDK Medium` for one case. Baseline
+leaves the SDK uninitialized; SDK cases use the selected complete configuration.
+For comparisons, use the computer-side runner in Section 6: each case needs a
+fresh process, retained storage and an explicit same-rate baseline link.
+The old `all`, `stress` and in-app `compare` sequences are blocked.
 
 ### 5.2 Compatibility Only
 
-Tap:
+Tap `Run Compatibility` for functional checks. The compatibility run covers SDK
+initialization, Log, RUM View/Action/Resource/Error, Trace header injection,
+Session Replay module presence, system/TBS/DC WebView, device snapshots and the
+default Crash/ANR-disabled guard. It does not establish performance acceptance.
 
-```text
-Run Compatibility
-```
+### 5.3 Workload And Upload Completion
 
-The compatibility run covers SDK initialization, Log, RUM View, RUM Action,
-RUM Resource, RUM Error, Trace header injection, Session Replay module presence,
-system WebView, TBS WebView, DC WebView, device metric snapshots, and the default
-Crash/ANR-disabled guard.
+Each sample combines a Log, a RUM Action and workload HTTP; periodic manual RUM
+errors and automatic SDK activity are separate. Rates are totals across producer
+threads, not uploaded SDK events/s. The measured case records target, attempted,
+completed, failed, not-started, capacity-rejected and in-flight counts, issue and
+completion rates, and API latency. API latency excludes HTTP waiting.
 
-### 5.3 Stress Only
+After production ends, the runner waits for SDK queue settlement before the next
+process. Drain uses a 120-second soft window, 30-second progress extensions and a
+300-second hard limit. Three readable empty observations without rejected or
+discarded data permit continuation. A timeout or invalid boundary retains storage
+and stops the sequence. Queue settlement does not confirm backend ingestion.
 
-Tap:
+## 6. Run Through The Shared Runner
 
-```text
-Run Stress
-```
-
-The initial stress run includes:
-
-| Scenario | Description |
-| --- | --- |
-| `baseline` | Generates baseline host load without calling SDK APIs |
-| `sdk_light` | Calls SDK APIs at the light target rate |
-| `sdk_medium` | Calls SDK APIs at the medium target rate |
-
-Each scenario records the target rate, actual rate, generated sample count, Log
-count, RUM Action count, RUM Resource count, RUM Error count, error count, API
-average latency, API P95, and API P99.
-
-## 6. Run Through ADB
-
-Full run:
+From the repository root, source an ignored runtime environment copied from
+`.env.example`. Set `DEVICE_SERIAL` to one existing ADB device. The installed APK
+must match the intended build; account for previous upload work before updating it.
 
 ```bash
-adb shell am start -n com.ft.perftest/.MainActivity \
-  --ez auto_run true \
-  --es scenario all \
-  --ei duration_seconds 30 \
-  --ei light_rate_per_second 20 \
-  --ei medium_rate_per_second 80 \
-  --ei thread_count 2
+cd "/path/to/ft-sdk-perform-test-hub"
+set -a
+source .env.android.local
+set +a
+DEVICE_SERIAL='<device-serial>'
+RUN_DIR="perf-results/android/usage-stress-sqlite-$(date +%Y%m%d-%H%M%S)"
+python3 tools/perf/run.py --platform android --framework native \
+  --target device --device "$DEVICE_SERIAL" --mode compare --tiers light medium \
+  --profile android/configs/native-usage-stress-sqlite.json \
+  --output "$RUN_DIR/compare"
 ```
 
-Compatibility only:
+The maintained profile selects SQLite, compressed real uploads, all four SDK
+modules, 100% Log/Trace sampling, two producers, 60 measured seconds, 10 warmup
+seconds, 15 cooldown seconds and three repetitions. Light uses 3 samples/s and
+Medium uses 50 samples/s. This is a synthetic active-use reference and sustained
+stress preset, not a measured production distribution. Explicit CLI options
+have precedence; omit old 20/80 rate overrides when using this preset.
+
+Each repetition runs baseline at 3/s → SDK Light at 3/s → baseline at 50/s → SDK
+Medium at 50/s. The 12 cases run sequentially on the same installation and device,
+with a fresh process for each case and SDK storage retained. The runner supplies
+a controlled HTTP fixture through temporary ADB reverse forwarding and collects
+raw cases automatically under `compare/runs/`. It writes `compare/matrix.json`,
+`matrix_summary.json` and `matrix_report.html`; manual pulling is unnecessary.
+Use `--tiers light` for six Light cases only. A one-repetition smoke check cannot
+meet the default three-round report evidence requirement.
+
+For a standalone functional SDK case from the repository root:
 
 ```bash
-adb shell am start -n com.ft.perftest/.MainActivity \
-  --ez auto_run true \
-  --es scenario compatibility
+python3 tools/perf/run.py --platform android --framework native \
+  --target device --device "$DEVICE_SERIAL" --mode single --scenario sdk_light \
+  --profile android/configs/native-usage-stress-sqlite.json \
+  --duration-seconds 3 --warmup-seconds 1 \
+  --output perf-results/android/single-smoke
 ```
 
-Stress only:
-
-```bash
-adb shell am start -n com.ft.perftest/.MainActivity \
-  --ez auto_run true \
-  --es scenario stress \
-  --ei duration_seconds 60 \
-  --ei light_rate_per_second 50 \
-  --ei medium_rate_per_second 100 \
-  --ei thread_count 4
-```
-
-Run with explicit Log and Trace sampling rates. Float extras use `--ef`; values
-outside 0.0-1.0 are normalized by the app:
-
-```bash
-adb shell am start -n com.ft.perftest/.MainActivity \
-  --ez auto_run true \
-  --es scenario stress \
-  --ef log_sampling_rate 0.5 \
-  --ef trace_sampling_rate 0.25
-```
-
-Run with a real Dataway endpoint:
-
-```bash
-adb shell am start -n com.ft.perftest/.MainActivity \
-  --ez auto_run true \
-  --es scenario stress \
-  --es dataway_url "https://your-dataway.example.com" \
-  --es client_token "your-client-token"
-```
-
-Run with a Datakit endpoint:
-
-```bash
-adb shell am start -n com.ft.perftest/.MainActivity \
-  --ez auto_run true \
-  --es scenario stress \
-  --es datakit_url "http://your-datakit.example.com"
-```
+This single run is not a paired comparison. Compatibility remains available from
+the app or a direct ADB launch using `--es scenario compatibility`. Direct ADB
+single launches may use `baseline`, `sdk_light` or `sdk_medium`; do not launch
+successive performance cases manually to bypass the shared settlement checks.
+Runtime credentials for shared runs come from the selected environment, not CLI
+arguments. Raw profiles and private environment files must remain separate.
 
 ## 7. Inspect Device-Side Results
 
@@ -276,7 +256,9 @@ Result files include:
 | `compatibility.jsonl` | Per-case compatibility results |
 | `stress.jsonl` | Stress scenario events and samples |
 | `resource_samples.jsonl` | In-app CPU, memory, disk, network, thread, and FD samples |
-| `resource_summary.json` | In-app resource summary, scenario breakdown, and baseline-relative overhead estimate |
+| `resource_summary.json` | In-app resource summary and scenario breakdown; host reports validate linked baselines separately |
+| `upload_boundary.json`, `upload-drain.jsonl` | Versioned continuation boundary and queue observations |
+| `sdk_diagnostics.json`, `sdk-diagnostics/` | SDK self-monitoring envelope and original collector exports |
 | `sdk-inner.log` | SDK internal log |
 | `summary.json` | Run summary |
 
@@ -321,45 +303,40 @@ adb -s <device_serial> pull /sdcard/Android/data/com.ft.perftest/files/ft-perf/<
 
 ## 9. Generate Reports
 
-Generate the latest HTML report in English:
+For a comparison, use the same recorded matrix for both formats. Run these
+commands from the repository root, keeping `RUN_DIR` from Section 6:
 
 ```bash
-python3 tools/perf/generate_perf_report.py --lang en
+python3 tools/perf/generate_matrix_report.py --matrix "$RUN_DIR/compare/matrix.json" \
+  --output "$RUN_DIR/report" --lang zh \
+  --acceptance-policy default --assessment-scope workload
+python3 tools/perf/generate_word_report.py --matrix "$RUN_DIR/compare/matrix.json" \
+  --output "$RUN_DIR/report/android-analysis.docx" --lang zh \
+  --acceptance-policy default --assessment-scope workload
 ```
 
-Generate the latest HTML report in Chinese:
+HTML writes `matrix_report.html`, `matrix_summary.json` and
+`resolved_acceptance_profile.json`. Word writes `android-analysis.docx`,
+`android-analysis.analysis.json` and `android-analysis.acceptance-profile.json`.
+Use `--lang en` for English. Word requires the optional dependencies in
+`tools/perf/requirements-word.txt`; both formats use the same shared calculations.
+Do not merge directories and expect automatic baseline association: retain the
+matrix and recorded baseline links.
+
+For a manually pulled single run, the existing Android wrappers remain available
+from `android/ft-perf-test-app`:
 
 ```bash
-python3 tools/perf/generate_perf_report.py --lang zh
-```
-
-Generate a report for a specific run:
-
-```bash
-python3 tools/perf/generate_perf_report.py ./perf-results/<run_id>
-```
-
-Generate a report with a custom output path:
-
-```bash
-python3 tools/perf/generate_perf_report.py --lang en ./perf-results/<run_id> ./perf-results/<run_id>/report.html
-```
-
-Generate the Word bottleneck report:
-
-```bash
+python3 tools/perf/generate_perf_report.py --lang en ./perf-results/<run_id>
 python3 tools/perf/generate_perf_word_report.py --lang en ./perf-results/<run_id>
-python3 tools/perf/generate_perf_word_report.py --lang zh ./perf-results/<run_id>
 ```
 
-For runs with an Android platform marker, the direct Word command writes the
-shared eight-section document and an adjacent `.analysis.json`. Pending-delivery
-runs with an explicitly completed workload contribute exploratory statistics;
-their upload status stays pending and their acceptance verdict inconclusive.
-The report command exits nonzero if no usable workload group exists.
-Pass `--legacy-layout` for the historical fixed-template
-report, or use `tools/perf/generate_word_report.py` with multiple raw run
-directories and `--output` for repeated comparisons.
+Versioned runs use the shared eight-section presentation. `--legacy-layout`
+selects the historical layout; unversioned exports retain legacy reader support.
+Standalone observations without linked baselines cannot establish paired SDK
+costs. Completed workloads with pending uploads may remain exploratory evidence;
+the missing settlement prevents a valid-data result. Report commands exit nonzero
+when no completed workload has usable measurements.
 
 ## 10. Collect External Metrics
 
@@ -407,70 +384,63 @@ adb pull /sdcard/Android/data/com.ft.perftest/files/ft-perf/<run_id>.zip ./perf-
 
 ## 12. Recommended Full Flow
 
-```bash
-cd "/path/to/ft-sdk-perform-test-hub/android/ft-perf-test-app"
+1. Build and install on the selected existing device using Sections 2–3, after
+   accounting for previous active work. Debug results retain their build limitation.
+2. Run the shared serial comparison in Section 6 from the repository root.
+3. Generate HTML and Word from the same matrix using Section 9.
+4. Review the two assessment results, metric ranges, matched baseline differences
+   and limitations. Keep the matrix, raw cases and report companions together.
 
-./gradlew :perf-test-app:assembleDebug
-
-adb install -r .external-build/_perf-test-app/outputs/apk/debug/perf-test-app-debug.apk
-
-adb shell am start -n com.ft.perftest/.MainActivity \
-  --ez auto_run true \
-  --es scenario all \
-  --ei duration_seconds 30 \
-  --ei light_rate_per_second 20 \
-  --ei medium_rate_per_second 80 \
-  --ei thread_count 2
-
-tools/perf/pull_perf_run.sh
-
-python3 tools/perf/generate_perf_report.py --lang en
-```
-
-During the run, external metrics can be collected from another terminal:
-
-```bash
-cd "/path/to/ft-sdk-perform-test-hub/android/ft-perf-test-app"
-DURATION_SECONDS=120 tools/perf/collect_android_metrics.sh <run_id>
-```
+Physical Android comparisons were verified on 2026-10-07 with SDK
+`1.7.6-alpha08`, SQLite and compressed real uploads, including three matched
+rounds at 3/s and 50/s. The workload/evidence assessments passed for the verified
+runs. That coverage does not certify every profile, suite or strict cache isolation.
 
 ## 13. Reading The Report
 
-`report.html` contains:
+Current reports retain the shared eight-section order:
 
-1. Data overview
-2. Stress evidence
-3. Resource evidence
-4. Compatibility results
-5. Raw tables and raw JSON
+1. Summary
+2. Environment and versions
+3. Cases and configuration
+4. Core performance
+5. Comparisons
+6. Specialized results
+7. Correctness and stability
+8. Evidence and reproduction
 
-Focus on:
+The default `workload` view evaluates two independent questions:
 
-- Whether `summary.status` is `completed`
-- `resource_summary.cpu_process_pct_total_max`
-- `resource_summary.memory_pss_kb_max`
-- `resource_summary.disk_run_dir_bytes_end`
-- `resource_summary.disk_usable_bytes_min`
-- `resource_summary.network_uid_total_bytes_delta_sum`
-- `resource_summary.network_total_bytes_delta_sum`
-- `resource_summary.fd_count_max` and `thread_count_max`
-- Scenario breakdown for `baseline`, `sdk_light`, and `sdk_medium`
-- Estimated SDK monitoring overhead versus baseline
-- Time-series charts at the top of the resource section
-- `compatibility_failed` and `compatibility_unsupported`
-- `stress_generated_count`
-- `stress.jsonl` `error_count`
-- `rum_action_count` and `rum_resource_count`
-- `actual_rate_per_second`
-- `api_call_p95_ns` and `api_call_p99_ns`
+- **Workload achievement:** completed throughput must reach at least 95% of its
+  configured target. Issued samples and successful workload HTTP alone do not
+  establish this result or SDK upload.
+- **Report evidence validity:** completed usable workloads, recorded execution,
+  matching targets, upload settlement, independent analytical baseline pairs and
+  sufficient metric coverage. Default policies require three distinct rounds and
+  at least 54 seconds per round for throughput, CPU and native PSS evidence.
 
-Notes:
+A below-target workload can still have valid measurements. Missing required
+observations remain inconclusive; optional unavailable metrics remain N/A. CPU,
+memory, FPS, latency, disk, network and baseline deltas are descriptive values
+for user judgment, without default automatic performance budgets. The legacy
+`report_status.verdict` is separate from the workload view's conclusion. Explicit
+`engineering`/`acceptance` scopes retain historical custom-policy views.
 
-- `UID traffic` is scoped to the test app UID and is the better signal for SDK
-  upload-path cost.
-- `Device traffic` is device-wide and may include system services or other apps.
-- `Estimated SDK Monitoring Overhead vs Baseline` is a scenario comparison, not
-  isolated SDK internal profiling.
+Read medians, min–max and valid counts for each recorded condition. Deltas are
+computed within eligible baseline/SDK pairs before repeat aggregation; peak deltas
+use each run's sampled peak. Android PSS and iOS footprint retain different
+measurement definitions. Debug and preserved-storage results retain their
+limitations even when report evidence is valid.
+
+Network charts show application TX + RX and its matched difference, SDK
+RUM/Log/Replay HTTP body bytes, and average/peak observed bandwidth. Primary
+traffic covers measured-work start through upload-drain end, excluding warmup.
+Body bytes exclude headers and TLS/TCP; application totals include other app
+traffic. They are not an accounting equality or proof of backend ingestion.
+Device-wide traffic, workload HTTP details and transport timelines remain in raw
+artifacts/companion JSON. Partial counters are not filled with zero or promoted
+to complete totals. Workload, upload and diagnostic errors remain separately
+visible with their evidence sources.
 
 ## 14. Troubleshooting
 
@@ -496,7 +466,8 @@ Check whether run results exist on the device:
 adb shell ls -1 /sdcard/Android/data/com.ft.perftest/files/ft-perf
 ```
 
-If the directory is empty, no test run has completed successfully yet.
+If the directory is empty, no run artifacts are available at that path. A retained
+directory may describe an incomplete or failed run; inspect its summary and boundary.
 
 ### 14.4 No Real Upload Data
 

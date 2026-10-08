@@ -3,6 +3,8 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import sqlite3
@@ -270,7 +272,67 @@ class UploadBoundaryTests(unittest.TestCase):
                 self.assertEqual(simulator.run_case(args, {'workload': {'duration_seconds': 1, 'warmup_seconds': 0}}), 1)
             self.assertFalse(any('terminate' in call.args or 'uninstall' in call.args for call in calls.call_args_list))
             self.assertTrue(json.loads(output.getvalue())['sdk_storage_retained'])
+            self.assertEqual(json.loads(output.getvalue())['reason'],
+                             'Missing upload settlement evidence; retain SDK storage')
             self.assertTrue((root / 'results' / RUN / 'summary.json').exists())
+
+
+@unittest.skipUnless(sys.platform == 'darwin' and shutil.which('xcrun'),
+                     'Requires macOS Foundation')
+class NativeBoundarySerializationTests(unittest.TestCase):
+    def test_performance_boundary_serializes_json_booleans(self):
+        # Compile the actual exporter in a Foundation-only state harness. This
+        # exercises NSNumber/JSON types without starting UIKit or SDK uploads.
+        source = (ROOT / 'ios/FTPerfTestApp/Sources/PerfRunner.m').read_text()
+        method = '- (NSDictionary *)uploadBoundary {' + source.split(
+            '- (NSDictionary *)uploadBoundary {', 1)[1].split('- (void)finish:', 1)[0]
+        harness = '''#import <Foundation/Foundation.h>
+static double PerfNow(void) { return 0; }
+static NSDictionary *PerfUploadPolicy(void) { return @{}; }
+@interface BoundaryState : NSObject
+@property NSString *runID;
+@property BoundaryState *store;
+@property NSDictionary *metadata, *drainSnapshot, *uploadPolicy;
+@property NSNumber *workloadEnded;
+@property BOOL hasStartedSDK, queueDrained, drainTimedOut;
+@property NSUInteger emptySamples;
+@property double drainStarted;
+@end
+@implementation BoundaryState
+''' + method + '''
+@end
+int main(void) { @autoreleasepool {
+    BoundaryState *state = [BoundaryState new];
+    BoundaryState *store = [BoundaryState new]; store.runID = @"fixture"; state.store = store;
+    NSMutableArray *rows = [NSMutableArray new];
+    [rows addObject:[state uploadBoundary]];
+    state.hasStartedSDK = YES; state.queueDrained = YES;
+    [rows addObject:[state uploadBoundary]];
+    state.queueDrained = NO; state.drainTimedOut = YES;
+    [rows addObject:[state uploadBoundary]];
+    state.queueDrained = YES; state.drainSnapshot = @{@"upload_rejected_count":@1};
+    [rows addObject:[state uploadBoundary]];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:rows options:0 error:nil];
+    fwrite(data.bytes, 1, data.length, stdout);
+    return 0;
+} }
+'''
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            main, binary = folder / 'main.m', folder / 'boundary'
+            main.write_text(harness)
+            compiled = subprocess.run(['xcrun', '--sdk', 'macosx', 'clang', '-fobjc-arc',
+                                       '-framework', 'Foundation', str(main), '-o', str(binary)],
+                                      capture_output=True, text=True, timeout=60)
+            self.assertEqual(compiled.returncode, 0, compiled.stderr[-4000:])
+            executed = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
+            self.assertEqual(executed.returncode, 0, executed.stderr[-4000:])
+            rows = json.loads(executed.stdout)
+            for row, status, blocked in zip(rows, ('not_required', 'queue_empty', 'timeout', 'failed'),
+                                             (False, False, True, True)):
+                with self.subTest(status=status):
+                    self.assertEqual(row['status'], status)
+                    self.assertIs(row['next_round_blocked'], blocked)
 
 
 if __name__ == '__main__':

@@ -1,6 +1,7 @@
 #import "CompatibilityRun.h"
 #import "PerfCompatibilityProbes.h"
 #import "SDKAdapter.h"
+#import "PerfSDKDiagnostics.h"
 #import <GuanceSDK/FTSDKAgent.h>
 #import <GuanceSDK/FTWKWebViewHandler.h>
 #import <WebKit/WebKit.h>
@@ -101,7 +102,7 @@
 #endif
     self.metadata = [@{@"schema_version":@2, @"run_id":self.store.runID, @"platform":@"ios", @"native_platform":@"ios",
         @"scenario":@"compatibility_ui", @"run_kind":@"compatibility", @"start_time_ms":PerfWallTime(),
-        @"sdk_version":@"1.6.8-alpha.5", @"session_replay_version":@"1.6.8-alpha.5", @"build_type":build,
+        @"sdk_version":PerfSDKDiagnostics.SDKVersion, @"session_replay_version":PerfSDKDiagnostics.SDKVersion, @"build_type":build,
         @"performance_eligible":@NO, @"requested_config":config.redacted,
         @"transport_observation_seconds":@20,
         @"device":@{@"model":[NSString stringWithUTF8String:system.machine], @"os_version":UIDevice.currentDevice.systemVersion, @"simulator":TARGET_OS_SIMULATOR ? @YES : @NO},

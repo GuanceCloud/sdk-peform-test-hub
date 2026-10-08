@@ -93,7 +93,7 @@
     return result;
 }
 + (id)databaseBytesAtURL:(NSURL *)url {
-    // Pinned GuanceSDK 1.6.8-alpha.8 uses Documents/ZYFMDB.sqlite. Observe
+    // Pinned GuanceSDK 1.6.8-alpha.9 uses Documents/ZYFMDB.sqlite. Observe
     // logical sizes only; never open SQLite or inspect SDK/user record contents.
     unsigned long long bytes = 0;
     for (NSString *suffix in @[@"", @"-wal", @"-shm", @"-journal"]) {

@@ -1,7 +1,8 @@
 # Single-device native and Cocos performance test design
 
 Date: 2026-09-25
-Status: implementation design, not runtime acceptance evidence.
+Last reviewed: 2026-10-08
+Status: maintained workflow design with explicitly scoped runtime verification below.
 Owner: shared performance runner, with native iOS/Android adapters and Cocos hosts.
 Lifecycle: maintained, Git-tracked workflow design; implementation status remains explicit.
 
@@ -31,13 +32,20 @@ Each native repetition has four cases, because baseline must match the SDK case'
 | 3 | baseline | 80/s | Never initialized in this process | Reference for case 4 |
 | 4 | sdk_medium | 80/s | Requested complete configuration | Case 4 minus case 3 |
 
+The table records shared 20/80 defaults, not mandatory loads. The maintained
+Android `native-usage-stress-sqlite.json` profile selects Light 3/s and Medium 50/s;
+native iOS uses its own profile with explicit rate overrides (verified Light: 3/s).
+The corresponding baseline always uses the selected tier's rate. A Light-only
+comparison has two cases per repetition, hence six cases over three repetitions.
+
 Rates remain configurable through the existing light/medium parameters. Match
 build, controlled workload bytes, thread count, measurement interval, module
 requests and other workload settings within each pair. Light and medium identify
 load levels, not assumed independent SDK modules. Never compare medium at 80/s
 against baseline at 20/s. Do not average the two baseline loads into one number.
 
-Use 10 seconds warmup, 60 seconds measured work, up to 120 seconds drain, and 15
+Use 10 seconds warmup, 60 seconds measured work, a 120-second soft drain window
+with 30-second progress extensions up to a 300-second hard limit, and 15
 seconds cooldown by default. Start validation with one repetition; retain the
 standard three repetitions for repeated experiments. These are pilot durations,
 not accuracy guarantees. Fixed baseline-first order remains a reported limitation.
@@ -89,6 +97,9 @@ completed, blocked, failed, interrupted.
 Case phases: prepare, warmup, measured, drain, finalize. Progress displays the
 device, case index, scenario, load, phase, elapsed time, observed queue counts and
 the drain deadline. Drain and cooldown do not contribute to measured CPU/memory.
+Primary traffic/bandwidth spans measured-work start through drain end, excluding
+warmup, when complete boundary observations are available; historical measured-only
+traffic retains its explicit scope.
 Only a fully exported and validated case can advance the session checkpoint.
 Persist checkpoints atomically, retaining raw artifacts and failed attempts.
 
@@ -121,8 +132,9 @@ SDK self-monitoring and upload settlement. Android shares `NativeResourceProbe`,
 existing entry points. Cocos owns only its bridge lifecycle and engine/scene/
 Replay capture metrics, which are additions to the same exported run.
 
-The iOS integration selects GuanceSDK `1.6.8-alpha.8` with Agent, FTSessionReplay
-and Diagnostics. Collector management and drain run on worker queues. Cocos
+The native iOS integration selects GuanceSDK `1.6.8-alpha.9` with Agent,
+FTSessionReplay and Diagnostics; the Cocos iOS pin remains `1.6.8-alpha.8`.
+Collector management and drain run on worker queues. Cocos
 starts monitoring before SDK initialization, polls status, joins producers and
 stops capture/views before native drain, then stops/exports diagnostics before
 finalizing the run. A diagnostics export is observation evidence, not a delivery
@@ -181,9 +193,11 @@ returns a concrete reason and retained paths rather than pretending to succeed.
 
 Use the existing shared normalization and comparison implementation. Link each
 SDK run to its adjacent same-rate baseline by run ID and repetition. Preserve
-every run, including failures; aggregate eligible paired differences before
-computing repetition medians and ranges. Preserve baseline subgroups at 20/s and
-80/s within the single baseline scenario group.
+every run, including failures, in raw artifacts and execution manifests; aggregate
+eligible paired differences before computing repetition medians and ranges.
+Comparison presentations use completed workloads with usable measurements; preserve
+excluded reasons in companion JSON. Preserve each distinct baseline load within
+the single baseline scenario group instead of pooling 3/50 or 20/80 observations.
 
 Show measured observations even when comparison is ineligible. State the precise
 reason beside unavailable deltas: missing samples, unmatched load/build/device,
@@ -196,6 +210,14 @@ Generate a partial report when the session stops. Report planned/completed case
 counts, pair eligibility, phase coverage, uploads and explicit limitations.
 Retained-storage comparisons are exploratory; simulator/debug observations do
 not establish physical-device performance acceptance.
+
+The shared matrix HTML and Word default view evaluates workload achievement and
+report evidence validity separately. Completed throughput must reach 95% of target;
+default evidence requirements include three independent rounds and 54 seconds of
+covered throughput/CPU/native-memory observations per round. Baseline links and
+upload settlement remain required where applicable. CPU, memory, latency, storage,
+frames, network and paired deltas have no automatic resource budgets in this view.
+Users judge their practical impact. Formal acceptance remains a separate scope.
 
 ## Implementation and acceptance
 
@@ -220,6 +242,28 @@ Required checks:
   acceptance is not manufactured from preserved storage.
 - Verify both native adapters separately on their original existing devices,
   one active device at a time. Export evidence before reporting runtime success.
+
+### Current native workflow verification
+
+On 2026-10-07, native Android physical-device comparisons completed three
+baseline/SDK pairs at Light 3/s and three at Medium 50/s using SDK
+`1.7.6-alpha08`, SQLite and compressed real uploads. The recorded sessions and
+shared workload/evidence reports completed with both assessments passing.
+On 2026-10-08, native iOS `1.6.8-alpha.9` simulator comparison completed three
+Light baseline/SDK pairs at 3/s, likewise passing both assessments. These are
+scoped checks of preserved-storage workflows, not full suite or iOS physical
+acceptance. See the platform READMEs for reproducible current commands.
+
+Automatic comparison checkpoint resume remains unavailable. Current iOS recovery
+can observe the original live uploader through `recover-uploads`; cold recovery
+after its exit remains blocked. Android supports its documented retained-storage
+recovery. Neither path permits erasing unconfirmed SDK storage.
+
+### Historical validation (2026-09-25)
+
+The following dated failures and integration results remain historical evidence;
+the compressed-upload and runtime gaps they describe are not the current native
+validation status above. Cocos has its own verification scope.
 
 Earlier native implementation evidence (retained, not a new Cocos validation):
 the shared scheduler records one resolved device

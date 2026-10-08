@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 import sys
 
-from report_presentation import throughput_availability, UPLOAD_ACCEPTANCE_NOTE, sdk_versions_text
+from report_presentation import throughput_availability, UPLOAD_ACCEPTANCE_NOTE, sdk_versions_text, verdict_diagnostics
 from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows, CPU_PEAK_COLUMNS, cpu_peak_rows
 from generate_report import (METRICS, comparison, display, load_run, numeric,
                              read_json, redact, summarize_frames, summarize_resources, summarize_resource_phases, table)
@@ -323,7 +323,14 @@ def acceptance_evidence(profile, summaries, run_rows, records):
             return common([row['status_dimensions'].get(key) for row in members])
         metrics = {}
         policy = policies.get(identifier, {})
-        for rule in policy.get('rules', []) if isinstance(policy, dict) else []:
+        native = group['conditions'].get('native_platform') or platform
+        required_metrics = ['cpu_process_pct_total',
+                            'memory_pss_kb' if native == 'android' else 'memory_phys_footprint_bytes']
+        if platform == 'cocos':
+            required_metrics.append('render_fps')
+        data_metrics = {}
+        rules = policy.get('rules', []) if isinstance(policy, dict) else []
+        for rule in [*rules, *({'metric_id': key} for key in required_metrics)]:
             metric_id = rule.get('metric_id') if isinstance(rule, dict) else None
             if not isinstance(metric_id, str):
                 continue
@@ -355,11 +362,16 @@ def acceptance_evidence(profile, summaries, run_rows, records):
                         row['throughput_provenance'].get('count_source') != 'sample_completed_count' for row in valid):
                     definition = {}
             minimum = min(coverages) if coverages and all(numeric(value) for value in coverages) else None
-            metrics[metric_id] = {'median': stats.get('median'), 'min': stats.get('min'),
+            facts = {'median': stats.get('median'), 'min': stats.get('min'),
                                   'max': stats.get('max'), 'count': stats.get('count'),
                                   'round_ids': [row['run_id'] for row in valid],
                                   'minimum_run_coverage_ms': minimum,
                                   'definition': definition}
+            if metric_id in required_metrics:
+                # Coverage/availability evidence has no resource-value budget.
+                data_metrics[metric_id] = facts
+            if any(item.get('metric_id') == metric_id for item in rules):
+                metrics[metric_id] = facts
             if paired and len({row['pair']['baseline_run_id'] for row in valid}) < len(valid):
                 # Reusing a baseline does not supply independent paired evidence.
                 metrics[metric_id]['count'] = len({row['pair']['baseline_run_id'] for row in valid})
@@ -371,13 +383,13 @@ def acceptance_evidence(profile, summaries, run_rows, records):
                                                      (group['strict_paired_repetitions'] >= 3 and
                                                       len({row['pair']['baseline_run_id'] for row in members
                                                            if row['pair']['strict_eligible']}) >= 3)),
-                             'metrics': metrics}
+                             'metrics': metrics, 'data_metrics': data_metrics}
     return {'profile': profile, 'target': target, 'cases': cases}
 
 
-def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', 'cocos', 'android'), planned_excluded=(), acceptance_profile=None, acceptance_policy='none', compatibility_paths=(), assessment_scope='engineering', review_context=None):
-    if assessment_scope not in ('engineering', 'acceptance'):
-        raise ValueError('Assessment scope must be engineering or acceptance')
+def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', 'cocos', 'android'), planned_excluded=(), acceptance_profile=None, acceptance_policy='none', compatibility_paths=(), assessment_scope='workload', review_context=None):
+    if assessment_scope not in ('workload', 'engineering', 'acceptance'):
+        raise ValueError('Assessment scope must be workload, engineering or acceptance')
     links = links or {}; thresholds = {**THRESHOLDS, **(thresholds or {})}
     pending = [row for row in planned_excluded if row.get('case_status') == 'pending']
     records, excluded, groups = {}, [row for row in planned_excluded if row.get('case_status') != 'pending'], defaultdict(list)
@@ -510,12 +522,13 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
             value = aggregate['median'] if aggregate else None
             if numeric(value) and (value < threshold if below else value > threshold):
                 flags.append({'metric': metric, 'median': value, 'threshold': threshold, 'reason': label, 'status': 'review'})
-        flag('throughput_ratio', thresholds['throughput_ratio_min'], True, 'Actual throughput below target review line')
-        flag('render_fps_relative_pct', -thresholds['fps_drop_pct'], True, 'FPS drop relative to matched baseline')
-        flag('cpu_process_pct_total_delta', thresholds['cpu_delta_pp'], False, 'CPU increase in percentage points')
-        for key in ('memory_phys_footprint_bytes_delta', 'memory_resident_bytes_delta'):
-            flag(key, thresholds['memory_delta_mib'] * 1048576, False, 'Memory increase; inspect this native metric independently')
-        flag('memory_pss_kb_delta', thresholds['memory_delta_mib'] * 1024, False, 'Android PSS increase')
+        if assessment_scope != 'workload':
+            flag('throughput_ratio', thresholds['throughput_ratio_min'], True, 'Actual throughput below target review line')
+            flag('render_fps_relative_pct', -thresholds['fps_drop_pct'], True, 'FPS drop relative to matched baseline')
+            flag('cpu_process_pct_total_delta', thresholds['cpu_delta_pp'], False, 'CPU increase in percentage points')
+            for key in ('memory_phys_footprint_bytes_delta', 'memory_resident_bytes_delta'):
+                flag(key, thresholds['memory_delta_mib'] * 1048576, False, 'Memory increase; inspect this native metric independently')
+            flag('memory_pss_kb_delta', thresholds['memory_delta_mib'] * 1024, False, 'Android PSS increase')
         summaries.append({'group_id': rows[0]['group_id'], 'conditions': condition, 'status': status,
                           'run_ids': [row['run_id'] for row in rows], 'valid_repetitions': len(rows),
                           'paired_repetitions': len(pairs), 'strict_paired_repetitions': strict_pair_count,
@@ -558,7 +571,8 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
             'acceptance_gate': 'evaluated' if acceptance else 'not_evaluated',
             'acceptance_input': selected_acceptance_input(acceptance) if acceptance else None,
             'acceptance_policy_source': policy_source,
-            'recommendation': None, 'thresholds': thresholds,
+            'recommendation': None, 'thresholds': (thresholds if assessment_scope != 'workload' else
+                                                   {'throughput_ratio_min': thresholds['throughput_ratio_min']}),
             'report_status': parent_status, 'run_report_status': run_status,
             'assessment': report_assessment(parent_status),
             'groups': summaries, 'runs': run_rows, 'sdk_traffic': sdk_traffic,
@@ -919,7 +933,7 @@ def _render(summary, paths=(), lang="en"):
     if any(row['status_dimensions'].get('sources', {}).get('measurement') == CARRYOVER_REASON for row in summary['runs']):
         sections.append('<p class="notice">' + display(CARRYOVER_REASON) + '</p>')
     sections += [f'<p class="muted">{display(platforms)} · <span>Repeated-run comparison</span></p>',
-                '<div class="data-note">Values are medians of independent runs with identical recorded conditions, not pooled samples. Engineering results apply to the recorded environment; formal physical-device acceptance is separate. Missing measurements are N/A; API returns and workload HTTP success do not prove SDK ingestion.</div>',
+                '<div class="data-note">Values are medians of independent runs with identical recorded conditions, not pooled samples. Automatic assessment covers workload achievement and report evidence validity. Resource performance is left to user judgment. Missing measurements are N/A; API returns and workload HTTP success do not prove SDK ingestion.</div>',
                 cards([('Valid runs', len(summary['runs']), 'Completed workloads with usable measurements'),
                        ('Configurations', len(summary['groups']), 'Each chart label maps to an exact configuration below'),
                        ('Analytical workload pairs', sum(g['paired_repetitions'] for g in summary['groups']), 'Matched workload; exploratory deltas'),
@@ -928,6 +942,9 @@ def _render(summary, paths=(), lang="en"):
                     group['group_id']: chart_case_label(index, group['conditions'])
                     for index, group in enumerate(summary['groups'], 1)}),
                 '<p class="reading-guide">Read the charts for trends; open data evidence for exact values, ranges and source records.</p>']
+    sections += ['<h3>Verdict diagnostics</h3>',
+                 table(verdict_diagnostics(summary), [('scope', 'Run / scope'),
+                       ('source', 'Diagnostic source'), ('evidence', 'Recorded evidence / reason')])]
     if summary.get('fixture_only') or any(group['conditions'].get('evidence_kind') == 'synthetic_report_fixture' for group in summary['groups']):
         sections.insert(1, '<p class="notice">Synthetic report fixtures only. These values are not device measurements.</p>')
     if any(group['conditions'].get('platform') == 'android' and
@@ -1088,8 +1105,8 @@ def _render(summary, paths=(), lang="en"):
          **row['status_dimensions']} for row in summary['runs']
     ], [('run_id', 'Run'), ('execution', 'Execution'), ('measurement', 'Measurement'),
         ('delivery', 'Delivery'), ('workflow_status', 'Workflow status'),
-        ('upload_status', 'Original upload settlement'), ('recovery_status', 'Later recovery'),
-        ('verdict', 'Verdict')])]
+        ('upload_status', 'Original upload settlement'), ('recovery_status', 'Later recovery')] +
+        ([('verdict', 'Verdict')] if summary['report_status'].get('assessment_scope') != 'workload' else []))]
     sections += ['<h3>Workload Completion</h3>',
                  grid(overview_rows, [('label', 'Case'), ('sample_target_count', 'Planned', 1),
                     ('sample_completed_count', 'Completed', 1), ('sample_failed_count', 'Failed', 1),
@@ -1270,8 +1287,8 @@ def main():
                         help='Explicit versioned acceptance rules; review lines are separate')
     parser.add_argument('--acceptance-policy', choices=('default', 'none'),
                         help='Use project defaults automatically (default), or disable acceptance evaluation')
-    parser.add_argument('--assessment-scope', choices=('engineering', 'acceptance'), default='engineering',
-                        help='Primary result: recorded-environment engineering thresholds (default) or formal physical acceptance')
+    parser.add_argument('--assessment-scope', choices=('workload', 'engineering', 'acceptance'), default='workload',
+                        help='Workload achievement and report validity (default); legacy threshold views are explicit opt-ins')
     parser.add_argument('--throughput-ratio-min', type=float, default=.95)
     parser.add_argument('--fps-drop-pct', type=float, default=5)
     parser.add_argument('--cpu-delta-pp', type=float, default=5)

@@ -1,5 +1,6 @@
 #import "NetworkProbeRun.h"
 #import "SDKAdapter.h"
+#import "PerfSDKDiagnostics.h"
 #import <UIKit/UIKit.h>
 #import <sys/utsname.h>
 
@@ -63,7 +64,7 @@
 #endif
     NSMutableDictionary *metadata = [@{@"schema_version":@2, @"run_id":self.store.runID, @"platform":@"ios", @"native_platform":@"ios",
         @"scenario":@"compatibility_network", @"run_kind":@"compatibility", @"network_probe_mode":rumProbe ? @"rum_trace" : automatic ? @"automatic" : @"manual_flush",
-        @"start_time_ms":PerfWallTime(), @"sdk_version":@"1.6.8-alpha.5", @"build_type":build,
+        @"start_time_ms":PerfWallTime(), @"sdk_version":PerfSDKDiagnostics.SDKVersion, @"build_type":build,
         @"device":@{@"model":[NSString stringWithUTF8String:system.machine], @"os_version":UIDevice.currentDevice.systemVersion, @"simulator":TARGET_OS_SIMULATOR ? @YES : @NO},
         @"performance_eligible":@NO, @"requested_config":config.redacted, @"probe_count":rumProbe ? @3 : @12,
         @"observation_seconds":rumProbe ? @30 : automatic ? @20 : @8,
