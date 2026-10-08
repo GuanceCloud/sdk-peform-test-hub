@@ -241,3 +241,15 @@ test('gameplay telemetry follows operations while baseline keeps identical HTTP 
   await h.advance(100);assert.ok(h.requests.some(r=>r.url.includes('game_op=state_sync') && r.url.includes('score=100')));
  }
 });
+
+
+test('scene windows preserve active peaks and sum pool reuse independently of node creation',async()=>{
+ const h=harness();h.start('baseline');h.at(500);
+ h.runner.update(.016,{active_nodes:120,scene_child_nodes:123,created_nodes:0,destroyed_nodes:0,transform_updates:100,
+  pool_acquire_count:2,pool_release_count:1,pool_miss_count:0,update_ms:1});
+ h.at(1001);h.runner.update(.016,{active_nodes:110,scene_child_nodes:123,created_nodes:0,destroyed_nodes:0,transform_updates:100,
+  pool_acquire_count:3,pool_release_count:2,pool_miss_count:0,update_ms:1});
+ const row=h.files['frame_samples.jsonl'][0];assert.equal(row.active_nodes,120);
+ assert.equal(row.pool_acquire_count,5);assert.equal(row.pool_release_count,3);assert.equal(row.created_nodes,0);
+ h.runner.stop();await settle();
+});

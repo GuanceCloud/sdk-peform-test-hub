@@ -339,7 +339,11 @@ export class PerfRun {
       this.engineDurations.add(engine.update_ms);
       for (const key of ['created_nodes', 'destroyed_nodes', 'transform_updates'])
         this.engineWindow[key] = (this.engineWindow[key] ?? 0) + (engine[key] ?? 0);
-      this.engineWindow.active_nodes = engine.active_nodes;
+      for (const key of ['pool_acquire_count', 'pool_release_count', 'pool_miss_count'])
+        if (typeof engine[key] === 'number') this.engineWindow[key] = (this.engineWindow[key] ?? 0) + engine[key];
+      if (typeof engine.active_nodes === 'number')
+        this.engineWindow.active_nodes = Math.max(this.engineWindow.active_nodes ?? 0, engine.active_nodes);
+      if (typeof engine.scene_child_nodes === 'number') this.engineWindow.scene_child_nodes = engine.scene_child_nodes;
     }
     if (performance.now()-this.sampleStarted >= this.profile.measurement.sample_interval_ms) this.sample();
   }

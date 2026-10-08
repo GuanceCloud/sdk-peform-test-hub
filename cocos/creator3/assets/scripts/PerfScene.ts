@@ -22,10 +22,11 @@ export class PerfScene {
     if (this.gameEnabled) this.gameplay = new GameSimulation(Math.ceil(this.particles.length/4), this.seed, e => this.pendingGameEvents.push(e));
   }
   touch(y: number, fire: boolean): void {
-    this.gameplay?.command('move', y, 'touch');
-    if (fire) this.gameplay?.command('fire', y, 'touch');
+    this.gameplay?.command('move', y/2, 'touch');
+    if (fire) this.gameplay?.command('fire', y/2, 'touch');
   }
   private bolts: Node[] = [];
+  private effects: Node[] = [];
   private elapsed = 0;
   private seed = 1;
   private moving = true;
@@ -42,17 +43,28 @@ export class PerfScene {
     if (profile.engine.scene === 'battle_3d') throw new Error('battle_3d requires the 3D scene adapter; do not label the 2D scene as 3D');
     game.frameRate = profile.engine.target_fps;
     const preset = scenePresets[profile.engine.quality];
-    this.root.destroyAllChildren(); this.particles = []; this.bolts = []; this.elapsed = 0;
+    // Cocos destruction is deferred until frame end. Detach old children first
+    // so same-frame preview/start does not duplicate the exported node count.
+    for (const child of [...this.root.children]) { child.removeFromParent(); child.destroy(); }
+    this.particles = []; this.bolts = []; this.effects = []; this.elapsed = 0;
     this.seed = profile.engine.seed; this.moving = profile.engine.scene !== 'static_ui';
     this.churn = profile.engine.scene === 'node_churn'; this.nextChurn = 1; this.cursor = 0;
     this.gameEnabled = profile.engine.scene === 'gameplay_2d'; this.gameplay = undefined; this.hud = undefined;
+    const particles = this.gameEnabled ? Math.ceil(preset.particles * 1.25) : preset.particles;
+    this.root.getComponent(UITransform)!.setContentSize(880, this.gameEnabled ? 700 : 280);
     this.createArena();
-    for (let i = 0; i < preset.particles; i++) {
+    for (let i = 0; i < particles; i++) {
       this.particles.push(this.createParticle(i));
     }
 
     if (this.gameEnabled) {
-      const hud = this.drawable('Game status', 830, 30); hud.setPosition(0, 120);
+      for (let i = 0; i < 12; i++) {
+        const effect = this.drawable(`Hit effect${i}`, 36, 36);
+        const graphics = effect.addComponent(Graphics);
+        graphics.strokeColor = new Color(255, 193, 87, 255); graphics.lineWidth = 3;
+        graphics.circle(0, 0, 15); graphics.stroke(); effect.active = false; this.effects.push(effect);
+      }
+      const hud = this.drawable('Game status', 830, 40); hud.setPosition(0, 300);
       this.hud = hud.addComponent(Label); this.hud.fontSize = 17; this.hud.color = new Color(224, 241, 255, 255);
       this.resetGameplay();
     }
@@ -71,14 +83,18 @@ export class PerfScene {
     return {
       target_fps: profile.engine.target_fps, configured_fps: Number(game.frameRate),
       actual_render_fps: null, quality: profile.engine.quality, scene: profile.engine.scene,
-      scene_workload_revision: this.gameEnabled ? 'space-patrol-gameplay-v2' : 'space-patrol-2d-v2',
-      gameplay: this.gameEnabled ? { version: 2, input: 'automatic_and_touch_shared_commands', physics_step_seconds: 1/60,
+      scene_workload_revision: this.gameEnabled ? 'space-patrol-gameplay-v3' : 'space-patrol-2d-v2',
+      gameplay: this.gameEnabled ? { version: 3, input: 'automatic_and_touch_shared_commands', physics_step_seconds: 1/60,
         battle_seconds: 12, results_seconds: 3, move_interval_seconds: .5, fire_interval_seconds: .25,
-        max_projectiles: 6, max_physics_seconds_per_update: .1333333333,
+        max_projectiles: 8, max_hit_effects: 12, hit_effect_seconds: .25, node_reuse: 'preallocated_fixed_slots',
+        max_physics_seconds_per_update: .1333333333,
         network: 'configured_rate_HTTP_actual_game_state_query_fixed_response_fixture', telemetry: 'actual_commands_collisions_rounds' } : null,
       visual_content: 'starfield_enemy_drones_player_ship_projectiles',
-      arena_size: { width: 880, height: 280 },
+      arena_size: { width: 880, height: this.gameEnabled ? 700 : 280 },
       drawable_node_count: this.root.children.length,
+      initialized_nodes: this.root.children.length, node_initialization_scope: 'scene_apply_before_run',
+      active_node_scope: this.gameEnabled ? 'active_direct_scene_children' : 'direct_scene_children',
+      pool_activity_scope: this.gameEnabled ? 'projectile_and_hit_effect_slots' : 'not_applicable',
       churn_nodes_per_second: this.churn ? Math.max(1, Math.floor(preset.particles/10)) : 0,
       seed: profile.engine.seed, particle_count: this.particles.length,
       render_scale_requested: preset.renderScale, render_scale_effective: effectiveScale,
@@ -96,12 +112,13 @@ export class PerfScene {
   }
 
   private createArena(): void {
-    const arena = this.drawable('Space arena', 880, 280);
+    const height = this.gameEnabled ? 700 : 280, half = height/2;
+    const arena = this.drawable('Space arena', 880, height);
     const sky = arena.addComponent(Graphics);
-    sky.fillColor = new Color(13, 24, 48, 255); sky.rect(-440, -140, 880, 280); sky.fill();
+    sky.fillColor = new Color(13, 24, 48, 255); sky.rect(-440, -half, 880, height); sky.fill();
     sky.strokeColor = new Color(35, 61, 89, 255); sky.lineWidth = 1;
-    for (let x = -400; x <= 400; x += 80) { sky.moveTo(x, -130); sky.lineTo(x, 130); }
-    for (let y = -100; y <= 100; y += 50) { sky.moveTo(-430, y); sky.lineTo(430, y); }
+    for (let x = -400; x <= 400; x += 80) { sky.moveTo(x, -half+10); sky.lineTo(x, half-10); }
+    for (let y = -half+40; y <= half-40; y += 50) { sky.moveTo(-430, y); sky.lineTo(430, y); }
     sky.stroke();
     sky.fillColor = new Color(37, 74, 111, 255); sky.circle(290, 40, 65); sky.fill();
     sky.fillColor = new Color(57, 109, 139, 255); sky.circle(275, 55, 37); sky.fill();
@@ -111,7 +128,7 @@ export class PerfScene {
     ship.moveTo(28, 0); ship.lineTo(-22, 20); ship.lineTo(-12, 0); ship.lineTo(-22, -20); ship.close(); ship.fill();
     ship.fillColor = new Color(255, 179, 71, 255);
     ship.moveTo(-16, 9); ship.lineTo(-38, 0); ship.lineTo(-16, -9); ship.close(); ship.fill();
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < (this.gameEnabled ? 8 : 6); i++) {
       const bolt = this.drawable(`Projectile${i}`, 22, 5);
       const graphics = bolt.addComponent(Graphics);
       graphics.fillColor = new Color(145, 247, 181, 255); graphics.rect(-11, -2, 22, 4); graphics.fill();
@@ -152,18 +169,26 @@ export class PerfScene {
       const phase = (i * 37 + this.seed % 997) / 97;
       const x = 420 - ((i * 97 + this.seed % 997 + this.elapsed * (45 + i % 5 * 12)) % 840);
       const enemy = this.gameplay && i % 4 === 0 ? this.gameplay.enemies[i/4] : undefined;
-      this.particles[i].setPosition(enemy ? enemy.x : x, enemy ? enemy.y : Math.sin(phase + this.elapsed * .35) * 112);
+      this.particles[i].setPosition(enemy ? enemy.x : x, enemy ? enemy.y*2 : Math.sin(phase + this.elapsed * .35) * (this.gameEnabled ? 250 : 112));
     }
-    if (this.player) this.player.setPosition(-310, this.gameplay ? this.gameplay.playerY : Math.sin(this.elapsed * 1.6) * 82);
+    if (this.player) this.player.setPosition(-310, this.gameplay ? this.gameplay.playerY*2 : Math.sin(this.elapsed * 1.6) * 82);
     for (let i = 0; i < this.bolts.length; i++) {
       if (this.gameplay) {
         const bullet = this.gameplay.bullets[i]; this.bolts[i].active = bullet.active;
-        this.bolts[i].setPosition(bullet.x, bullet.y); continue;
+        this.bolts[i].setPosition(bullet.x, bullet.y*2); continue;
       }
       this.bolts[i].setPosition(-270 + ((this.elapsed * 240 + i * 110) % 660), Math.sin(this.elapsed * 1.6 - i * .3) * 82);
     }
-    if (this.hud && this.gameplay) this.hud.string = `SPACE PATROL  /  ${this.gameplay.stage.toUpperCase()}  /  ROUND ${this.gameplay.round}  /  SCORE ${this.gameplay.score}  /  Drag to move · tap to fire`;
-    return { update_ms: performance.now()-started, active_nodes: this.root.children.length,
-      created_nodes: mutations, destroyed_nodes: mutations, transform_updates: this.particles.length + this.bolts.length + (this.player ? 1 : 0) };
+    for (let i = 0; i < this.effects.length; i++) {
+      const effect = this.gameplay!.effects[i]; this.effects[i].active = effect.active;
+      if (effect.active) this.effects[i].setPosition(effect.x, effect.y*2);
+    }
+    if (this.hud && this.gameplay) this.hud.string = `SPACE PATROL  /  ${this.gameplay.stage.toUpperCase()}  /  ROUND ${this.gameplay.round}  /  SCORE ${this.gameplay.score}`;
+    const activity = this.gameplay?.takeActivity();
+    return { update_ms: performance.now()-started,
+      active_nodes: this.gameEnabled ? this.root.children.filter(node => node.active).length : this.root.children.length,
+      scene_child_nodes: this.root.children.length, ...(activity ?? {}),
+      created_nodes: mutations, destroyed_nodes: mutations,
+      transform_updates: this.particles.length + this.bolts.length + (this.player ? 1 : 0) + this.effects.filter(node => node.active).length };
   }
 }

@@ -10,7 +10,7 @@ const original = JSON.parse(fs.readFileSync('../configs/standalone-default.json'
 
 // UI state tests use fake scene/native adapters. They never start Cocos or SDKs.
 function harness(imported, launchOptions = {}, runnerOptions = {}) {
-  const nodes = [], starts = [], delayed = []; let finish;
+  const nodes = [], starts = [], delayed = [], sceneLoads = []; let finish;
   class Transform { setContentSize() {} }
   class Label { static Overflow = { SHRINK: 1 }; }
   class Camera { static ProjectionType = { ORTHO: 1 }; }
@@ -26,6 +26,11 @@ function harness(imported, launchOptions = {}, runnerOptions = {}) {
     on(name, action) { this.handlers[name] = action; }
   }
   const cc = { _decorator: { ccclass: () => value => value }, Camera, Canvas, Color: class {}, Component: class {},
+    director: { loadScene(name, callback) {
+      sceneLoads.push(name);
+      if (runnerOptions.sceneLoadFailure) { callback(new Error('scene load failed')); return false; }
+      return true;
+    } },
     EditBox, Game: { EVENT_HIDE: 'hide' }, game: { on() {}, off() {} }, JsonAsset: class {}, Label,
     Layers: { Enum: { UI_2D: 1 } }, Node, resources: { load(name, Type, callback) { callback(null, { json: original }); } },
     sys: { os: 'iOS', OS: { IOS: 'iOS', ANDROID: 'Android' } }, UITransform: Transform,
@@ -54,9 +59,10 @@ function harness(imported, launchOptions = {}, runnerOptions = {}) {
     if (runnerOptions.deferTimers) { delayed.push(callback); return delayed.length; }
     callback(); return 1;
   }, clearTimeout(identifier) { delayed[identifier - 1] = undefined; } });
-  const controller = new exports.PerfController(); controller.node = { scene: new Node('root') }; controller.onLoad();
+  const controller = new exports.PerfController(); controller.node = { scene: new Node(runnerOptions.sceneName ?? 'root') }; controller.onLoad();
   const click = name => { const node = nodes.find(node => node.name === name); assert.ok(node, name); node.handlers.touch(); };
-  return { controller, starts, click, labels: () => controller.configLabels.map(label => label.string),
+  return { controller, starts, click, sceneLoads, labels: () => controller.configLabels.map(label => label.string),
+    enterLoadedScene() { controller.onDestroy(); const next = new exports.PerfController(); next.node = { scene: new Node(sceneLoads.at(-1)) }; next.onLoad(); return next; },
     complete(status = 'completed') { controller.runner.running = false; finish(status, `run-${starts.length}`); },
     fireTimer() { const callback = delayed.shift(); assert.ok(callback); callback(); },
     setImported(value) { imported = value; } };
@@ -198,4 +204,29 @@ test('failed startup restores detached inputs without starting a recorder',()=>{
  const h=harness(undefined,{}, {startError:'startup failed'});h.click('Start');
  assert.equal(h.controller.detachedInputs.length,0);
  assert.ok(h.controller.settingsPanel.parent);assert.ok(h.controller.datakit.node.parent);
+});
+
+test('gameplay autostart loads a separate scene before initializing the run and preserves case links',()=>{
+ const profile=planned();profile.engine.scene='gameplay_2d';
+ profile.execution={scenario:'sdk_light',replay_enabled:true,baseline_rate_per_second:20,native_platform:'ios',
+  matrix_case_id:'game-replay',baseline_run_id:'game-baseline',replay_control_run_id:'game-off'};
+ const h=harness(profile,{auto_run:true,mode:'single',scenario:'sdk_light',replay_enabled:true,baseline_rate:20,
+  dataway_url:'https://private.test',client_token:'private-token',rum_app_id:'private-rum',http_url:'https://fixture.test'});
+ assert.deepEqual(h.sceneLoads,['Gameplay']);assert.equal(h.starts.length,0);
+ const next=h.enterLoadedScene();assert.equal(h.starts.length,1);assert.equal(next.gameScene,true);
+ assert.equal(h.starts[0][0].execution.matrix_case_id,'game-replay');assert.equal(h.starts[0][7].baselineRunId,'game-baseline');
+ assert.equal(h.starts[0][4].clientToken,'private-token');assert.equal(next.settingsPanel.active,false);
+ assert.throws(()=>next.returnToSettings(),/Restart the process/);assert.equal(h.sceneLoads.length,1); // no scene escape after SDK initialization
+});
+
+test('opening the independent game is SDK-off preview and clears only a changed workload identity',()=>{
+ const h=harness(planned());h.click('Open game');assert.deepEqual(h.sceneLoads,['Gameplay']);assert.equal(h.starts.length,0);
+ const game=h.enterLoadedScene();assert.equal(game.profile.engine.scene,'gameplay_2d');assert.equal(game.profile.execution,undefined);
+ assert.equal(game.gameScene,true);assert.equal(h.starts.length,0);game.returnToSettings();assert.deepEqual(h.sceneLoads,['Gameplay','Performance']);
+});
+
+test('failed scene load can be retried without consuming a run or leaking the handoff',()=>{
+ const p=structuredClone(original);p.engine.scene='gameplay_2d';const h=harness(p,{}, {sceneLoadFailure:true});
+ h.click('Start');assert.equal(h.starts.length,0);assert.equal(h.controller.loadingScene,false);
+ h.click('Start');assert.equal(h.sceneLoads.length,2);assert.equal(h.controller.processUsed,false);
 });

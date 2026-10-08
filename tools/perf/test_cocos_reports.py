@@ -1,9 +1,11 @@
 """Cocos report regression fixtures are synthetic and never device evidence."""
 import copy
 import json
+import re
 from pathlib import Path
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from generate_report import generate, load_run, summarize_resources
 from generate_matrix_report import summarize, render
 from report_details import cocos_scene_statistics
@@ -11,6 +13,76 @@ from test_report_details import write_fixture
 from measurement_contract import pairing_reasons
 
 class CocosReportTests(unittest.TestCase):
+    def test_scene_evidence_matches_chart_order_and_case_values(self):
+        # Distinct values expose a row/label swap that equal real pool counts
+        # would hide. IDs retain input order; eligible pairs change adjacency.
+        with tempfile.TemporaryDirectory() as temporary:
+            paths = []
+            for index, (scenario, rate, replay) in enumerate([
+                    ('baseline', 3, False), ('baseline', 50, False),
+                    ('sdk_light', 3, True), ('sdk_light', 3, False),
+                    ('sdk_medium', 50, True)], 1):
+                directory = write_fixture(Path(temporary), f'scene-{index}', scenario, rate)
+                run_path = directory / 'run.json'
+                run = json.loads(run_path.read_text())
+                run.update(platform='cocos', replay_enabled=replay)
+                run['config']['enable_session_replay'] = replay
+                run_path.write_text(json.dumps(run))
+                frame = dict(run_id=run['run_id'], phase='measured', frame_count=60,
+                             foreground_duration_ms=1000, slow_frame_count=0,
+                             active_nodes=100 + index, created_nodes=index,
+                             destroyed_nodes=index + 10, pool_acquire_count=200 + index,
+                             pool_release_count=300 + index, pool_miss_count=0)
+                (directory / 'frame_samples.jsonl').write_text(json.dumps(frame) + '\n')
+                paths.append(directory)
+            result = summarize(paths)
+            for row in result['runs']:
+                identifier = row['run_id']
+                if identifier in ('scene-3', 'scene-4', 'scene-5'):
+                    row['pair'].update(eligible=True, baseline_run_id=
+                                       'scene-2' if identifier == 'scene-5' else 'scene-1')
+            original = copy.deepcopy(result)
+            markup = render(result, paths)
+            scene = markup.split('<h3>Cocos Scene Evidence</h3>', 1)[1].split('</table>', 1)[0]
+            rows = [re.findall(r'<td\b[^>]*>(.*?)</td>', row, re.S)
+                    for row in re.findall(r'<tr>(.*?)</tr>', scene, re.S)]
+            rows = [row for row in rows if row]
+            expected = ['C1 baseline', 'C3 sdk_light', 'C4 sdk_light', 'C2 baseline', 'C5 sdk_medium']
+            self.assertEqual([row[0] for row in rows], expected)
+            for title, columns in [('Scene Node Activity', [('Active nodes peak', 1), ('Nodes created', 2), ('Nodes destroyed', 3)]),
+                                   ('Scene Pool Activity', [('Pool acquisitions', 5), ('Pool returns', 6), ('Pool misses', 7)])]:
+                chart = next(ET.fromstring(svg) for svg in re.findall(r'<svg.*?</svg>', markup, re.S)
+                             if ET.fromstring(svg).attrib.get('aria-label') == title)
+                bars = [rect for rect in chart.findall('rect') if 'data-case' in rect.attrib]
+                self.assertEqual(list(dict.fromkeys(rect.attrib['data-case'] for rect in bars)), expected)
+                for row in rows:
+                    for series, column in columns:
+                        rect = next(rect for rect in bars if rect.attrib['data-case'] == row[0]
+                                    and rect.attrib['data-series'] == series)
+                        value = float(re.sub('<[^>]*>', '', row[column].split('<small', 1)[0]).replace(',', '').strip())
+                        self.assertIn(f': {value:.2f}', rect.find('title').text)
+            replay = markup.split('<h3>Replay capture outcomes</h3>', 1)[1].split('</table>', 1)[0]
+            replay_cases = re.findall(r'<tr><td\b[^>]*>(C\d+ [^<]+)</td>', replay)
+            self.assertEqual(replay_cases, expected)
+            self.assertEqual(result, original)
+
+    def test_pool_reuse_is_measured_only_and_missing_is_not_zero(self):
+        from cocos_report_presentation import frame_specs
+        from generate_word_report import METRIC_LABELS
+        rows = [dict(phase='warmup', pool_acquire_count=999),
+                dict(phase='measured', pool_acquire_count=5, pool_release_count=4, pool_miss_count=0),
+                dict(phase='measured', pool_acquire_count=3, pool_release_count=4, pool_miss_count=0)]
+        result = cocos_scene_statistics(rows)
+        self.assertEqual(result['cocos_pool_acquire_count'], 8)
+        self.assertEqual(result['cocos_pool_release_count'], 8)
+        self.assertEqual(result['cocos_pool_miss_count'], 0)
+        self.assertIsNone(cocos_scene_statistics([{'phase': 'measured'}])['cocos_pool_miss_count'])
+        specs = frame_specs({'selected': [{'conditions': {}, 'metrics': {k: {'median': v} for k, v in result.items()}}]})
+        pool = next(item for item in specs if item['title'] == 'Scene Pool Activity')
+        self.assertEqual([series['values'] for series in pool['series']], [[8], [8], [0]])
+        for key in ('cocos_pool_acquire_count', 'cocos_pool_release_count', 'cocos_pool_miss_count'):
+            self.assertIn(key, METRIC_LABELS)
+
     def test_ios_cpu_peaks_use_recorded_windows_without_rewriting_cocos_samples(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = write_fixture(Path(temporary), 'cocos-cpu-windows')

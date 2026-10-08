@@ -823,6 +823,52 @@ Reuse the existing simulator and run device scenarios sequentially.
 
 ## Replay game scene
 
+`creator3/assets/Gameplay.scene` is an independently loadable game scene. Both
+native build configurations include it alongside the `Performance` startup
+scene. Select **Open game** from the performance controls to preview it, or
+open `Gameplay.scene` directly in Creator. A staged `gameplay_2d` case loads
+`Gameplay` before starting its warmup, SDK or measurement. Other workloads keep
+the existing `Performance` scene. Configuration and private connection inputs
+cross the scene boundary in memory; they are not serialized into scene assets.
+The game view shows the arena, score, touch controls and compact Start/Stop
+controls. Return to settings is available before running; after a run, restart
+the process to preserve the existing one-case and SDK isolation policy.
+
+Gameplay revision `space-patrol-gameplay-v3` increases variable objects by 25%
+over the selected quality preset. Medium quality has 100 variable objects
+(25 enemies), eight preallocated projectile slots and twelve short-lived hit
+effect slots. The simulation retains deterministic automatic/touch commands,
+fixed 60 Hz steps and the 12-second battle / 3-second results cycle. It is a
+bounded procedural game, not full engine physics or a production-game trace.
+The other scene workloads and their quality presets remain unchanged.
+
+`initialized_nodes` records direct scene children created during `apply`, before
+the run. Gameplay `active_nodes` excludes inactive direct children and resource
+windows retain its observed peak; `scene_child_nodes` retains the allocated
+direct-child count. Historical exports and other scenes count direct children
+under their recorded scope. These are host-scene observations, not SDK-internal
+or entire-engine node counts. `created_nodes` / `destroyed_nodes` count actual
+update-time churn and may remain zero in pooled gameplay. Independent
+`pool_acquire_count`, `pool_release_count` and `pool_miss_count` describe
+projectile/effect fixed-slot reuse. A miss skips the operation without allocating
+extra nodes. Shared HTML and Word normalize measured reuse counts separately
+from node lifecycle counts; historical missing counters remain N/A. Do not pool
+revision v3 measurements with v2 or moving-scene runs.
+
+The v3 scene has an iOS ARM64 simulator Release build and a 20-second SDK-off
+functional smoke at 3 state-sync requests/s: 60/60 completed requests, 59 hits,
+one completed battle, 123 initialized nodes, 125 slot acquisitions, 122 returns
+and zero pool misses. HTML and Word analysis models agree on the new counters.
+The old-child detach before destruction prevents same-frame scene reapplication
+from doubling initialization metadata. A subsequent five-case simulator rerun
+used 10-second warmup and 60-second measured intervals: baselines at 3 and 50
+samples/s, light Replay on/off at 3 samples/s, and medium Replay on at 50
+samples/s. All 6,540 samples completed. The Replay-on cases recorded 60 capture
+attempts each and saved 52 light / 51 medium images; all three SDK queues drained
+after successful observed HTTP uploads. This is one exploratory repetition per
+case, not a backend ingestion receipt or performance acceptance. Android runtime
+and physical-device performance remain unverified.
+
 The procedural `space-patrol-2d-v2` scene contains a dark starfield arena, a
 player ship, enemy drones and six projectiles, all on the same UI layer as the
 camera supplied to Replay. Moving scenes use deterministic seeded motion;

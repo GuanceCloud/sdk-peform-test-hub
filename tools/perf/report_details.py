@@ -197,7 +197,8 @@ def cocos_scene_statistics(rows):
     """Aggregate actual procedural scene operations; never infer from a preset."""
     rows = [r for r in rows if r.get('phase') == 'measured']
     result = {}
-    for key in ('created_nodes', 'destroyed_nodes', 'transform_updates'):
+    for key in ('created_nodes', 'destroyed_nodes', 'transform_updates',
+                'pool_acquire_count', 'pool_release_count', 'pool_miss_count'):
         values = [r[key] for r in rows if finite(r.get(key)) and r[key] >= 0]
         result['cocos_' + key] = sum(values) if values else None
     counts = [(r.get('scene_update_duration_count'), r.get('scene_update_duration_avg_ns')) for r in rows]
@@ -211,7 +212,9 @@ def cocos_scene_statistics(rows):
 
 COCOS_SCENE_COLUMNS = [('label', 'Scenario / load'), ('cocos_active_nodes_peak', 'Active nodes peak', 1),
     ('cocos_created_nodes', 'Nodes created', 1), ('cocos_destroyed_nodes', 'Nodes destroyed', 1),
-    ('cocos_transform_updates', 'Node transform updates', 1), ('cocos_scene_update_mean_ms', 'Scene update mean ms', 1),
+    ('cocos_transform_updates', 'Node transform updates', 1),
+    ('cocos_pool_acquire_count', 'Pool acquisitions', 1), ('cocos_pool_release_count', 'Pool returns', 1),
+    ('cocos_pool_miss_count', 'Pool misses', 1), ('cocos_scene_update_mean_ms', 'Scene update mean ms', 1),
     ('cocos_scene_update_window_p99_max_ms', 'Maximum window P99 ms', 1)]
 
 

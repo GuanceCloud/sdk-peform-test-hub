@@ -47,3 +47,19 @@ test('gameplay telemetry dispatch is outside scene-update timing and clears on r
  const before=events.length;scene.dispatchGameEvents();assert.equal(events.length,before);
  scene.update(.1);scene.resetGameplay();scene.dispatchGameEvents();assert.equal(events.length,before);
 });
+
+
+test('gameplay complexity is bounded and pool reuse is distinct from node creation',()=>{
+ const {scene,p}=sceneHarness();p.engine.scene='gameplay_2d';const applied=scene.apply(p,{});
+ assert.equal(applied.scene_workload_revision,'space-patrol-gameplay-v3');assert.equal(applied.particle_count,100);
+ assert.equal(scene.root.children.filter(n=>n.name.startsWith('Enemy')).length,25);
+ assert.equal(applied.drawable_node_count,123);assert.equal(applied.gameplay.max_projectiles,8);
+ const initial=[...scene.root.children];let acquisitions=0,returns=0,maxActive=0;
+ for(let i=0;i<60*60;i++) {const r=scene.update(1/60);acquisitions+=r.pool_acquire_count;returns+=r.pool_release_count;
+  maxActive=Math.max(maxActive,r.active_nodes);assert.equal(r.created_nodes,0);assert.equal(r.destroyed_nodes,0);
+  assert.equal(r.active_nodes,scene.root.children.filter(n=>n.active).length);scene.dispatchGameEvents();}
+ assert.ok(acquisitions>0);assert.ok(returns>0);assert.ok(maxActive<applied.drawable_node_count);
+ assert.deepEqual(scene.root.children,initial);assert.equal(scene.root.children.length,123);
+ const reapplied=scene.apply(p,{});assert.equal(reapplied.initialized_nodes,123);
+ assert.equal(scene.root.children.length,123);assert.ok(initial.every(node=>node.destroyed));
+});

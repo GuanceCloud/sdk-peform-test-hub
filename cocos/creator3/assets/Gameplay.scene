@@ -1,0 +1,64 @@
+[
+  {
+    "__type__": "cc.SceneAsset",
+    "_name": "Gameplay",
+    "scene": {
+      "__id__": 1
+    }
+  },
+  {
+    "__type__": "cc.Scene",
+    "_name": "Gameplay",
+    "_children": [
+      {
+        "__id__": 2
+      }
+    ],
+    "_active": true,
+    "_components": [],
+    "autoReleaseAssets": false,
+    "_id": "45e1d0eb-e19f-4a39-8204-25bc27d889ee"
+  },
+  {
+    "__type__": "cc.Node",
+    "_name": "Bootstrap",
+    "_parent": {
+      "__id__": 1
+    },
+    "_children": [],
+    "_active": true,
+    "_components": [
+      {
+        "__id__": 3
+      }
+    ],
+    "_lpos": {
+      "__type__": "cc.Vec3",
+      "x": 0,
+      "y": 0,
+      "z": 0
+    },
+    "_lrot": {
+      "__type__": "cc.Quat",
+      "x": 0,
+      "y": 0,
+      "z": 0,
+      "w": 1
+    },
+    "_lscale": {
+      "__type__": "cc.Vec3",
+      "x": 1,
+      "y": 1,
+      "z": 1
+    },
+    "_id": "8ad34866-ed60-40c1-a3c8-8209b937f374"
+  },
+  {
+    "__type__": "e51563QnmBH2pgSfxlAPvkg",
+    "node": {
+      "__id__": 2
+    },
+    "_enabled": true,
+    "_id": "d69c2870-00a2-4a11-9ead-954c80643bed"
+  }
+]

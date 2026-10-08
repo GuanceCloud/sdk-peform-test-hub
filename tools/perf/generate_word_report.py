@@ -58,6 +58,9 @@ METRIC_LABELS = {
     'cocos_destroyed_nodes': ('Nodes destroyed', '销毁节点数', 'count', 1),
     'cocos_transform_updates': ('Node transform updates', '节点变换次数', 'count', 1),
     'cocos_active_nodes_peak': ('Active nodes peak', '活动节点峰值', 'count', 1),
+    'cocos_pool_acquire_count': ('Pool acquisitions', '对象池取用次数', 'count', 1),
+    'cocos_pool_release_count': ('Pool returns', '对象池归还次数', 'count', 1),
+    'cocos_pool_miss_count': ('Pool misses', '对象池未命中次数', 'count', 1),
     'sample_duration_p95_ms': ('Whole sample P95', '整次 sample P95', 'ms', 1),
     'sample_duration_p99_ms': ('Whole sample P99', '整次 sample P99', 'ms', 1),
     'http_duration_p95_ms': ('HTTP P95', 'HTTP P95', 'ms', 1),
@@ -703,7 +706,9 @@ def render_docx(analysis, output, lang='en'):
             keys = ['render_fps', 'frame_time_p95_ms', 'frame_time_p99_ms', 'slow_frame_ratio',
                     'game_move_count', 'game_fire_count', 'game_hit_count', 'game_round_start_count', 'game_round_complete_count', 'replay_capture_attempt_count', 'replay_image_saved_count', 'replay_capture_skipped_count',
                     'replay_skip_approx_static_count', 'replay_skip_dedupe_count', 'replay_capture_outcome_balance', 'cocos_scene_update_mean_ms', 'cocos_scene_update_window_p99_max_ms',
-                     'cocos_created_nodes', 'cocos_destroyed_nodes', 'cocos_transform_updates', 'cocos_active_nodes_peak', 'replay_saved_fps', 'replay_observed_saved_fps', 'replay_image_mib_per_min',
+                     'cocos_created_nodes', 'cocos_destroyed_nodes', 'cocos_transform_updates', 'cocos_active_nodes_peak',
+                     'cocos_pool_acquire_count', 'cocos_pool_release_count', 'cocos_pool_miss_count',
+                     'replay_saved_fps', 'replay_observed_saved_fps', 'replay_image_mib_per_min',
                      'replay_image_payload_bytes', 'replay_segment_payload_bytes', 'replay_generated_observed_mib_per_min',
                      'replay_drain_image_payload_bytes', 'replay_drain_segment_payload_bytes']
             doc.add_heading(case_label + ' · ' + tr(lang, 'Cocos and Replay measurements', 'Cocos 与 Replay 指标'), 2)

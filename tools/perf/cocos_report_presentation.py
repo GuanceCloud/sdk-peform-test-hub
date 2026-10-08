@@ -151,6 +151,10 @@ def frame_specs(panel):
         spec('Scene Node Activity', '', [('cocos_active_nodes_peak', 'Active nodes peak', '#059669', 1),
                                        ('cocos_created_nodes', 'Nodes created', '#2563eb', 1),
                                        ('cocos_destroyed_nodes', 'Nodes destroyed', '#be123c', 1)], SCENE_NOTE),
+        spec('Scene Pool Activity', '', [('cocos_pool_acquire_count', 'Pool acquisitions', '#2563eb', 1),
+                                       ('cocos_pool_release_count', 'Pool returns', '#059669', 1),
+                                       ('cocos_pool_miss_count', 'Pool misses', '#be123c', 1)],
+             'Projectile and hit-effect fixed slots. Acquisitions and returns reuse nodes; they are not node creation or destruction. Missing observations are N/A.'),
         spec('Frame Callback FPS', ' FPS', [('render_fps', 'Observed callback FPS', '#16a34a', 1)],
              FRAME_NOTE),
     ]
@@ -198,6 +202,10 @@ def frame_timeline_specs():
         spec('Scene Node Activity', '', [('active_nodes', 'Active nodes', '#059669', 1),
                                        ('created_nodes', 'Nodes created', '#2563eb', 1),
                                        ('destroyed_nodes', 'Nodes destroyed', '#be123c', 1)], SCENE_NOTE),
+        spec('Scene Pool Activity', '', [('pool_acquire_count', 'Pool acquisitions', '#2563eb', 1),
+                                       ('pool_release_count', 'Pool returns', '#059669', 1),
+                                       ('pool_miss_count', 'Pool misses', '#be123c', 1)],
+             'Projectile and hit-effect fixed slots. Acquisitions and returns reuse nodes; they are not node creation or destruction. Missing observations are N/A.'),
     ]
 
 

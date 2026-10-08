@@ -1081,8 +1081,14 @@ def _render(summary, paths=(), lang="en"):
         sections.append('<p class="data-note">Cocos update callbacks and scene operations supplement the native collectors. Callback FPS is not GPU or display presentation FPS. Replay comparisons use the recorded same-load no-Replay control; they are configuration differences unless independent switching is verified.</p>')
         for panel in cocos:
             sections += [cocos_heading(panel), render_specs(frame_specs(panel))]
-        sections.append(cocos_scene_table(overview_rows))
-        sections.append(replay_table(overview_rows))
+        overview_by_group = {group['group_id']: row
+                             for group, row in zip(summary['groups'], overview_rows)}
+        # Scene evidence follows the plotted panels, retaining the stable IDs
+        # from the configuration overview rather than assigning new labels.
+        cocos_overview_rows = [overview_by_group[group['group_id']]
+                               for panel in cocos for group in panel['selected']]
+        sections.append(cocos_scene_table(cocos_overview_rows))
+        sections.append(replay_table(cocos_overview_rows))
         for panel in cocos:
             for repetition, runs in comparison_run_sets(panel['selected'], evidence, panel['labels']):
                 sections += ['<h3>Cocos Frame and Scene Timelines</h3>', cocos_heading(panel),

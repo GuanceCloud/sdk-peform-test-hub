@@ -1,4 +1,4 @@
-import { _decorator, Camera, Canvas, Color, Component, EditBox, EventTouch, Game, game, JsonAsset, Label, Layers, Node, resources, sys, UITransform, Vec3, view, ResolutionPolicy } from 'cc';
+import { _decorator, Camera, Canvas, Color, Component, director, EditBox, EventTouch, Game, game, JsonAsset, Label, Layers, Node, resources, sys, UITransform, Vec3, view, ResolutionPolicy } from 'cc';
 import { PerfProfile, Quality, Scenario, setReplayQuality, validateProfile } from './PerfProfile';
 import { PerfRun, RunStatus } from './PerfRun';
 import { PerfScene } from './PerfScene';
@@ -31,6 +31,10 @@ interface LaunchOptions {
 
 @ccclass('PerfController')
 export class PerfController extends Component {
+  // Memory-only handoff: private launch inputs never become scene assets.
+  private static pendingScene?: { profile: PerfProfile; options: LaunchOptions };
+  private gameScene = false;
+  private loadingScene = false;
   private profile?: PerfProfile;
   private status!: Label;
   private canvas!: Node;
@@ -69,6 +73,7 @@ export class PerfController extends Component {
   }
 
   onLoad(): void {
+    this.gameScene = this.node.scene.name === 'Gameplay';
     view.setDesignResolutionSize(960, 1280, ResolutionPolicy.SHOW_ALL);
     this.canvas = new Node('Canvas'); this.node.scene.addChild(this.canvas); this.canvas.layer = Layers.Enum.UI_2D;
     this.canvas.addComponent(UITransform).setContentSize(960, 1280);
@@ -77,7 +82,7 @@ export class PerfController extends Component {
     this.camera = cameraNode.addComponent(Camera); this.camera.projection = Camera.ProjectionType.ORTHO;
     this.camera.orthoHeight = 640; this.camera.near = 1; this.camera.far = 2000;
     this.camera.visibility = Layers.Enum.UI_2D; this.camera.clearColor = new Color(242, 246, 252, 255); canvas.cameraComponent = this.camera;
-    this.label('Cocos SDK Performance', 0, 585, 34);
+    this.label(this.gameScene ? 'SPACE PATROL' : 'Cocos SDK Performance', 0, 585, 34);
     this.status = this.label('Loading profile…', 0, 525, 20);
     this.status.node.getComponent(UITransform)!.setContentSize(880, 75);
     this.runner = new PerfRun(message => { this.status.string = message; },
@@ -85,7 +90,7 @@ export class PerfController extends Component {
     this.mainPanel = new Node('Run controls'); this.canvas.addChild(this.mainPanel);
     this.mainPanel.layer = Layers.Enum.UI_2D; this.mainPanel.addComponent(UITransform).setContentSize(960, 1280);
     this.uiParent = this.mainPanel;
-    this.scene = new PerfScene(this.mainPanel); this.scene.root.setPosition(0, 110); this.scene.root.layer = Layers.Enum.UI_2D;
+    this.scene = new PerfScene(this.mainPanel); this.scene.root.setPosition(0, this.gameScene ? 50 : 110); this.scene.root.layer = Layers.Enum.UI_2D;
     this.scene.onGameEvent = event => this.runner.gameEvent(event);
     const touch = (event: EventTouch, fire: boolean) => {
       const at = event.getUILocation();
@@ -94,6 +99,18 @@ export class PerfController extends Component {
     };
     this.scene.root.on(Node.EventType.TOUCH_MOVE, (e: EventTouch) => touch(e, false));
     this.scene.root.on(Node.EventType.TOUCH_END, (e: EventTouch) => touch(e, true));
+    if (this.gameScene) {
+      this.label('Drag to move · tap to fire · automatic play follows the same rules', 0, -355, 20);
+      this.cycle('Start', -280, -415, () => { this.startSelected(); return 'Start'; }, false, 250);
+      this.cycle('Stop', 0, -415, () => { this.stopAll(); return 'Stop'; }, true, 250);
+      this.cycle('Settings', 280, -415, () => { this.returnToSettings(); return 'Settings'; }, false, 250);
+      this.settingsPanel = new Node('Private launch inputs'); this.canvas.addChild(this.settingsPanel);
+      this.settingsPanel.active = false; this.uiParent = this.settingsPanel;
+      this.datakit = this.field('Datakit URL', -60, '');
+      this.rum = this.field('RUM app ID', -140, ''); this.rum.inputFlag = EditBox.InputFlag.PASSWORD;
+      this.http = this.field('Workload URL', -220, 'https://example.com/');
+      this.workloadID = this.field('Fixture ID', -300, '');
+    } else {
     this.configLabels.push(this.cycle('Scenario: baseline', -240, 435, () => {
       if (!this.profile) return 'Loading…';
       this.scenarioIndex = (this.scenarioIndex + 1) % 4;
@@ -129,7 +146,8 @@ export class PerfController extends Component {
       const scenes: PerfProfile['engine']['scene'][] = ['gameplay_2d', 'moving_2d', 'static_ui', 'node_churn'];
       this.profile.engine.scene = scenes[(scenes.indexOf(this.profile.engine.scene)+1)%scenes.length];
       this.scene.apply(this.profile, this.camera); return `Scene: ${this.profile.engine.scene}`;
-    }, false, 850, true);
+    }, false, 560, true).node.setPosition(-145, -355);
+    this.cycle('Open game', 320, -355, () => { this.openGame(); return 'Open game'; }, false, 280);
     this.cycle('Start', -280, -415, () => { this.startSelected(); return 'Start'; }, false, 250);
     this.cycle('Stop', 0, -415, () => { this.stopAll(); return 'Stop'; }, true, 250);
     this.cycle('History / path', 280, -415, () => {
@@ -147,13 +165,23 @@ export class PerfController extends Component {
     this.label('One case per process · run full comparisons with host --mode compare', 0, -555, 17);
     this.label('Exploratory runs · physical performance acceptance tracked separately', 0, -590, 17);
     this.buildSettings();
+    }
     this.uiParent = this.mainPanel;
     resources.load('perf-profile', JsonAsset, (error, asset) => {
       try {
         if (error) throw error;
-        host('recover');
-        if (!this.importCase(false)) this.applyProfile(asset.json);
-        this.applyLaunchOptions();
+        if (sys.isNative !== false) host('recover');
+        const pending = PerfController.pendingScene; PerfController.pendingScene = undefined;
+        if (pending) { this.applyProfile(pending.profile); this.applyLaunchOptions(pending.options); }
+        else {
+          const imported = sys.isNative !== false && this.importCase(false);
+          if (!imported) {
+            const bundled = validateProfile(asset.json);
+            if (this.gameScene) bundled.engine.scene = 'gameplay_2d';
+            this.applyProfile(bundled);
+          }
+          this.applyLaunchOptions();
+        }
       } catch (problem) { this.showError(problem); }
     });
     game.on(Game.EVENT_HIDE, this.background, this);
@@ -189,6 +217,7 @@ export class PerfController extends Component {
   }
   private applyProfile(value: unknown): void {
     const profile = validateProfile(value);
+    if (this.gameScene && profile.engine.scene !== 'gameplay_2d') throw new Error('Gameplay scene requires gameplay_2d; load other workloads from Performance');
     const nativePlatform = sys.os === sys.OS.IOS ? 'ios' : sys.os === sys.OS.ANDROID ? 'android' : null;
     if (profile.execution?.native_platform && profile.execution.native_platform !== nativePlatform)
       throw new Error('Matrix case targets another native platform');
@@ -214,10 +243,9 @@ export class PerfController extends Component {
     this.configLabels.forEach((label, i) => { label.string = labels[i]; });
   }
   private showError(error: unknown): void { this.status.string = error instanceof Error ? error.message : String(error); }
-  private applyLaunchOptions(): void {
-    let options: LaunchOptions;
-    try { options = host<LaunchOptions>('launch_options'); }
-    catch { return; }
+  private applyLaunchOptions(supplied?: LaunchOptions): void {
+    let options = supplied;
+    if (!options) { try { options = host<LaunchOptions>('launch_options'); } catch { return; } }
     if (typeof options.datakit_url === 'string') this.datakit.string = options.datakit_url;
     if (typeof options.dataway_url === 'string') this.datawayUrl = options.dataway_url;
     if (typeof options.client_token === 'string') this.clientToken = options.client_token;
@@ -243,6 +271,31 @@ export class PerfController extends Component {
     if (options.auto_run) this.startSelected();
   }
   private startSelected(): void { this.startRun(); }
+  private sceneOptions(autoRun: boolean): LaunchOptions {
+    return { auto_run: autoRun, mode: 'single', scenario: this.scenario, replay_enabled: this.replayEnabled,
+      baseline_rate: this.baselineRate, datakit_url: this.datakit.string, dataway_url: this.datawayUrl,
+      client_token: this.clientToken, rum_app_id: this.rum.string, http_url: this.http.string,
+      http_workload_id: this.workloadID.string, launch_id: this.hostLaunchID };
+  }
+  private loadScene(name: string, profile: PerfProfile, autoRun: boolean): void {
+    if (this.loadingScene) return;
+    if (this.processUsed || this.runner.running) throw new Error('Restart the process before changing scenes after a run');
+    this.loadingScene = true;
+    PerfController.pendingScene = { profile: validateProfile(profile), options: this.sceneOptions(autoRun) };
+    const accepted = director.loadScene(name, error => {
+      if (error) { PerfController.pendingScene = undefined; this.loadingScene = false; this.showError(error); }
+    });
+    if (!accepted) { PerfController.pendingScene = undefined; this.loadingScene = false; throw new Error(`Scene ${name} is not included in this build`); }
+  }
+  private openGame(): void {
+    if (!this.profile) throw new Error('Load a valid profile before opening the game');
+    const profile = validateProfile(this.profile);
+    if (profile.engine.scene !== 'gameplay_2d') { profile.engine.scene = 'gameplay_2d'; delete profile.execution; }
+    this.loadScene('Gameplay', profile, false);
+  }
+  private returnToSettings(): void {
+    if (this.profile) this.loadScene('Performance', this.profile, false);
+  }
   private runCompleted(status: RunStatus, runID?: string): void {
     this.restoreCaptureInputs();
     this.hostLaunchID = undefined;
@@ -253,10 +306,14 @@ export class PerfController extends Component {
     this.hostLaunchID = undefined;
   }
   private startRun(): boolean {
+    if (this.loadingScene) return false;
     if (!this.profile) { this.status.string = 'Load a valid profile before starting'; this.hostLaunchID = undefined; return false; }
     if (this.processUsed) { this.status.string = 'Restart the process for another case; use host --mode compare for paired runs'; this.hostLaunchID = undefined; return false; }
     try {
-      const effective = this.scene.apply(this.profile, this.camera);
+      if (this.profile.engine.scene === 'gameplay_2d' && !this.gameScene) {
+        this.loadScene('Gameplay', this.profile, true); return true;
+      }
+      const effective = { ...this.scene.apply(this.profile, this.camera), loaded_scene: this.node.scene.name };
       for (const field of [this.datakit, this.rum, this.http, this.workloadID]) field.node.active = false;
       this.detachCaptureInputs();
       this.runner.start(this.profile, this.scenario, this.camera, effective, {

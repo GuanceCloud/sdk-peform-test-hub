@@ -9,6 +9,10 @@
     {
       "url": "db://assets/Performance.scene",
       "uuid": "0bfbc166-3ca0-4326-abfe-45f35aaa741d"
+    },
+    {
+      "url": "db://assets/Gameplay.scene",
+      "uuid": "45e1d0eb-e19f-4a39-8204-25bc27d889ee"
     }
   ],
   "packages": {
