@@ -116,64 +116,76 @@ raw calculations remain in bytes.
 ## Publishing reports to the OSS viewing site
 
 Each report describes the tested SDK combination, not a single SDK package.
-Use the maintained publisher for a generated `matrix_report.html` or `report.html`
-with inline presentation assets. It also uploads linked companion JSON files
-(`matrix_summary.json`, `report_summary.json`, or `network_summary.json`) into the
-same versioned directory, preserving relative download links. Keep those files
-beside the HTML when publishing. Missing, invalid, or sensitive JSON and unsupported
-local download links fail before any OSS operation. It reads the recorded
-platform/framework identity, refuses mixed targets and obvious embedded
-credentials, and prints the exact object and URL
-before any write. Set `FT_PERF_REPORT_OSS_BUCKET`, `FT_PERF_REPORT_OSS_PREFIX`,
-and `FT_PERF_REPORT_BASE_URL` in an ignored `.env.local` copy of the root
+The publisher archives the entire report batch directory, including the final
+HTML, companion JSON, matrix plans, profiles, raw runs, sampling streams and logs.
+It preserves relative paths and original file bytes. Only `.DS_Store` files are
+excluded. Keep the original local evidence; publication does not delete it.
+
+Set `FT_PERF_REPORT_OSS_BUCKET`, `FT_PERF_REPORT_OSS_PREFIX`, and
+`FT_PERF_REPORT_BASE_URL` in an ignored `.env.local` copy of the root
 [environment template](../../.env.example), then source that file explicitly.
 The HTTPS base URL must end in the same path as the OSS prefix. The publisher
 requires a locally configured `ossutil` identity with `ListObjects` and
 `PutObject` access. Credentials are not stored in this repository.
 
 ```sh
-python3 tools/perf/publish_report_oss.py perf-results/android/<run>/matrix_report.html
-python3 tools/perf/publish_report_oss.py perf-results/android/<run>/matrix_report.html --publish
+# Preflight and show the complete archive's final report URL without uploading.
+python3 tools/perf/publish_report_oss.py perf-results/android/<run>
+# Upload the archive and refresh the English viewing homepage.
+python3 tools/perf/publish_report_oss.py perf-results/android/<run> --publish
+# An explicit final HTML selects the same enclosing perf-results batch.
+python3 tools/perf/publish_report_oss.py perf-results/android/<run>/compare/matrix_report.html --publish
 ```
 
-Paths under the configured OSS prefix follow the platform/framework layout:
+Directory inputs select `compare/matrix_report.html` or `matrix_report.html`, or
+`report.html` for a single-run directory. If there are multiple final matrices,
+pass the intended HTML explicitly. For HTML within
+`perf-results/<platform-or-framework>/<run>/`, the entire `<run>` directory is
+archived even when the HTML lives in `compare/` or an individual-run directory.
+Outside that layout, an explicit HTML archives its containing directory.
 
-- Native: `<platform>/<run>/<revision>/report.html` (or `matrix_report.html`).
-- Cocos: `cocos/<native-platform>/<run>/<revision>/report.html` (or `matrix_report.html`).
+Paths under the configured OSS prefix retain the platform/framework layout:
 
-For example, a matrix at
-`perf-results/android/pixel10-light-replay-20261009-154318/compare/matrix_report.html`
-is published under `android/pixel10-light-replay-20261009-154318/<revision>/`.
-The run component is the batch directory immediately under
-`perf-results/<platform-or-framework>/`, even when the HTML is nested in
-`compare/` or individual-run directories. Outside that result layout, matrices
-use their containing directory name and single reports use the recorded run ID
-(falling back to the containing directory name). Platform and framework come
-from recorded metadata; historical Cocos exports with `platform=cocos` use their
-recorded `native_platform`. All declared SDK component versions and version maps
-remain in report metadata and contribute to the revision hash, without choosing
-a primary SDK or adding package/version directory layers. The publisher permits
-multiple SDK combinations or versions within a same-target matrix and does not
-require the legacy `sdk_version` field. Comparison validity remains the report
-generator's responsibility.
-The publisher rebuilds `index.html` and the exact trailing-slash object for the
-configured mobile viewing homepage. The homepage also recognizes previously
-published `<sdk>/<version>/<platform>/<run>/<revision>/` paths; their visible labels
-use platform/framework and run, without assigning the report to that old package
-name. Existing objects are retained without being moved or deleted. The English
-homepage is titled `SDK Combination Performance Reports`.
-Linked JSON is uploaded and verified before HTML with `application/json` and
-`Content-Disposition: attachment`, so the link downloads the original JSON bytes.
-The publisher verifies content hashes, JSON response headers, the versioned page,
-and the homepage over HTTPS. Repeating an unchanged publication skips existing
-immutable HTML/JSON objects; changing the HTML or any linked JSON creates a new
-content revision. A recorded SDK combination version change also creates a distinct revision,
-including for historical HTML without embedded version metadata.
-Other run artifacts are not uploaded. Inspect both HTML and linked JSON
-before publishing because report evidence is publicly reachable through this
-domain; the credential scan is a preflight check, not a complete privacy review.
-Private-object signing is not implemented by this publisher: its configured
-viewing domain must serve both HTML and JSON without individual signed URLs.
+- Native: `<platform>/<run>/archive-<hash>/<original-relative-path>`.
+- Cocos: `cocos/<native-platform>/<run>/archive-<hash>/<original-relative-path>`.
+
+For example, the final report for the Pixel 10 batch is at
+`android/pixel10-light-replay-20261009-154318/archive-<hash>/compare/matrix_report.html`.
+Its JSON remains at `compare/matrix_summary.json`; raw evidence retains the
+`compare/runs/` layout. Platform and framework come from recorded metadata;
+historical Cocos exports use their recorded `native_platform`. Directory inputs
+use the directory name as the run name. Explicit HTML uses the enclosing batch
+name, or outside that layout the matrix directory / recorded single-run ID.
+Multiple SDK combinations or versions in a same-target matrix are supported;
+comparison validity remains the report generator's responsibility.
+
+Before any OSS operation, the publisher snapshots the directory into a temporary
+location and scans all UTF-8 artifacts for obvious credentials/private endpoints,
+including decoded JSON/JSONL fields. It rejects symlinks, non-regular files,
+mixed targets and missing/escaping final-page file references. Incomplete raw
+JSON/JSONL evidence is retained without repair. `publication.json` at the archive
+root is reserved for publication metadata. Inspect the entire directory before
+publishing because every retained file becomes reachable through the viewing
+domain; the scan is not a complete privacy review. Binary evidence is retained
+without a text scan. Private-object signing is not implemented: the viewing
+domain must serve HTML, JSON and raw artifacts without individual signed URLs.
+
+The revision hash includes the final entry point and every retained file's path,
+size and SHA-256. Any raw log, profile, SDK version metadata or report change
+creates a new immutable archive. Identical republication skips existing objects
+and fills missing ones. Uploads and HTTPS hash verification run sequentially;
+temporary snapshots are removed when the command exits. HTML and presentation
+assets are served inline; JSON, JSONL, logs and binary downloads use attachment
+headers and matching content types.
+
+Only after every archived file is verified does the publisher write and verify
+`publication.json`, containing the final report entry point and full file/hash
+inventory. The English `SDK Combination Performance Reports` homepage reads
+completed manifests and links directly to each final report, without listing
+all individual-run HTML files. Incomplete archives are not indexed. The publisher
+rebuilds both `index.html` and the exact trailing-slash homepage object. Earlier
+report-only and SDK/version paths remain linked with platform/framework/run
+labels; existing objects are retained without relocation or deletion.
 
 Run from the repository root:
 

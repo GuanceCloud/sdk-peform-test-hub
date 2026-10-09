@@ -1,30 +1,30 @@
 #!/usr/bin/env python3
-"""Publish an SDK combination performance report and linked JSON to the OSS site.
+"""Archive a complete SDK combination report directory on the OSS viewing site.
 
-Native reports are stored under platform/run/revision; framework reports under
-framework/platform/run/revision. The stable
-homepage is rebuilt from published report objects after each upload.
+Native archives are stored under platform/run/revision; framework archives under
+framework/platform/run/revision. Relative paths and original evidence bytes are
+retained. Completed publication manifests select the final reports for the homepage.
 """
 
 import argparse
 import hashlib
 import html
 import json
+import mimetypes
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from urllib.request import urlopen
 
 
 REPORT_NAMES = {'matrix_report.html', 'report.html'}
-DOWNLOAD_NAMES = {'matrix_summary.json', 'report_summary.json', 'network_summary.json'}
-SDK_VERSION_FIELDS = ('sdk_version', 'native_version', 'session_replay_version',
-                      'diagnostics_version', 'plugin_version', 'sdk_versions', 'native_sdk_versions')
+MANIFEST_NAME = 'publication.json'
 SAFE_SEGMENT = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$')
 SENSITIVE = re.compile(
     r'(?i)(?:"(?:client_token|access_key(?:_id|_secret)?|api_key|password|secret|'
@@ -110,67 +110,143 @@ def report_identity(report, conditions=None):
     return framework, platform, publication_run_name(report, fallback)
 
 
-def combination_versions(conditions):
-    """Record all declared component versions without choosing a primary SDK."""
-    combinations = {
-        json.dumps({key: item[key] for key in SDK_VERSION_FIELDS
-                    if item.get(key) is not None}, sort_keys=True, ensure_ascii=False)
-        for item in conditions
-    }
-    return json.dumps(sorted(combinations), ensure_ascii=False).encode('utf-8')
-
-
 class ReportLinks(HTMLParser):
     def __init__(self):
         super().__init__()
-        self.hrefs = []
+        self.references = []
 
     def handle_starttag(self, tag, attrs):
-        if tag == 'a':
-            self.hrefs.extend(value for name, value in attrs if name == 'href' and value)
+        self.references.extend(value for name, value in attrs
+                               if name in {'href', 'src', 'poster', 'data'} and value)
 
 
-def linked_json(report, contents):
-    """Read only supported report downloads, never whole raw run directories."""
+def check_links(report, root):
+    """Final-page file references must resolve inside the retained archive."""
+    root = root.resolve()
     parser = ReportLinks()
-    parser.feed(contents.decode('utf-8'))
-    downloads = {}
-    for href in parser.hrefs:
-        if href.startswith('#'):
+    parser.feed(report.read_text(encoding='utf-8'))
+    for href in parser.references:
+        if href.startswith(('#', 'data:')):
             continue
         parsed = urlsplit(href)
         if parsed.scheme in {'https', 'http', 'mailto'} or (parsed.netloc and not parsed.scheme):
             continue
-        name = parsed.path.removeprefix('./')
-        if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment or name not in DOWNLOAD_NAMES:
-            raise ValueError('Report has an unsupported local download link')
-        path = report.parent / name
-        if path.resolve().parent != report.parent.resolve():
-            raise ValueError(f'Report download leaves the report directory: {name}')
+        if parsed.scheme or parsed.netloc or parsed.path.startswith('/'):
+            raise ValueError('Final report has an unsupported absolute file reference')
+        if not parsed.path:
+            continue
+        path = (report.parent / unquote(parsed.path)).resolve()
+        try:
+            path.relative_to(root)
+        except ValueError:
+            raise ValueError('Final report references a file outside its archive') from None
         if not path.is_file():
-            raise ValueError(f'Missing report download: {name}')
-        content = path.read_bytes()
-        data = json.loads(content)
-        # Canonical decoding also catches credential values escaped in JSON.
-        if SENSITIVE.search(json.dumps(data, ensure_ascii=False)):
-            raise ValueError(f'Report download appears to contain a credential or private endpoint: {name}')
-        downloads[name] = content
-    return downloads
+            raise ValueError(f'Missing final-report file: {path.relative_to(root)}')
 
 
-def report_key(report, contents, prefix, downloads=None):
-    conditions = report_conditions(report)
-    framework, platform, run = report_identity(report, conditions)
-    downloads = linked_json(report, contents) if downloads is None else downloads
-    digest = hashlib.sha256(contents)
-    # Retain combination revisions even for legacy HTML without version details.
-    digest.update(b'\0sdk-combination\0' + combination_versions(conditions) + b'\0')
-    for name, content in sorted(downloads.items()):
-        digest.update(b'\0report-json\0' + name.encode('utf-8') + b'\0')
-        digest.update(str(len(content)).encode('ascii') + b'\0' + content)
-    revision = digest.hexdigest()[:12]
+def archive_root(report):
+    for owner in report.parents:
+        if owner.parent.name == 'perf-results' and owner.name in {'android', 'ios', 'cocos'}:
+            relative = report.relative_to(owner)
+            if len(relative.parts) < 2:
+                raise ValueError('Report under perf-results must belong to a run directory')
+            return owner / relative.parts[0]
+    return report.parent
+
+
+def select_input(source):
+    source = source.resolve()
+    if source.is_file():
+        return archive_root(source), source
+    if not source.is_dir():
+        raise ValueError('Input must be an existing report directory or HTML file')
+    matrices = [path for path in (source / 'matrix_report.html', source / 'compare/matrix_report.html')
+                if path.is_file()]
+    candidates = matrices or ([source / 'report.html'] if (source / 'report.html').is_file() else [])
+    if len(candidates) != 1:
+        raise ValueError('Cannot select one final report; pass its HTML path explicitly')
+    return source, candidates[0]
+
+
+def check_artifact(path, relative):
+    """Scan retained text without modifying original evidence, including partial logs."""
+    try:
+        text = path.read_text(encoding='utf-8')
+    except UnicodeDecodeError:
+        return
+    if SENSITIVE.search(html.unescape(text)):
+        raise ValueError(f'Archive appears to contain a credential or private endpoint: {relative}')
+    if path.suffix in {'.json', '.jsonl'}:
+        rows = [text] if path.suffix == '.json' else text.splitlines()
+        for row in rows:
+            try:
+                data = json.loads(row)
+            except ValueError:
+                continue  # Preserve incomplete raw evidence as recorded.
+            if SENSITIVE.search(json.dumps(data, ensure_ascii=False)):
+                raise ValueError(f'Archive appears to contain a credential or private endpoint: {relative}')
+
+
+def prepare_archive(source, snapshot):
+    root, report = select_input(source)
+    files = []
+    for path in sorted(root.rglob('*')):
+        if path.name == '.DS_Store':
+            continue
+        relative = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            raise ValueError(f'Archive contains a symbolic link: {relative}')
+        if path.is_dir():
+            continue
+        if not path.is_file():
+            raise ValueError(f'Archive contains a non-regular file: {relative}')
+        if relative == MANIFEST_NAME:
+            raise ValueError(f'{MANIFEST_NAME} is reserved for archive publication metadata')
+        destination = snapshot / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, destination)
+        check_artifact(destination, relative)
+        digest = hashlib.sha256()
+        with destination.open('rb') as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+        files.append({'path': relative, 'size_bytes': destination.stat().st_size, 'sha256': digest.hexdigest()})
+    entry = report.relative_to(root).as_posix()
+    conditions = report_conditions(snapshot / entry)
+    framework, platform, _ = report_identity(snapshot / entry, conditions)
+    fallback = (report.parent.name if report.name == 'matrix_report.html'
+                else conditions[0].get('run_id') or report.parent.name)
+    run = segment(root.name) if source.is_dir() else publication_run_name(report, fallback)
+    check_report((snapshot / entry).read_bytes())
+    check_links(snapshot / entry, snapshot)
+    inventory = json.dumps({'entry_point': entry, 'files': files}, sort_keys=True).encode('utf-8')
+    revision = 'archive-' + hashlib.sha256(inventory).hexdigest()[:12]
+    return root, {'schema_version': 1, 'kind': 'ft-perf-directory-archive',
+                  'framework': framework, 'platform': platform, 'run': run,
+                  'revision': revision, 'entry_point': entry, 'files': files}
+
+
+def publication_prefix(target, manifest):
+    framework, platform = manifest['framework'], manifest['platform']
+    if framework not in {'native', 'cocos'} or platform not in {'android', 'ios'}:
+        raise ValueError('Archive publication has an unsupported target')
     scope = platform if framework == 'native' else f'{framework}/{platform}'
-    return f'{prefix}{scope}/{run}/{revision}/{report.name}'
+    return f'{target.prefix}{scope}/{segment(manifest["run"])}/{segment(manifest["revision"])}/'
+
+
+def object_url(target, key):
+    return target.base_url + quote(key.removeprefix(target.prefix), safe='/')
+
+
+def artifact_headers(relative):
+    content_type = ({'.json': 'application/json', '.jsonl': 'application/x-ndjson',
+                     '.log': 'text/plain'}.get(Path(relative).suffix.lower())
+                    or mimetypes.guess_type(relative)[0] or 'application/octet-stream')
+    inline = (content_type in {'text/html', 'text/css', 'text/javascript', 'application/javascript'}
+              or content_type.startswith('image/'))
+    disposition = 'inline' if inline else "attachment; filename*=UTF-8''" + quote(Path(relative).name, safe='')
+    charset = '; charset=utf-8' if content_type.startswith('text/') or content_type in {'application/json', 'application/x-ndjson'} else ''
+    return content_type + charset, disposition
 
 
 def check_report(contents):
@@ -179,9 +255,6 @@ def check_report(contents):
         raise ValueError('Input is not an HTML report')
     if SENSITIVE.search(html.unescape(text)):
         raise ValueError('Report appears to contain a credential or private endpoint')
-    for match in re.finditer(r'<(?:script|link|img|iframe)\b[^>]*\b(?:src|href)=["\']([^"\']+)', text, re.I):
-        if not match.group(1).startswith(('#', 'data:')):
-            raise ValueError(f'Report has an external resource: {match.group(1)!r}')
 
 
 def run_oss(*args):
@@ -212,24 +285,61 @@ def list_object_keys(target):
             raise RuntimeError('OSS listing was truncated without a continuation token')
 
 
-def list_report_keys(target):
-    return [key for key in list_object_keys(target) if key.endswith(tuple(REPORT_NAMES))]
+def load_publications(keys, target):
+    publications = []
+    for key in keys:
+        if not key.startswith(target.prefix) or not re.search(r'/archive-[0-9a-f]{12}/publication\.json$', key):
+            continue
+        parts = key.removeprefix(target.prefix).split('/')
+        if not ((len(parts) == 4 and parts[0] in {'android', 'ios'})
+                or (len(parts) == 5 and parts[0] == 'cocos' and parts[1] in {'android', 'ios'})):
+            continue
+        with urlopen(object_url(target, key), timeout=15) as response:
+            content = response.read(4 * 1024 * 1024 + 1)
+        if len(content) > 4 * 1024 * 1024:
+            raise ValueError('Archive publication manifest exceeds 4 MiB')
+        manifest = json.loads(content)
+        entry = manifest.get('entry_point', '')
+        if (manifest.get('schema_version') != 1 or manifest.get('kind') != 'ft-perf-directory-archive'
+                or not entry or entry.startswith('/') or '\\' in entry
+                or any(part in {'', '.', '..'} for part in entry.split('/'))
+                or Path(entry).name not in REPORT_NAMES
+                or not any(info.get('path') == entry for info in manifest.get('files', []))
+                or publication_prefix(target, manifest) + MANIFEST_NAME != key):
+            raise ValueError('Invalid archive publication manifest')
+        publications.append(manifest)
+    return publications
 
 
-def homepage(keys, target):
+def homepage(keys, target, publications=()):
     items = []
+    for manifest in publications:
+        scope = (manifest['platform'] if manifest['framework'] == 'native'
+                 else manifest['framework'] + '/' + manifest['platform'])
+        label = f'{scope}/{manifest["run"]} · {manifest["revision"]}'
+        href = object_url(target, publication_prefix(target, manifest) + manifest['entry_point'])
+        items.append(f'<li><a href="{html.escape(href, quote=True)}">{html.escape(label)}</a></li>')
     for key in keys:
         if not key.startswith(target.prefix):
             continue
         parts = key.removeprefix(target.prefix).split('/')
         if parts[-1] not in REPORT_NAMES:
             continue
-        if len(parts) == 4 and parts[0] in {'android', 'ios'}:
+        if any(part.startswith('archive-') for part in parts[:-1]):
+            continue  # Archive entries require a completed publication manifest.
+        if len(parts) == 3 and parts[0] in {'android', 'ios'}:
+            platform, run, filename = parts
+            label = f'{platform}/{run}'
+        elif len(parts) == 4 and parts[0] in {'android', 'ios'}:
             platform, run, revision, filename = parts
-            label = f'{platform}/{run} · {revision}'
+            label = f'{platform}/{run}' if revision == 'compare' else f'{platform}/{run} · {revision}'
+        elif len(parts) == 4 and parts[0] == 'cocos' and parts[1] in {'android', 'ios'}:
+            framework, platform, run, filename = parts
+            label = f'{framework}/{platform}/{run}'
         elif len(parts) == 5 and parts[0] == 'cocos' and parts[1] in {'android', 'ios'}:
             framework, platform, run, revision, filename = parts
-            label = f'{framework}/{platform}/{run} · {revision}'
+            label = (f'{framework}/{platform}/{run}' if revision == 'compare'
+                     else f'{framework}/{platform}/{run} · {revision}')
         elif len(parts) == 6 and parts[0] in {'ft-sdk', 'GuanceSDK', 'cloudcare-cocos-sdk'}:
             # Retain links to previously published SDK/version paths.
             sdk, version, platform, run, revision, filename = parts
@@ -267,63 +377,67 @@ def verify(url, *, expected_text=None, expected_sha256=None, content_type='text/
             raise RuntimeError(f'Not served as {content_type}: {url}')
         if attachment and response.headers.get('Content-Disposition', '').split(';', 1)[0].strip().lower() != 'attachment':
             raise RuntimeError(f'Not served as a download attachment: {url}')
-        body = response.read()
-        if expected_sha256 and hashlib.sha256(body).hexdigest() != expected_sha256:
-            raise RuntimeError(f'Published report differs from local file: {url}')
-        if expected_text and expected_text not in body.decode('utf-8'):
+        if expected_sha256:
+            digest = hashlib.sha256()
+            while chunk := response.read(1024 * 1024):
+                digest.update(chunk)
+            if digest.hexdigest() != expected_sha256:
+                raise RuntimeError(f'Published file differs from local snapshot: {url}')
+        elif expected_text and expected_text not in response.read().decode('utf-8'):
             raise RuntimeError(f'Published page does not contain expected report link: {url}')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('report', type=Path)
+    parser.add_argument('report', type=Path, help='Report batch directory or final HTML path')
     parser.add_argument('--publish', action='store_true', help='Upload to the configured production OSS bucket')
     args = parser.parse_args()
     target = target_from_env()
-    report = args.report.resolve()
-    contents = report.read_bytes()
-    check_report(contents)
-    downloads = linked_json(report, contents)
-    key = report_key(report, contents, target.prefix, downloads)
-    url = target.base_url + quote(key.removeprefix(target.prefix), safe='/')
-    print(f'Report: {report}')
-    print(f'Object: oss://{target.bucket}/{key}')
-    print(f'URL: {url}')
-    for name in sorted(downloads):
-        print(f'Download: oss://{target.bucket}/{key.rsplit("/", 1)[0]}/{name}')
-    if not args.publish:
-        print('Dry run only. Add --publish to upload.')
-        return
-
-    existing = list_object_keys(target)
     with tempfile.TemporaryDirectory(prefix='ft-perf-oss-') as directory:
-        for name, content in sorted(downloads.items()):
-            download_key = key.rsplit('/', 1)[0] + '/' + name
-            path = Path(directory) / name
-            path.write_bytes(content)
-            if download_key not in existing:
-                put_file(target, download_key, path, content_type='application/json; charset=utf-8',
-                         content_disposition=f'attachment; filename="{name}"')
-            download_url = target.base_url + quote(download_key.removeprefix(target.prefix), safe='/')
-            verify(download_url, expected_sha256=hashlib.sha256(content).hexdigest(),
-                   content_type='application/json', attachment=True)
-        if key not in existing:
-            path = Path(directory) / report.name
-            path.write_bytes(contents)
-            put_file(target, key, path)
-    verify(url, expected_sha256=hashlib.sha256(contents).hexdigest())
-    all_keys = list_report_keys(target)
-    if key not in all_keys:
-        raise RuntimeError('Uploaded report is absent from OSS listing')
-    page = homepage(all_keys, target)
-    with tempfile.TemporaryDirectory(prefix='ft-perf-oss-') as directory:
+        snapshot = Path(directory) / 'snapshot'
+        snapshot.mkdir()
+        root, manifest = prepare_archive(args.report, snapshot)
+        prefix = publication_prefix(target, manifest)
+        key = prefix + manifest['entry_point']
+        url = object_url(target, key)
+        print(f'Archive: {root}')
+        print(f'Files: {len(manifest["files"])}; bytes: {sum(info["size_bytes"] for info in manifest["files"])}')
+        print(f'Object prefix: oss://{target.bucket}/{prefix}')
+        print(f'URL: {url}')
+        if not args.publish:
+            print('Dry run only. Add --publish to upload.')
+            return
+        existing = set(list_object_keys(target))
+        ordered = sorted(manifest['files'], key=lambda info: (info['path'] == manifest['entry_point'], info['path']))
+        for index, info in enumerate(ordered, 1):
+            file_key = prefix + info['path']
+            content_type, disposition = artifact_headers(info['path'])
+            if file_key not in existing:
+                put_file(target, file_key, snapshot / info['path'], content_type=content_type,
+                         content_disposition=disposition)
+            verify(object_url(target, file_key), expected_sha256=info['sha256'],
+                   content_type=content_type.split(';')[0], attachment=disposition.startswith('attachment'))
+            print(f'[{index}/{len(ordered)}] Verified {info["path"]}', flush=True)
+        # The completion manifest is written last; only it makes an archive discoverable.
+        metadata = Path(directory) / MANIFEST_NAME
+        metadata.write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+        manifest_key = prefix + MANIFEST_NAME
+        if manifest_key not in existing:
+            content_type, disposition = artifact_headers(MANIFEST_NAME)
+            put_file(target, manifest_key, metadata, content_type=content_type, content_disposition=disposition)
+        verify(object_url(target, manifest_key), expected_sha256=hashlib.sha256(metadata.read_bytes()).hexdigest(),
+               content_type='application/json', attachment=True)
+        all_keys = list_object_keys(target)
+        if manifest_key not in all_keys:
+            raise RuntimeError('Completed archive is absent from OSS listing')
+        page = homepage(all_keys, target, load_publications(all_keys, target))
         index = Path(directory) / 'index.html'
         index.write_text(page, encoding='utf-8')
         put_file(target, target.prefix + 'index.html', index, overwrite=True)
         # The requested URL already resolves to a zero-byte folder marker. Replace
         # that marker so the exact trailing-slash URL displays this landing page.
         put_file(target, target.prefix, index, overwrite=True)
-    verify(target.base_url + '?version=' + key.split('/')[-2], expected_text=url)
+    verify(target.base_url + '?version=' + manifest['revision'], expected_text=url)
     print(f'Homepage: {target.base_url}')
 
 
