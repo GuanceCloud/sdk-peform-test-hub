@@ -1,11 +1,13 @@
 """Native Android adapter for the shared runner, using the same APK on both targets."""
 import argparse
+import copy
 from contextlib import contextmanager
 import fcntl
 import hashlib
 import tempfile
 from urllib.parse import urlsplit
 import json
+import math
 import os
 from pathlib import Path
 import shlex
@@ -15,7 +17,7 @@ import time
 import uuid
 
 from runner_cli import add_common_arguments, add_android_arguments, normalize
-from profile_contract import (resolve_profile, validate_capability,
+from profile_contract import (resolve_profile, validate_capability, validate_android_legacy,
                               validate_native_connection as validate_connection,
                               write_resolution)
 
@@ -24,6 +26,70 @@ PROJECT = ROOT / 'android/ft-perf-test-app'
 PACKAGE = 'com.ft.perftest'
 REMOTE = f'/sdcard/Android/data/{PACKAGE}/files/ft-perf'
 DEFAULT = ROOT / 'android/configs/native-default.json'
+
+
+def suite_profiles(args, profile):
+    """Android suite mappings use only inputs implemented by the current host."""
+    variants = {}
+    fields = {}
+
+    def variant(name, modules=None, **sdk):
+        value = copy.deepcopy(profile)
+        if modules is not None:
+            value['modules'] = modules
+        value['sdk_config'].update(sdk)
+        validate_android_legacy(value)
+        variants[name] = value
+        sampling = {'log_sample_rate': 'sampling.log_percent',
+                    'trace_sample_rate': 'sampling.trace_percent'}
+        fields[name] = ([f'extensions.android.modules.{key}' for key in modules]
+                        if modules is not None else []) + [
+                            sampling.get(key, 'extensions.android.sdk_config.' + key) for key in sdk]
+
+    if args.suite == 'core':
+        variant('core')
+    elif args.suite == 'modules':
+        for name, log, rum, trace, replay in [('log', True, False, False, False),
+                                             ('rum-trace', False, True, True, False),
+                                             ('log-rum-trace', True, True, True, False),
+                                             ('full', True, True, True, True)]:
+            variant(name, modules=dict(log=log, rum=rum, trace=trace, replay=replay))
+    elif args.suite == 'sampling':
+        if args.log_sample_rate is not None or args.trace_sample_rate is not None:
+            raise ValueError('The sampling suite defines Log/Trace rates; omit --log-sample-rate and --trace-sample-rate')
+        for percent in (0, 10, 50, 100):
+            variant(f'sample-{percent}', log_sample_rate=percent, trace_sample_rate=percent)
+    elif args.suite == 'storage':
+        for enabled in (False, True):
+            variant(f'compression-{int(enabled)}', compress=enabled)
+        for page in (5, 10, 50):
+            variant(f'page-{page}', page_size=page)
+        for sleep in (0, 100, 500):
+            variant(f'sleep-{sleep}', sync_sleep_time_ms=sleep)
+        for name, enabled in (('sqlite', False), ('file', True)):
+            variant(f'datastore-{name}', enable_file_datastore=enabled)
+    else:
+        raise ValueError('Unsupported Android suite; choose core, modules, sampling or storage')
+    args.suite_fields = fields
+    return variants
+
+
+def validate_matrix_case(run, profile):
+    """Check host-observed request fields, without claiming SDK internal readback."""
+    expected = {('enable_session_replay' if key == 'replay' else 'enable_' + key): value
+                for key, value in profile['modules'].items()}
+    for key, value in profile['sdk_config'].items():
+        if key.endswith('_sample_rate'):
+            expected[key.replace('_sample_rate', '_sampling_rate')] = value / 100
+        else:
+            expected['use_file_datastore' if key == 'enable_file_datastore' else key] = value
+    observed = run.get('config', {})
+    for key, value in expected.items():
+        actual = observed.get(key)
+        matches = (type(actual) in (float, int) and math.isclose(actual, value, abs_tol=1e-7)
+                   if type(value) is float else type(actual) is type(value) and actual == value)
+        if not matches:
+            raise RuntimeError(f'Android host configuration differs from the matrix profile: {key}')
 
 
 def profile_for(args):
@@ -379,14 +445,16 @@ def main(argv=None):
         parser.error('--recover-uploads requires upload recovery mode')
     if args.platform != 'android' or args.framework != 'native':
         parser.error('Expected android/native')
-    if args.mode not in ('single', 'compare', 'compatibility', 'recover-uploads'):
-        parser.error('Android currently supports single, compare and compatibility; matrix/network are not implemented')
+    if args.mode not in ('single', 'compare', 'matrix', 'compatibility', 'recover-uploads'):
+        parser.error('Android supports single, compare, matrix and compatibility; network is not implemented')
     if args.keep_app_open and (args.mode != 'single' or args.preflight):
         parser.error('--keep-app-open requires an executed single run')
     if args.fresh_install:
         parser.error('Android history-backed fresh installation is not implemented; caches are preserved')
-    if not args.device:
+    if not args.device and not args.plan_only:
         parser.error('Android requires an explicit --device serial from adb devices')
+    if args.preflight and args.mode == 'matrix':
+        parser.error('--preflight checks one installed APK; use --mode matrix --plan-only to inspect a suite')
     if args.preflight and (args.app or args.mode == 'recover-uploads'):
         parser.error('--preflight checks the installed APK; do not combine it with --app or upload recovery')
     try:
@@ -395,22 +463,32 @@ def main(argv=None):
             with device_lock(args.device):
                 return recover_uploads(args)
         profile, resolution = resolve_profile(args)
-        validate_connection(profile, os.environ)
+        variants = suite_profiles(args, profile) if args.mode == 'matrix' else None
+        args.resolution = resolution
+        if args.mode in ('compare', 'matrix'):
+            args.output = args.output or ROOT / 'perf-results/android' / (args.mode + '-' + str(uuid.uuid4()))
+            if (args.output / 'matrix.json').exists():
+                raise ValueError('Output already contains a matrix; choose a new --output')
+        if args.plan_only:
+            from preserved_compare import execute_compare
+            return execute_compare(args, profile, run_case, profile_variants=variants)
+        for value in variants.values() if variants is not None else (profile,):
+            validate_connection(value, os.environ)
         if args.app and (not args.app.is_file() or args.app.suffix != '.apk'):
             parser.error('--app must be an existing APK')
         if args.preflight:
             print(json.dumps(preflight(args), indent=2))
             return 0
         check_target(args)
-        args.resolution = resolution
         with device_lock(args.device):
             if args.app:
                 prepare_previous_uploads(args)
                 adb(args.device, 'install', '-r', str(args.app.resolve()), timeout=120)
-            if args.mode == 'compare':
+            if args.mode in ('compare', 'matrix'):
                 from preserved_compare import execute_compare
-                args.output = args.output or ROOT / 'perf-results/android' / ('compare-' + str(uuid.uuid4()))
                 return execute_compare(args, profile, run_case,
+                                       profile_variants=variants,
+                                       validate_case=validate_matrix_case if variants is not None else None,
                                        fixture_context=lambda path: device_fixture(args.device, path,
                                            'browsing_v4' if profile.get('scenario_workload', {}).get('kind') == 'browsing_v5'
                                            else profile.get('scenario_workload', {}).get('kind', 'legacy')))

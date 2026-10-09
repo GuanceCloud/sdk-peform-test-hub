@@ -10,10 +10,11 @@
       "execution_modes": [
         "single",
         "compare",
+        "matrix",
         "compatibility"
       ],
-      "plan_modes": [],
-      "suites": [],
+      "plan_modes": ["matrix"],
+      "suites": ["core", "modules", "sampling", "storage"],
       "fresh_install": false,
       "performance_acceptance": "pending",
       "thread_count": {
@@ -66,7 +67,8 @@
     ]
   },
   "limitations": [
-    "Host compare uses one device and fresh processes with retained SDK storage; queue settlement permits exploratory continuation, not strict cache isolation. Android runtime validation is pending.",
+    "Host compare/matrix uses one device and fresh processes with retained SDK storage; queue settlement permits exploratory continuation, not strict cache isolation. Android matrix runtime validation is pending.",
+    "The sampling suite varies only Log/Trace percentages; RUM and Replay sampling retain host-fixed values. Storage suites vary compression, page size, sync sleep and file/SQLite datastore only; privacy and SDK cache-limit adapters are not implemented.",
     "SDK HTTP body diagnostics do not confirm whole-run ingestion or include every transport byte."
   ]
 }

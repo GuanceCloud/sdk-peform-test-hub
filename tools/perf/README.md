@@ -290,6 +290,21 @@ Cocos currently supports matrix planning only. `compatibility` and `network` sel
 appropriate profile and runtime endpoints. Neither compare nor core means all
 functional checks or all suites.
 
+Native Android `matrix` reuses the preserved-process scheduler for sequential
+configuration suites: `core`, `modules`, `sampling` and `storage`. It supports
+both execution on one explicitly selected existing device/emulator and device-free
+`--plan-only`. Every variant has matched Light/Medium baseline pairs in each
+repetition. Generated profiles and resolved per-case overrides remain with the
+manifest; measurements use the same shared report model as compare. Output
+directories containing `matrix.json` are preserved and rejected for a new run;
+saved-plan execution/resume is not implemented. See the
+[Android suite mappings and commands](../../android/README.md#configuration-matrices).
+Android sampling sweeps Log/Trace only; RUM/Replay sampling remains fixed by its
+host. Storage varies only supported compression, page size, sync sleep and
+datastore switches. Unsupported suites, conflicting sampling CLI overrides and
+browsing matrix profiles fail before device access. Planning is not measurement
+evidence, and preserved storage does not establish strict isolated overhead.
+
 Target must not change the requested test content. Capability differences must
 be validated explicitly, never silently mapped to another mode. Suite catalogs
 and profile schemas can differ by framework; the parameter names, units and
@@ -313,7 +328,7 @@ active-use proxy and a sustained stress preset, not production event-rate eviden
 | Platform/framework | Shared entry point |
 | --- | --- |
 | iOS/native | Single/compatibility/network on both targets; simulator compare with retained storage; physical compare and matrix execution gated on delivery confirmation |
-| Android/native | Single/compatibility; one-device compare and same-process upload-only recovery; matrix/network/fresh-install pending |
+| Android/native | Single/compatibility; one-device compare/matrix, device-free matrix planning and same-process upload-only recovery; network/fresh-install pending |
 | iOS/Cocos | Single/compare on physical devices and existing booted simulators; shared preserved-process scheduling; optional verified iOS gate; matrix planning |
 | Android/Cocos | Single/compare on physical devices and existing emulators; shared preserved-process scheduling; optional verified iOS gate; matrix planning |
 | iOS or Android/Unity, Flutter | Reserved framework names; adapters pending |

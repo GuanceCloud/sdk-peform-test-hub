@@ -30,14 +30,55 @@ def cocos_cases(work, tiers=('light', 'medium')):
             for tier in tiers for variant in ('baseline', 'sdk', 'replay')]
 
 
-def execute_compare(args, profile, run_case, fixture_context=None, case_factory=None):
+def matrix_cases(profiles, tiers=('light', 'medium')):
+    """Pair every suite variant with its own baseline in each repeat and tier."""
+    cases = []
+    for name, profile in profiles.items():
+        for case in paired_cases(profile['workload'], tiers):
+            prefix = '' if name == 'core' else name + '-'
+            case.update(matrix_case_id=prefix + case['matrix_case_id'], variant_id=name,
+                        case_id=prefix + case['matrix_case_id'].rsplit('-r', 1)[0],
+                        case_version=1, profile=f'profiles/{name}.json')
+            case['baseline_case_id'] = (None if case['scenario'] == 'baseline'
+                                       else cases[-1]['matrix_case_id'])
+            cases.append(case)
+    return cases
+
+
+def matrix_resolution(args, profile, case):
+    """Retain original request evidence and record each generated suite override."""
+    from profile_contract import canonical_from_legacy, leaves
+    evidence = copy.deepcopy(args.resolution)
+    resolved = evidence['resolved_config']
+    variant = canonical_from_legacy(profile, args.platform, args.framework)
+    for group in ('workload', 'sampling', 'extensions'):
+        before, after = leaves({group: resolved[group]}), leaves({group: variant[group]})
+        for field, value in after.items():
+            if value != before.get(field):
+                evidence['config_sources'][field] = 'suite_variant'
+        resolved[group] = variant[group]
+    for field in getattr(args, 'suite_fields', {}).get(case['variant_id'], ()):
+        evidence['config_sources'][field] = 'suite_variant'
+    resolved['workload']['baseline_rate_per_second'] = case['rate']
+    evidence['config_sources']['workload.baseline_rate_per_second'] = 'suite_case_rate'
+    evidence['invocation'].update(mode='single', parent_mode='matrix', scenario=case['scenario'],
+                                  suite=args.suite, variant_id=case['variant_id'],
+                                  matrix_case_id=case['matrix_case_id'], repetition=case['repetition'])
+    return evidence
+
+
+def execute_compare(args, profile, run_case, fixture_context=None, case_factory=None,
+                    profile_variants=None, validate_case=None):
     """Matched exploratory cases: fresh processes, settled queues, retained storage."""
     from generate_report import load_run, comparison
     from generate_matrix_report import summarize, render, run_statistics
+    plan_only = getattr(args, 'plan_only', False)
     if args.fresh_install:
         raise RuntimeError('Preserved comparison cannot delete SDK storage')
-    if not args.device or args.device == 'booted':
+    if not plan_only and (not args.device or args.device == 'booted'):
         raise RuntimeError('Comparison requires one resolved device identifier')
+    if profile_variants is not None and (args.mode != 'matrix' or not profile_variants):
+        raise ValueError('Suite variants require a nonempty matrix')
     selected_device = args.device
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -45,14 +86,25 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
     if manifest.exists():
         raise RuntimeError('Comparison output already contains a matrix; choose a new --output')
     tiers = tuple(getattr(args, 'tiers', None) or ('light', 'medium'))
-    cases = (case_factory or paired_cases)(profile['workload'], tiers)
+    cases = (matrix_cases(profile_variants, tiers) if profile_variants is not None else
+             (case_factory or paired_cases)(profile['workload'], tiers))
     (output / 'profiles').mkdir(exist_ok=True)
-    (output / 'profiles/core.json').write_text(json.dumps(profile, indent=2) + '\n')
-    matrix = {'schema_version': 1, 'platform': args.platform, 'suite': 'core', 'tiers': list(tiers),
+    profiles = ({f'profiles/{name}.json': value for name, value in profile_variants.items()}
+                if profile_variants is not None else {'profiles/core.json': profile})
+    for filename, value in profiles.items():
+        (output / filename).write_text(json.dumps(value, indent=2) + '\n')
+    matrix = {'schema_version': 1, 'platform': args.platform,
+              'suite': args.suite if profile_variants is not None else 'core', 'tiers': list(tiers),
               'simulator': args.target == 'simulator',
               'device_id': selected_device, 'target': args.target,
               'performance_eligible': False, 'isolation': 'settled_preserved_process_v1',
-              'status': 'running', 'cases': cases}
+              'status': 'planned' if plan_only else 'running', 'cases': cases}
+    if profile_variants is not None:
+        matrix.update(framework=args.framework, cooldown_seconds=profile['workload']['cooldown_seconds'],
+                      suite_version=1, case_order='variant_repeat_tier_baseline_sdk')
+        if getattr(args, 'resolution', None):
+            from profile_contract import write_resolution
+            write_resolution(output, args.resolution)
     if getattr(args, 'framework', 'native') == 'cocos':
         matrix.update(platform='cocos', native_platform=args.platform, framework='cocos')
     def save():
@@ -60,10 +112,16 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
         temporary.write_text(json.dumps(matrix, indent=2) + '\n')
         temporary.replace(manifest)
     def report():
-        paths = [Path(c['run_dir']) for c in cases if c.get('run_dir')]
+        paths = [Path(c['run_dir']) for c in cases if c.get('run_dir')
+                 and (profile_variants is None or c['status'] == 'completed')]
         links = {c['run_id']: c['baseline_run_id'] for c in cases if c.get('baseline_run_id') and c.get('run_id')}
+        excluded = ([{'path': str(manifest), 'run_id': c.get('run_id'),
+                      'matrix_case_id': c['matrix_case_id'], 'matrix_order': index,
+                      'case_status': c['status'], 'reason': c.get('reason', 'Case not executed')}
+                     for index, c in enumerate(cases) if c['status'] != 'completed']
+                    if profile_variants is not None else [])
         summary = summarize(paths, links, allowed_platforms=(matrix['platform'],),
-                            acceptance_policy='default')
+                            acceptance_policy='default', planned_excluded=excluded)
         if summary['runs']:
             (output / 'matrix_summary.json').write_text(json.dumps(summary, indent=2) + '\n')
             if summary['acceptance_input']:
@@ -71,6 +129,9 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
                     json.dumps(summary['acceptance_input']['profile'], indent=2) + '\n')
             (output / 'matrix_report.html').write_text(render(summary, paths, lang='zh'))
     save()
+    if plan_only:
+        print(manifest)
+        return 0
     baseline = None
     replay_control = None
     seen = set()
@@ -84,6 +145,9 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
             child.baseline_rate = case['rate']
             if 'replay_enabled' in case:
                 child.replay = case['replay_enabled']
+            case_profile = profiles[case['profile']]
+            if profile_variants is not None and getattr(args, 'resolution', None):
+                child.resolution = matrix_resolution(args, case_profile, case)
             child.output = output / 'runs'
             environment = {**os.environ, **fixture, 'FT_PERF_MATRIX_CASE_ID': case['matrix_case_id']}
             environment.pop('FT_PERF_BASELINE_RUN_ID', None)
@@ -101,7 +165,7 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
             try:
                 captured = io.StringIO()
                 with redirect_stdout(captured):
-                    code = run_case(child, profile, source_environment=environment)
+                    code = run_case(child, case_profile, source_environment=environment)
                 result = json.loads(captured.getvalue())
                 case.update(result)
                 pending_completed = (result.get('workload_status') == 'completed'
@@ -119,6 +183,8 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
                 if not statistics['valid']:
                     raise RuntimeError('Invalid measured case: ' + '; '.join(statistics['reasons']))
                 run = data['run']
+                if validate_case is not None:
+                    validate_case(run, case_profile)
                 case['run_id'] = run['run_id']
                 if not run.get('build_identity'):
                     raise RuntimeError('Case has no recorded build identity')

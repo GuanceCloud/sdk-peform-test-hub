@@ -131,7 +131,7 @@ class RunnerParityTests(unittest.TestCase):
             path = Path(temporary) / 'profile.json'
             path.write_text(json.dumps(profile))
             for extra in (['--profile', str(path)], ['--warmup-seconds', '61'],
-                          ['--mode', 'matrix'], ['--mode', 'network'],
+                          ['--mode', 'matrix', '--suite', 'privacy'], ['--mode', 'network'],
                           ['--fresh-install']):
                 with patch.object(android_runner, 'adb') as adb, patch('sys.stderr', new_callable=io.StringIO):
                     with self.assertRaises(SystemExit):

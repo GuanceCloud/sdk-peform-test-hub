@@ -217,8 +217,9 @@ and SDK medium, with a new App process for each case and the same installation
 and SDK storage. The shared scheduler links each SDK case to its same-load
 baseline and writes one `matrix_report.html`. It does not create virtual devices.
 The in-app/intent multi-scenario `all`, `stress`, and `compare` paths remain blocked;
-the host orchestrates separate `single` launches. Matrix/network and fresh-install
-remain unsupported. Physical-device repeated comparisons and the workload/evidence
+the host orchestrates separate `single` launches. Host `matrix` extends this
+scheduler to configuration suites; network and fresh-install remain unsupported.
+Physical-device repeated comparisons and the workload/evidence
 report view were verified on 2026-10-07 with SDK `1.7.6-alpha08`, SQLite and real
 compressed uploads, including three matched rounds at 3/s and 50/s. Both workload
 achievement and report evidence validity passed. This coverage does not certify
@@ -229,6 +230,68 @@ repetitions, 20/80 samples per second and two producer threads. Use
 `--repetitions 1` for the first complete workflow check. Compare workload HTTP uses a
 fixed localhost response exposed to the selected device through a temporary ADB
 reverse mapping. SDK endpoints continue to come from the supplied environment.
+
+### Configuration matrices
+
+Use `--mode matrix --suite <name>` to run multiple SDK configurations on the
+same explicitly selected existing device. Each variant and repetition gets a
+Light baseline/SDK pair and a Medium baseline/SDK pair. Cases run sequentially
+in fresh processes with retained SDK storage, using the existing upload policy
+and cooldown. These are exploratory configuration comparisons; no cache deletion
+or strict clean-storage acceptance is implied.
+
+| Suite | Android variants | Cases per repetition |
+| --- | --- | --- |
+| `core` | The resolved profile, unchanged | 4 |
+| `modules` | Log only; RUM + Trace; Log + RUM + Trace; all four including Replay | 16 |
+| `sampling` | Log and Trace percentages at 0, 10, 50 and 100 | 16 |
+| `storage` | Compression off/on; page sizes 5/10/50; sync sleep 0/100/500 ms; SQLite/file datastore | 40 |
+
+Suite variants change only their listed settings; remaining CLI/profile values
+are retained. The sampling suite does not vary Android's host-fixed RUM/Replay
+sampling and is not equivalent to iOS sampling across all four SDK groups.
+Do not combine `--suite sampling` with `--log-sample-rate` or
+`--trace-sample-rate`; conflicting overrides fail before device access.
+Android privacy, manual-flush and cache-limit suites are not implemented.
+Scripted browsing profiles currently support single/compare only and are rejected
+in matrix mode. `--tiers`, `--compare-replay` and fresh installation are unavailable
+in native matrix mode; use the supported module variants to include Replay.
+
+Generate a sampling plan from the repository root without ADB, an APK, endpoints,
+or a running device:
+
+```bash
+python3 tools/perf/run.py --platform android --framework native --target device \
+  --mode matrix --suite sampling --repetitions 3 --plan-only \
+  --output perf-results/android/matrix-sampling-plan
+```
+
+This writes `matrix.json`, generated profiles and the parent `resolved-config.json`;
+it prints the manifest path and produces no measurements or report. Execute with
+an explicitly selected serial and a new output directory:
+
+```bash
+python3 tools/perf/run.py --platform android --framework native --target device \
+  --device "$ANDROID_SERIAL" --mode matrix --suite sampling --repetitions 3 \
+  --output perf-results/android/matrix-sampling-run
+```
+
+Source the selected runtime environment first as described by the shared runner.
+An installed current test APK is required; optionally supply `--app <test.apk>`.
+Use `--target simulator` for an existing Android emulator. Start with `--suite core`
+and `--repetitions 1` when checking device readiness; a three-repeat sampling matrix
+contains 48 cases. The planner does not launch, create or clone devices.
+
+Plans and executions require separate output directories; an existing
+`matrix.json` is never overwritten. Executing/resuming a saved plan is not
+implemented. The manifest preserves variant, repetition, profile, case and
+baseline identities. Each child launch records its generated resolved configuration
+and sources; host-observed configuration must match the planned SDK/module settings.
+Unknown SDK readback remains unknown. Failures stop later launches and preserve
+raw evidence; a partial report is produced only for usable completed measurements.
+Reports use the shared normalization, pairing and HTML/Word calculations, with
+`matrix_report.html` and `matrix_summary.json` beside the original manifest.
+Runner tests use synthetic artifacts; physical-device matrix acceptance is pending.
 
 ### Scripted browsing and mixed-input workloads
 
