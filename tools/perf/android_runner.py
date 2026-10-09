@@ -412,8 +412,9 @@ def main(argv=None):
                 args.output = args.output or ROOT / 'perf-results/android' / ('compare-' + str(uuid.uuid4()))
                 return execute_compare(args, profile, run_case,
                                        fixture_context=lambda path: device_fixture(args.device, path,
-                                           profile.get('scenario_workload', {}).get('kind', 'legacy')))
-            if profile.get('scenario_workload', {}).get('kind') == 'browsing_v4':
+                                           'browsing_v4' if profile.get('scenario_workload', {}).get('kind') == 'browsing_v5'
+                                           else profile.get('scenario_workload', {}).get('kind', 'legacy')))
+            if profile.get('scenario_workload', {}).get('kind') in ('browsing_v4', 'browsing_v5'):
                 args.output = args.output or ROOT / 'perf-results/android' / ('browsing-' + str(uuid.uuid4()))
                 with device_fixture(args.device, args.output / 'http-workload.jsonl', 'browsing_v4') as fixture:
                     return run_case(args, profile, source_environment={**os.environ, **fixture})

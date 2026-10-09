@@ -242,11 +242,11 @@ def resolve_profile(args):
     if type(resolved['schema_version']) is not int or (resolved['schema_version'], resolved['platform'], resolved['framework']) != (VERSION, args.platform, args.framework):
         raise ValueError('Profile schema/platform/framework does not match the selected adapter')
     sources = {key: 'profile' if key in supplied else 'project_default' for key in leaves(resolved)}
-    if project == 'android':
-        kind = resolved['extensions']['android']['scenario_workload']['kind']
-        if kind not in ('legacy', 'browsing_v4'):
-            raise ValueError('Unknown Android scenario_workload.kind')
-        if kind == 'browsing_v4' and getattr(args, 'light_rate', None) is not None:
+    if project in ('android', 'ios'):
+        kind = resolved['extensions'][project]['scenario_workload']['kind']
+        if kind not in ('legacy', 'browsing_v4', 'browsing_v5'):
+            raise ValueError('Unknown native scenario_workload.kind')
+        if kind in ('browsing_v4', 'browsing_v5') and getattr(args, 'light_rate', None) is not None:
             raise ValueError('Browsing light uses a fixed business script; --light-rate is unsupported')
     for key, value in WORKLOAD_DEFAULTS.items():
         if 'workload.' + key not in supplied and resolved['workload'][key] == value:
@@ -303,7 +303,11 @@ def resolve_profile(args):
     legacy = legacy_from_canonical(resolved)
     if project == 'android':
         validate_android_legacy(legacy)
-        if legacy['scenario_workload']['kind'] == 'browsing_v4':
+    else:
+        from validate_configs import validate
+        validate(legacy)
+    if project in ('android', 'ios'):
+        if legacy['scenario_workload']['kind'] in ('browsing_v4', 'browsing_v5'):
             work = resolved['workload']
             if args.mode not in ('single', 'compare'):
                 raise ValueError('Browsing workloads support single and compare only')
@@ -313,9 +317,6 @@ def resolve_profile(args):
                 raise ValueError('Browsing requires complete 60-second cycles and warmup of 0 or 60 seconds')
             if args.scenario == 'baseline' and args.mode == 'single' and work['baseline_rate_per_second'] not in (1, work['medium_rate_per_second']):
                 raise ValueError('Browsing baseline must select light (1) or the configured medium rate')
-    else:
-        from validate_configs import validate
-        validate(legacy)
     if project == 'cocos' and legacy['engine']['scene'] == 'battle_3d':
         raise ValueError('battle_3d scene adapter is not implemented')
     args.baseline_rate = resolved['workload']['baseline_rate_per_second']

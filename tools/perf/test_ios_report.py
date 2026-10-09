@@ -220,6 +220,24 @@ int main(int argc, const char **argv) { @autoreleasepool {
         self.assertIn('N/A', chart)
         self.assertIn('excludes Replay', chart)
 
+    def test_native_browsing_report_shows_input_budgets_and_derived_target(self):
+        from test_browsing_workload import event
+        source = event(); source['workload_budgets']['images']['completed'] = 1
+        source['workload_budgets']['errors'] = {'planned': 0, 'completed': 0}
+        text = self.render(groups=[{'scenario': 'sdk_light', 'tier': 'light', 'rate': .5,
+                                   'actual_rate': .5, 'throughput_ratio': .5}],
+                           cases=[{'case_id': 'light', 'scenario': 'sdk_light', 'rate': 1,
+                                   'target_rate': .5, 'status': 'completed',
+                                   'workload_budgets': source['workload_budgets']}])
+        budgets = text.split('<h3>Scripted inputs: completed / planned</h3>', 1)[1].split('<h3>', 1)[0]
+        for count in ('30 / 30', '23 / 23', '13 / 13', '3 / 3', '8 / 8', '1 / 2', '0 / 0'):
+            self.assertIn(count, budgets)
+        self.assertIn('Errors', budgets)
+        cases = text.split('<h3>Configuration Overview</h3>', 1)[1].split('Main charts', 1)[0]
+        self.assertIn('<td>0.5</td>', cases)
+        historical = self.render(cases=[{'case_id': 'old', 'scenario': 'baseline', 'rate': 20}])
+        self.assertIn('<td>20</td>', historical)
+
     def test_native_assessment_uses_the_shared_verdict_and_rules(self):
         from portable_report_core import report_status, report_assessment
         source = json.loads((ROOT / 'tools/perf/fixtures/acceptance_rules.json').read_text())['input']

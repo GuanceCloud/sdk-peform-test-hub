@@ -21,7 +21,7 @@
         "max": 8
       },
       "comparison_isolation": "settled_preserved_process_v1",
-      "workloads": ["legacy", "browsing_v4"],
+      "workloads": ["legacy", "browsing_v4", "browsing_v5"],
       "browsing_workload": {
         "execution_modes": ["single", "compare"],
         "light_rate_override": false,

@@ -1,0 +1,31 @@
+{
+  "schema_version": 2,
+  "platform": "ios",
+  "framework": "native",
+  "workload": {
+    "duration_seconds": 180,
+    "warmup_seconds": 60,
+    "cooldown_seconds": 15,
+    "repetitions": 3,
+    "baseline_rate_per_second": 1,
+    "light_rate_per_second": 1,
+    "medium_rate_per_second": 50,
+    "thread_count": 2
+  },
+  "sampling": {
+    "log_percent": 100,
+    "trace_percent": 100
+  },
+  "extensions": {
+    "ios": {
+      "scenario_workload": {
+        "kind": "browsing_v5"
+      },
+      "sdk_config": {
+        "FTSessionReplayConfig": {
+          "imagePrivacy": "FTImagePrivacyLevelMaskNone"
+        }
+      }
+    }
+  }
+}

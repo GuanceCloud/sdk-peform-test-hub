@@ -31,7 +31,21 @@
         "max": 8
       },
       "comparison_isolation": "fresh_install_per_case",
-      "simulator_comparison_isolation": "settled_preserved_process_v1"
+      "simulator_comparison_isolation": "settled_preserved_process_v1",
+      "workloads": [
+        "legacy",
+        "browsing_v4", "browsing_v5"
+      ],
+      "browsing_workload": {
+        "execution_modes": [
+          "single",
+          "compare"
+        ],
+        "light_rate_override": false,
+        "sample_unit": "planned_business_step",
+        "input_plan_id": "native-browsing-v5",
+        "http_fixture": "shared 4 KiB ordinary / 16 KiB network PNG; automatic loopback only on simulator; explicit controlled endpoint required on device"
+      }
     }
   },
   "sdk": {

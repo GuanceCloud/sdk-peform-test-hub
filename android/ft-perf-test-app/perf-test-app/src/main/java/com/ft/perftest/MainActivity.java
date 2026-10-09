@@ -408,7 +408,7 @@ public class MainActivity extends Activity {
             config.enableSdkDebugLog = sdkDebugLog.isChecked();
             config.compress = compress.isChecked();
             config.allowDestructive = destructive.isChecked();
-            config.workloadKind = browsing.isChecked() ? "browsing_v4" : "legacy";
+            config.workloadKind = browsing.isChecked() ? "browsing_v5" : "legacy";
             if (config.browsing()) config.warmupSeconds = 60;
             config.normalize();
             config.save(this);

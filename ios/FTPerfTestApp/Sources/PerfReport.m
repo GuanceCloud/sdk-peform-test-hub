@@ -291,12 +291,35 @@ static NSArray *ReadRows(NSURL *directory, NSDictionary *entry, NSString *name) 
     [html appendString:@"<h3>Configuration Overview</h3>"];
     [html appendString:Table(groups,@[@[@"chart_id",@"Chart ID"],@[@"scenario",@"Mode"],@[@"tier",@"Load tier"],@[@"rate",@"Target sample/s"],@[@"completed_runs",@"Completed runs"]])];
     [html appendFormat:@"<details><summary>Requested configuration</summary><pre>%@</pre></details>",JSON(result[@"configuration"])];
-    [html appendString:Table(result[@"cases"],@[@[@"case_id",@"Case"],@[@"scenario",@"Scenario"],@[@"rate",@"Target sample/s"],@[@"status",@"Recorded status"]])];
+    NSMutableArray *caseOverview=[NSMutableArray new];
+    for (NSDictionary *entry in result[@"cases"]) {
+        NSMutableDictionary *row=entry.mutableCopy;
+        if (!row[@"target_rate"]) row[@"target_rate"]=row[@"rate"] ?: NSNull.null;
+        [caseOverview addObject:row];
+    }
+    [html appendString:Table(caseOverview,@[@[@"case_id",@"Case"],@[@"scenario",@"Scenario"],@[@"target_rate",@"Target sample/s"],@[@"status",@"Recorded status"]])];
     [html appendString:@"<p class='muted'>Main charts show recorded scenarios in comparison order. Baseline uses light-load SDK-off runs when available; other baseline loads remain in the detail tables and matched-pair deltas.</p>"];
     html=performanceSection;
     [html appendString:@"<h3>Stress Evidence</h3>"];
     [html appendString:ChartGrid(charts[@"stress"],scenarios,NO)];
     [html appendString:Table(groups,@[@[@"chart_id",@"Chart ID"],@[@"sample_target_count",@"Planned",@1],@[@"sample_attempted_count",@"Issued",@1],@[@"sample_completed_count",@"Completed",@1],@[@"sample_failed_count",@"Failed",@1],@[@"sample_not_started_count",@"Not started",@1],@[@"sample_backpressure_count",@"Capacity rejected",@1],@[@"sample_inflight_count",@"In flight",@1],@[@"sample_inflight_peak",@"Peak in flight",@1],@[@"max_inflight_samples",@"In-flight limit",@1],@[@"issued_rate_per_second",@"Issued sample/s",@1],@[@"production_duration_ms",@"Production ms",@1]])];
+    NSMutableArray *budgetRows=[NSMutableArray new];
+    NSArray *budgetKeys=@[@"steps",@"logs",@"actions",@"views",@"scrolls",@"http",@"images"];
+    for (NSDictionary *entry in result[@"cases"]) if (entry[@"workload_budgets"][@"errors"]) { budgetKeys=[budgetKeys arrayByAddingObject:@"errors"]; break; }
+    for (NSDictionary *entry in result[@"cases"]) if (entry[@"workload_budgets"]) {
+        NSMutableDictionary *row=[@{@"case_id":entry[@"case_id"]} mutableCopy];
+        for (NSString *key in budgetKeys) {
+            NSDictionary *fact=entry[@"workload_budgets"][key];
+            row[key]=fact[@"completed"] && fact[@"planned"] ? [NSString stringWithFormat:@"%@ / %@",fact[@"completed"],fact[@"planned"]] : @"N/A";
+        }
+        [budgetRows addObject:row];
+    }
+    if (budgetRows.count) {
+        [html appendString:@"<h3>Scripted inputs: completed / planned</h3><p class='muted'>Completion is bounded by every input budget, including decoded and displayed images.</p>"];
+        NSMutableArray *columns=[@[@[@"case_id",@"Case"]] mutableCopy];
+        for (NSString *key in budgetKeys) [columns addObject:@[key,key.capitalizedString]];
+        [html appendString:Table(budgetRows,columns)];
+    }
     [html appendString:@"<h3>Resource Evidence</h3><h3>Scenario Comparison</h3>"];
     [html appendString:ChartGrid(charts[@"resources"],scenarios,NO)];
     html=comparisonsSection;

@@ -220,7 +220,7 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def workload_fixture(output, kind='legacy'):
+def workload_fixture(output, kind='legacy', *, host='127.0.0.1', port=0):
     """Serve fixed workload bytes only; never replace the user's SDK endpoint."""
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -236,11 +236,11 @@ def workload_fixture(output, kind='legacy'):
         WorkloadFixture.browsing = True
         WorkloadFixture.image_revision = 1 if kind == 'browsing_v1' else 2
     server_type = BrowsingHTTPServer if WorkloadFixture.browsing else ThreadingHTTPServer
-    server = server_type(('127.0.0.1', 0), WorkloadFixture)
+    server = server_type((host, port), WorkloadFixture)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield {'FT_PERF_HTTP_URL': f'http://127.0.0.1:{server.server_port}/workload',
+        yield {'FT_PERF_HTTP_URL': f'http://{host}:{server.server_port}/workload',
                'FT_PERF_HTTP_WORKLOAD_ID': {'browsing_v1': 'local-browsing-32k-images-v1',
                                             'browsing_v2': 'local-browsing-32k-16k-images-v2',
                                             'browsing_v3': 'local-browsing-4k-16k-images-v3',
@@ -254,12 +254,28 @@ def workload_fixture(output, kind='legacy'):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8767)
+    parser.add_argument('--host', default='127.0.0.1')
+    parser.add_argument('--kind', choices=('legacy', 'browsing_v4'), default='legacy')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    if args.kind == 'browsing_v4':
+        try:
+            with workload_fixture(args.output, args.kind, host=args.host, port=args.port) as environment:
+                print(json.dumps(environment), flush=True)
+                threading.Event().wait()
+        except KeyboardInterrupt:
+            pass
+        return
     Fixture.output = args.output
-    print(f'HTTP fixture listening on 127.0.0.1:{args.port}; 512-byte /workload', flush=True)
-    ThreadingHTTPServer(('127.0.0.1', args.port), Fixture).serve_forever()
+    print(f'HTTP fixture listening on {args.host}:{args.port}; 512-byte /workload', flush=True)
+    server = ThreadingHTTPServer((args.host, args.port), Fixture)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
 
 
 if __name__ == '__main__':

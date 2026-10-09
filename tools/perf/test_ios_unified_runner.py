@@ -186,7 +186,8 @@ class UnifiedRunnerTests(unittest.TestCase):
                 if source.startswith('Documents/'):
                     destination.write_text(json.dumps({'launch_id': LAUNCH, 'run_id': identifier, 'status': 'completed'}))
                 else:
-                    destination.mkdir()
+                    # The transport copies into the collector's existing directory.
+                    destination.mkdir(exist_ok=True)
                     for name, value in {
                         'run.json': {'run_id': identifier, 'kind': 'comparison', 'platform': 'ios',
                                      'device': {'simulator': False}, 'build_type': 'release'},

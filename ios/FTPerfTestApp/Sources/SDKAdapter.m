@@ -100,6 +100,8 @@ static BOOL PerfSDKInitializedInProcess = NO;
 - (void)stopView { [FTExternalDataManager.sharedManager stopView]; }
 - (void)log:(NSDictionary *)tags { [FTSDKAgent.sharedInstance logging:@"Synthetic performance event" status:FTStatusInfo property:tags]; }
 - (void)action:(NSDictionary *)tags { [FTExternalDataManager.sharedManager addAction:@"PerfStressAction" actionType:@"stress" property:tags]; }
+- (void)logMessage:(NSString *)message tags:(NSDictionary *)tags { [FTSDKAgent.sharedInstance logging:message status:FTStatusInfo property:tags]; }
+- (void)action:(NSString *)name type:(NSString *)type tags:(NSDictionary *)tags { [FTExternalDataManager.sharedManager addAction:name actionType:type property:tags]; }
 - (void)error:(NSDictionary *)tags { [FTExternalDataManager.sharedManager addErrorWithType:@"synthetic" message:@"Synthetic mixed error" stack:@"No crash triggered" property:tags]; }
 - (NSDictionary *)traceHeaders:(NSURL *)url key:(NSString *)key { return [FTExternalDataManager.sharedManager getTraceHeaderWithKey:key url:url] ?: @{}; }
 - (void)startResource:(NSString *)key { [FTExternalDataManager.sharedManager startResourceWithKey:key]; }

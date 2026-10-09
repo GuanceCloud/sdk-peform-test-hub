@@ -160,7 +160,7 @@ class BrowsingWorkloadTests(unittest.TestCase):
         profile = ROOT / 'android/configs/native-browsing.json'
         base = ['--profile', str(profile), '--mode', 'compare']
         host, evidence = resolve_profile(arguments('android', base, platform='android'))
-        self.assertEqual(host['scenario_workload']['kind'], 'browsing_v4')
+        self.assertEqual(host['scenario_workload']['kind'], 'browsing_v5')
         self.assertEqual(host['workload']['medium_rate_per_second'], 50)
         self.assertEqual(evidence['resolved_config']['workload']['warmup_seconds'], 60)
         for extra in (['--light-rate', '3'], ['--duration-seconds', '61'], ['--warmup-seconds', '10'], ['--medium-rate', '1']):
@@ -207,6 +207,20 @@ class BrowsingWorkloadTests(unittest.TestCase):
             self.assertEqual(redact({'unique_body': 'private payload'}), {'unique_body': '[redacted]'})
             self.assertEqual(matrix['groups'][0]['metrics']['budget_images_completed']['median'], 1)
             self.assertIn('Browsing workload budgets', render(matrix, [path]))
+            run = json.loads((path / 'run.json').read_text())
+            run['measurement_contract']['workload_revision'] = 'android-native-browsing-v5'
+            run['workload_definition']['implementation_id'] = 'android-native-browsing-v5'
+            (path / 'run.json').write_text(json.dumps(run))
+            source['workload_revision'] = 'android-native-browsing-v5'
+            source['workload_budgets']['errors'] = dict(planned=0, completed=0)
+            (path / 'stress.jsonl').write_text(json.dumps(source) + '\n')
+            single, matrix, word = generate(path), summarize([path]), build_analysis([path])
+            self.assertEqual(single['throughput_provenance'][0]['throughput_ratio'], .5)
+            for report in (matrix, word):
+                self.assertEqual(report['runs'][0]['metrics']['throughput_ratio'], .5)
+                self.assertEqual(report['runs'][0]['metrics']['budget_errors_completed'], 0)
+                self.assertEqual(report['runs'][0]['metrics']['budget_errors_planned'], 0)
+            self.assertIn('Errors', render(matrix, [path]))
         finally: fixture.tearDown()
 
 

@@ -106,13 +106,18 @@ one producer must explicitly select 1 in their profiles and reject a request for
 Do not reinterpret threads as tasks or per-thread rates, or silently reduce them.
 
 Versioned scripted workloads may explicitly declare rate inputs unsupported.
-The Android `browsing_v4` profile reserves the legacy light value `1` only for
-tier selection; it does not mean one completed business step per second. Reject
+The Android and iOS native `browsing_v4`/`browsing_v5` profiles reserve the legacy light value
+`1` only for tier selection; it does not mean one completed business step per second. Reject
 explicit `--light-rate` overrides before device operations. Its measured plan
 contains 30 meaningful steps per 60-second cycle, each with one HTTP request;
 two requests load images in place of ordinary response bodies. Idle ticks are not samples.
 Record the plan count, duration, budget and actual completion. Medium retains
 the common total mixed-samples/second meaning, defaulting to 50 in that profile.
+Medium v5 replaces synthetic Actions with safe Error inputs at up to 1% of
+mixed slots (30 Errors/minute at 50 samples/s); business Actions remain intact.
+Record an Error budget, including zero for Light. Error inputs are distinct from
+execution failures. SDK wire bytes are not guaranteed equal across event types.
+Keep historical v4 definitions unchanged and reject mismatched baseline revisions.
 Reports derive scripted target rates from the versioned plan, never the reserved
 legacy light value. Baselines select the same script and tier as their SDK run.
 

@@ -5,6 +5,7 @@
 #import "PerfSettingsViewController.h"
 #import "PerfComparison.h"
 #import "PerfHistoryViewController.h"
+#import "PerfBrowsingSceneView.h"
 
 @interface PerfViewController : UIViewController
 @property PerfConfig *config;
@@ -30,6 +31,7 @@
 @property NSString *mode;
 @property NSInteger generation;
 @property NSNumber *launchBaselineRate;
+@property PerfBrowsingSceneView *browsingView;
 @end
 
 @implementation PerfViewController
@@ -111,6 +113,7 @@
     UIStackView *extras = [self card:stack];
     self.specialButton = [self button:@"UI and network checks" action:@selector(specialTests) filled:NO]; [extras addArrangedSubview:self.specialButton];
     UILabel *note = [self label:@"Open Test settings to adjust parameters or import a custom JSON profile." style:UIFontTextStyleFootnote]; note.textColor = UIColor.secondaryLabelColor; [extras addArrangedSubview:note];
+    self.browsingView=[PerfBrowsingSceneView new]; self.browsingView.hidden=YES; [animationPanel addArrangedSubview:self.browsingView];
     self.sceneTitle = [self label:@"Same animation for baseline and SDK runs" style:UIFontTextStyleCaption1]; self.sceneTitle.textColor = UIColor.secondaryLabelColor; [animationPanel addArrangedSubview:self.sceneTitle];
     UIView *scene = [UIView new]; scene.backgroundColor = UIColor.tertiarySystemFillColor; scene.layer.cornerRadius = 16; [scene.heightAnchor constraintEqualToConstant:64].active = YES; [animationPanel addArrangedSubview:scene];
     self.movingView = [[UIView alloc] initWithFrame:CGRectMake(12, 16, 32, 32)]; self.movingView.backgroundColor = UIColor.systemBlueColor; self.movingView.layer.cornerRadius = 9; [scene addSubview:self.movingView];
@@ -176,10 +179,16 @@
     [self.baselineTier setTitle:[NSString stringWithFormat:@"%@/s",work[@"light_rate_per_second"]] forSegmentAtIndex:0];
     [self.baselineTier setTitle:[NSString stringWithFormat:@"%@/s",work[@"medium_rate_per_second"]] forSegmentAtIndex:1];
     if (self.launchBaselineRate) [self.baselineTier setTitle:[NSString stringWithFormat:@"%@/s",self.launchBaselineRate] forSegmentAtIndex:0];
+    if(self.config.browsing) {
+        [self.baselineTier setTitle:@"Light · 30 steps/min" forSegmentAtIndex:0];
+        [self.baselineTier setTitle:[NSString stringWithFormat:@"Medium · %@/s",work[@"medium_rate_per_second"]] forSegmentAtIndex:1];
+        if(self.launchBaselineRate) self.baselineTier.selectedSegmentIndex=self.launchBaselineRate.integerValue==[work[@"medium_rate_per_second"] integerValue] ? 1 : 0;
+    }
     BOOL full = self.runMode.selectedSegmentIndex == 1 && [self.mode isEqual:@"performance"];
     self.scenario.hidden = full; self.runMode.hidden = ![self.mode isEqual:@"performance"];
     self.baselineTier.hidden = full || self.scenario.selectedSegmentIndex != 0 || ![self.mode isEqual:@"performance"];
     self.configSummary.text = [NSString stringWithFormat:@"%@ s duration · %@ s warmup\nThreads: %@",work[@"duration_seconds"],work[@"warmup_seconds"],work[@"thread_count"]];
+    if(self.config.browsing) self.configSummary.text=[self.configSummary.text stringByAppendingString:@"\nLight: 30 HTTP/min · 4 KiB bodies · 2 × 16 KiB images"];
     NSMutableArray *modules = [NSMutableArray new]; for (NSString *key in @[@"log",@"rum",@"trace",@"replay"]) if ([self.config.modules[key] boolValue]) [modules addObject:@{@"log":@"Log",@"rum":@"RUM",@"trace":@"Trace",@"replay":@"Replay"}[key]];
     NSString *kind = [self.mode isEqual:@"network"] ? @"Network check" : [self.mode isEqual:@"compatibility"] ? @"UI compatibility check" : @"Performance test";
     self.moduleSummary.text = [NSString stringWithFormat:@"%@\n%@",kind,self.scenario.selectedSegmentIndex == 0 && [self.mode isEqual:@"performance"] ? @"SDK off · matched workload" : [modules componentsJoinedByString:@" · "]];
@@ -261,7 +270,9 @@
         NSInteger rate = [self.config.workload[self.baselineTier.selectedSegmentIndex == 0 ? @"light_rate_per_second" : @"medium_rate_per_second"] integerValue];
         if (self.launchBaselineRate) rate = self.launchBaselineRate.integerValue;
         if (rate < 1 || rate > 500) { [self startError:@"Baseline rate must be 1–500 samples/s."]; return; }
+        self.browsingView.hidden=!self.config.browsing; [self.browsingView reset];
         self.runner = [PerfRunner new]; self.runner.progress = update;
+        self.runner.browsingStep=^BOOL(PerfBrowsingStep *step,UIImage *image) { return [weakSelf.browsingView apply:step image:image]; };
         [self.runner start:self.config scenario:@[@"baseline",@"sdk_light",@"sdk_medium"][self.scenario.selectedSegmentIndex] baselineRate:rate]; self.activeStore = self.runner.store;
     }
     if (!self.activeStore) return;

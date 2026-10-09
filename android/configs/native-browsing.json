@@ -15,7 +15,7 @@
   "sampling": {"log_percent": 100, "trace_percent": 100},
   "extensions": {
     "android": {
-      "scenario_workload": {"kind": "browsing_v4"},
+      "scenario_workload": {"kind": "browsing_v5"},
       "modules": {"log": true, "rum": true, "trace": true, "replay": true},
       "sdk_config": {
         "auto_sync": true,

@@ -23,5 +23,6 @@
     "FTRumConfig": {"sampleRate": 100, "sessionOnErrorSampleRate": 0, "enableTraceUserView": false, "enableTraceUserAction": false, "enableTraceUserResource": false, "enableTrackAppCrash": true, "enableTrackAppANR": true, "enableTrackAppFreeze": false, "rumCacheLimitCount": 100000, "rumDiscardType": "FTRUMDiscard"},
     "FTTraceConfig": {"sampleRate": 100, "networkTraceType": "FTNetworkTraceTypeDDtrace", "enableAutoTrace": false, "enableLinkRumData": true},
     "FTSessionReplayConfig": {"sampleRate": 100, "sessionReplayOnErrorSampleRate": 0, "touchPrivacy": "FTTouchPrivacyLevelHide", "textAndInputPrivacy": "FTTextAndInputPrivacyLevelMaskAll", "imagePrivacy": "FTImagePrivacyLevelMaskAll", "enableSwiftUI": false, "externalRecorderMode": false}
-  }
+  },
+  "scenario_workload": {"kind": "legacy"}
 }

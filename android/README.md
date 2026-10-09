@@ -233,7 +233,7 @@ reverse mapping. SDK endpoints continue to come from the supplied environment.
 ### Scripted browsing and mixed-input workloads
 
 Use [native-browsing.json](configs/native-browsing.json) for the versioned
-`android-native-browsing-v4` workload. This is a synthetic active-browsing reference,
+`android-native-browsing-v5` workload. This is a synthetic active-browsing reference,
 not a measured production-user distribution. Native Android is implemented;
 this profile cannot be applied to native iOS or Cocos.
 
@@ -241,9 +241,9 @@ Both tiers execute the same 60-second list/detail/list UI script, including eigh
 scroll operations, thirteen business actions, three page entries and reading pauses.
 Light has 30 meaningful scheduled steps per cycle, producing 23 business logs
 and 30 HTTP requests, one per step. Two of those requests download and display network PNG
-images in real ImageViews. No synthetic errors are generated. Medium defaults
+images in real ImageViews. Light generates no synthetic errors. Medium defaults
 to **50 mixed samples/s total across producers**: each sample prepares a 256-byte
-log message, an Action and one HTTP request. Browsing actions/logs/requests occupy
+log message, an Action or Error and one HTTP request. Browsing actions/logs/requests occupy
 the corresponding mixed samples instead of adding another stream. Business and
 synthetic Actions are counted separately; Medium does not increase UI cadence.
 SDK module switches do not remove business HTTP or image work from either baseline.
@@ -252,6 +252,12 @@ script explicitly emits those calls; automatic HTTP resource/Trace collection re
 
 Light downloads 28 ordinary responses and two images per minute: 147,456
 HTTP response-body bytes (144 KiB), excluding protocol overhead and SDK uploads.
+Medium v5 replaces at most one synthetic Action per 100 samples with a manual
+RUM Error, preserving business Actions. At 50 samples/s this is 2,970 Actions +
+30 Errors/minute (13 business + 2,957 synthetic Actions). Synthetic Errors are
+inputs, not failed samples or crashes. Log/HTTP counts and response bytes remain
+unchanged. Historical v4 profiles retain their error-free mix.
+
 Medium retains 3,000 total requests/minute, including two images; the browsing
 requests are embedded in that total.
 
@@ -315,10 +321,10 @@ Actions are separate from SDK generated/uploaded events. HTML and Word share
 the same normalized calculations, budgets, medians, ranges and baseline checks.
 Network image hashes remain in raw and companion JSON evidence. Historical
 exports (including browsing v1/v2/v3) and the existing 20/80 and 3/50 mixed-input
-profiles remain readable. Saved browsing UI selections upgrade to v4; automated
+profiles remain readable. Saved v1/v2/v3 browsing UI selections upgrade to v4; automated
 requests for v1/v2/v3 are rejected instead of silently changing their workload. New
-run definitions record `android-native-browsing-v4`, the distinct ordinary/image
-response budgets and the v4 fixture identity, preventing pairing with v1/v2/v3 inputs.
+run definitions record `android-native-browsing-v5`, the distinct ordinary/image
+response budgets and the v4 fixture identity, preventing pairing with earlier input revisions.
 
 Implementation validation is offline build/unit/fixture/report validation;
 physical-device execution, Replay asset uploads and thermal stability require

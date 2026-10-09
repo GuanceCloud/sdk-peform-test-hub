@@ -4,7 +4,7 @@ from measurement_contract import finite, duration_metrics, duration_statistics
 
 GAME_FIELDS = ('game_move_count', 'game_fire_count', 'game_hit_count', 'game_round_start_count', 'game_round_complete_count')
 
-EVENT_FIELDS = GAME_FIELDS + ('business_action_count', 'synthetic_action_count', 'network_image_displayed_count', 'schedule_late_count', 'schedule_delay_max_ms',
+EVENT_FIELDS = GAME_FIELDS + ('business_action_count', 'synthetic_action_count', 'synthetic_error_count', 'network_image_displayed_count', 'schedule_late_count', 'schedule_delay_max_ms',
                 'log_count', 'rum_action_count', 'rum_resource_count', 'rum_error_count',
                 'http_success_count', 'http_failure_count', 'http_response_body_bytes',
                 'uploaded_count',
@@ -146,7 +146,8 @@ def browsing_budget_table(rows):
     budgets = [{'label': row['label'], 'operation': key,
                 'planned': row.get(f'budget_{key}_planned'), 'completed': row.get(f'budget_{key}_completed')}
                for row in rows if row.get('budget_steps_planned') is not None
-               for key in ('steps', 'logs', 'actions', 'views', 'scrolls', 'http', 'images')]
+               for key in ('steps', 'logs', 'actions', 'views', 'scrolls', 'http', 'images', 'errors')
+               if key != 'errors' or row.get('budget_errors_planned') is not None]
     return ('<h4>Browsing workload budgets</h4><p class="muted">Business and synthetic inputs are separate from SDK uploads. '
             'Light counts meaningful scripted steps, excluding idle time. Medium counts mixed samples across all producers; '
             'its browsing requests replace mixed requests. Load achievement uses the lowest completion ratio across budgets '

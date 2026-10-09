@@ -46,10 +46,11 @@ def number(value):
 METRIC_LABELS = {
     **{f'budget_{key}_{field}': (f'{key} {field}', f'{label} {"计划" if field == "planned" else "完成"}', 'count', 1)
        for key, label in [('steps', '业务步骤'), ('logs', '日志输入'), ('actions', 'Action 输入'), ('views', '页面进入'),
-                          ('scrolls', '滚动'), ('http', 'HTTP 请求'), ('images', '网络图片显示')]
+                          ('scrolls', '滚动'), ('http', 'HTTP 请求'), ('images', '网络图片显示'), ('errors', 'Error 输入')]
        for field in ('planned', 'completed')},
     'business_action_count': ('Business actions', '业务 Action', 'count', 1),
     'synthetic_action_count': ('Synthetic actions', '合成 Action', 'count', 1),
+    'synthetic_error_count': ('Synthetic errors', '合成 Error 输入', 'count', 1),
     'network_image_displayed_count': ('Network images displayed', '网络图片显示', 'count', 1),
     'schedule_late_count': ('Expired slots skipped', '过期调度跳过', 'count', 1),
     'schedule_delay_max_ms': ('Maximum scheduling delay', '最大调度延迟', 'ms', 1),
@@ -780,6 +781,8 @@ def render_docx(analysis, output, lang='en'):
                 'Light 仅统计有业务内容的脚本步骤，不计空闲 tick。Medium 的浏览请求替换混合请求，保持总目标速率。负载达成取各预算完成比例与计入尾部时间的步骤速率比例中的最低值。图片显示不能证明 Replay 图片上传。'))
             keys = [f'budget_{key}_{field}' for key in ('steps', 'logs', 'actions', 'views', 'scrolls', 'http', 'images')
                     for field in ('planned', 'completed')]
+            if 'budget_errors_planned' in group['metrics']:
+                keys += ['budget_errors_planned', 'budget_errors_completed']
             keys += ['business_action_count', 'synthetic_action_count', 'network_image_displayed_count', 'schedule_late_count', 'schedule_delay_max_ms']
             add_table(doc, headers, [metric_row(key, group['metrics'].get(key, {}), lang) for key in keys], [6.1, 2, 2.7, 5.3, 1.3])
         capture('correctness')

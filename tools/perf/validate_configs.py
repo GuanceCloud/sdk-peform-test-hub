@@ -56,6 +56,13 @@ def validate(config):
     require(config['measurement']['physical_device_required'] is True, 'physical device required')
     sdk = config['sdk_config']
     if config['platform'] == 'ios':
+        scenario = config.get('scenario_workload', {'kind': 'legacy'})
+        require(scenario in ({'kind': 'legacy'}, {'kind': 'browsing_v4'}, {'kind': 'browsing_v5'}), 'unsupported iOS workload')
+        if scenario['kind'] in ('browsing_v4', 'browsing_v5'):
+            require(workload['light_rate_per_second'] == 1 and workload['medium_rate_per_second'] >= 2,
+                    'Browsing light reserves rate=1; medium must be at least 2')
+            require(workload['duration_seconds'] % 60 == 0 and workload['warmup_seconds'] in (0, 60),
+                    'Browsing requires complete cycles and warmup 0 or 60')
         reference = json.loads((ROOT / 'ios/configs/native-default.json').read_text())
         require(config['sdk_reference_version'] == reference['sdk_reference_version'],
                 'profile SDK version must match the pinned native build')

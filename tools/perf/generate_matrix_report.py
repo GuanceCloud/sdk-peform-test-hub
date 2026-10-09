@@ -589,7 +589,7 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
 def workload_target(condition):
     definition = condition.get('workload_definition') or {}
     count, duration = definition.get('planned_sample_count'), definition.get('planned_duration_ms')
-    if definition.get('implementation_id') in ('android-native-browsing-v1', 'android-native-browsing-v2', 'android-native-browsing-v3', 'android-native-browsing-v4'):
+    if definition.get('implementation_id') in ('android-native-browsing-v1', 'android-native-browsing-v2', 'android-native-browsing-v3', 'android-native-browsing-v4', 'ios-native-browsing-v4', 'android-native-browsing-v5', 'ios-native-browsing-v5'):
         return count * 1000 / duration if numeric(count) and numeric(duration) and duration > 0 else None
     return (condition.get('config') or {}).get('rate_per_second')
 
@@ -598,7 +598,7 @@ def condition_label(condition):
     config = condition.get('config') or {}
     engine = condition.get('requested_engine') or {}
     label = f"{condition.get('platform')} / {condition.get('scenario')} / {workload_target(condition)} samples/s"
-    if (condition.get('workload_definition') or {}).get('implementation_id') in ('android-native-browsing-v1', 'android-native-browsing-v2', 'android-native-browsing-v3', 'android-native-browsing-v4'):
+    if (condition.get('workload_definition') or {}).get('implementation_id') in ('android-native-browsing-v1', 'android-native-browsing-v2', 'android-native-browsing-v3', 'android-native-browsing-v4', 'ios-native-browsing-v4', 'android-native-browsing-v5', 'ios-native-browsing-v5'):
         label += ' / scripted browsing' if condition['workload_definition'].get('tier') == 'light' else ' / mixed inputs with matched browsing'
     if condition.get('platform') == 'cocos':
         replay = (condition.get('sdk_config') or {}).get('replay') or {}

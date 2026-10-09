@@ -14,6 +14,8 @@
 - (void)stopView;
 - (void)log:(NSDictionary *)tags;
 - (void)action:(NSDictionary *)tags;
+- (void)logMessage:(NSString *)message tags:(NSDictionary *)tags;
+- (void)action:(NSString *)name type:(NSString *)type tags:(NSDictionary *)tags;
 - (void)error:(NSDictionary *)tags;
 - (NSDictionary *)traceHeaders:(NSURL *)url key:(NSString *)key;
 - (void)startResource:(NSString *)key;

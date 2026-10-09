@@ -22,6 +22,96 @@ See the [shared runner guide](../tools/perf/README.md),
 and [adoption record](../docs/adoption/ios-cocos-standard-adoption.md).
 The [Cocos guide](../cocos/README.md) describes the separate framework host.
 
+## Scripted Browsing And Mixed Inputs
+
+Select [native-browsing.json](configs/native-browsing.json) to use the same
+`native-browsing-v5` input plan as Android. The default measured duration is 180
+seconds, with 60 seconds of separate warmup, two producers, three comparison
+repetitions and 15 seconds of cooldown. Counts below are **per measured minute**;
+multiply by three for the default measured phase. Warmup is recorded separately.
+
+| Input | Light | Medium |
+| --- | ---: | ---: |
+| Scheduled samples | 30 business steps | 3,000 mixed samples (50/s total) |
+| Prepared Log messages, 256 ASCII bytes each | 23 | 3,000 |
+| Action inputs | 13 business actions | 13 business + 2,957 synthetic actions |
+| Synthetic Error inputs | 0 | 30 (replace synthetic Actions) |
+| Page entries / scrolls | 3 / 8 | 3 / 8 |
+| HTTP requests | 30 | 3,000 |
+| Ordinary response bodies, 4 KiB each | 28 | 2,998 |
+| Real PNG images, 128 × 64 and 16 KiB each | 2 | 2 |
+| Total HTTP response body bytes | 144 KiB | 12,024 KiB |
+
+Medium v5 replaces at most one synthetic Action per 100 samples with a safe
+manual RUM Error. At 50 samples/s this gives 2,970 Actions + 30 Errors per minute;
+Logs, HTTP requests, sample rate, UI cadence and response body bytes do not grow.
+Business Actions are protected; custom rates can produce fewer than 1% Errors.
+Synthetic Error inputs are recorded separately from execution failures and do not
+trigger crashes. Saved v4 profiles keep the historical error-free mix.
+
+Every Light step makes a request; image requests replace ordinary responses.
+Medium embeds the same business/UI cadence in the higher-rate mixed stream.
+The native moving marker remains visible and active. Log/Action input counts do
+not claim server delivery: SDK-off baselines prepare the same inputs, render the
+same views and perform the same HTTP requests without initializing the SDK.
+The iOS adapter uses its manual Log, RUM Action/View/Resource and Trace APIs;
+matching inputs do not imply identical SDK event counts or costs across platforms.
+
+The scheduler preserves planned slots, skips expired slots rather than issuing
+catch-up bursts, and records missing work. Reports derive Light's target from
+30 steps / 60 seconds; the legacy light value `1` selects the tier only.
+`--light-rate` is unsupported. Use complete 60-second measured cycles and warmup
+of either 0 or 60 seconds. Medium rate overrides retain total samples/s semantics.
+Baseline `--baseline-rate 1` selects Light; `--baseline-rate 50` selects the
+default Medium plan, or use the configured Medium rate after overriding it.
+
+For one existing booted simulator, the runner starts and closes the shared v4
+loopback fixture automatically. For example, after the build/environment setup
+below, run sequentially:
+
+```sh
+python3 tools/perf/run.py --platform ios --framework native --target simulator \
+  --device "$SIMULATOR_UDID" --app "$SIMULATOR_APP" \
+  --profile ios/configs/native-browsing.json --mode single --scenario sdk_light \
+  --output perf-results/ios/browsing-light
+
+python3 tools/perf/run.py --platform ios --framework native --target simulator \
+  --device "$SIMULATOR_UDID" --app "$SIMULATOR_APP" \
+  --profile ios/configs/native-browsing.json --mode compare \
+  --output perf-results/ios/browsing-comparison
+```
+
+The same simulator is reused; neither command boots or creates one. Preserved
+comparison pairs share the fixture identity, phase, cycle and page to reproduce
+the same input pixels. Each image within a run changes both content and decoded
+pixel hashes. The host disables URL caching, decodes and displays every accepted
+image, and records those facts in `network-images.jsonl`. The profile enables
+Replay image capture for synthetic images. Displayed images do not prove Replay
+asset upload or backend ingestion. Missing images reduce workload achievement
+even if the total sample count succeeds.
+
+For manual UI runs, use **Settings → Workload → Input plan → Scripted browsing · 1% mixed errors**
+and set **Connection → HTTP workload URL** to a reachable v4 fixture. Selecting
+the preset applies the same duration/rates and unmasked synthetic-image setting;
+saved legacy configurations remain readable. The preview appears above the moving
+marker during a browsing run. Configure the existing SDK collection endpoint
+separately.
+
+For a physical device or manual UI run, keep one fixture running on the Mac's
+actual device-reachable LAN address (replace the example address), then stop it
+with Ctrl-C after the run and its exports finish:
+
+```sh
+python3 tools/perf/http_fixture.py --kind browsing_v4 --host 192.168.1.10 \
+  --port 8767 --output perf-results/ios/manual-browsing/http-workload.jsonl
+```
+
+For physical CLI single runs, explicitly export `FT_PERF_HTTP_URL` with that
+`/workload` URL and `FT_PERF_HTTP_WORKLOAD_ID=local-browsing-4k-16k-images-v4`.
+An uncontrolled public URL cannot satisfy the fixed input contract. Physical
+comparison execution remains blocked by the existing SDK delivery boundary.
+The prior dated legacy simulator evidence does not validate this new workload.
+
 ## Supported Workflows
 
 | Operation | Simulator | Physical device |

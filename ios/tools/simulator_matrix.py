@@ -126,6 +126,10 @@ def execute_compare(args, profile):
     validate_app(args.app)
     args.device = resolve_device(args.device)
     with device_lock(args.device):
+        if profile.get('scenario_workload', {}).get('kind') in ('browsing_v4', 'browsing_v5'):
+            from http_fixture import workload_fixture
+            return execute_shared(args, profile, run_case,
+                                  fixture_context=lambda path: workload_fixture(path, 'browsing_v4'))
         return execute_shared(args, profile, run_case)
 
 

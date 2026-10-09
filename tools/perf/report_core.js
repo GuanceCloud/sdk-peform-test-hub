@@ -526,6 +526,8 @@ var FTPerfReportCore = (function () {
       if (event.load_basis === 'scripted_budget_v1') {
         var budgets = event.workload_budgets;
         var keys = ['steps', 'logs', 'actions', 'views', 'scrolls', 'http', 'images'];
+        var errorMix = /^(android|ios)-native-browsing-v5$/.test(event.workload_revision);
+        if (errorMix) keys.push('errors');
         if (!budgets || typeof budgets !== 'object' || Array.isArray(budgets) ||
             !finite(event.planned_duration_ms) || event.planned_duration_ms <= 0 ||
             source !== 'sample_completed_count') {
@@ -533,10 +535,10 @@ var FTPerfReportCore = (function () {
         } else {
           keys.forEach(function (key) {
             var fact = budgets[key];
-            if (!fact || !Number.isInteger(fact.planned) || fact.planned <= 0 ||
+            if (!fact || !Number.isInteger(fact.planned) || fact.planned < (key === 'errors' ? 0 : 1) ||
                 !Number.isInteger(fact.completed) || fact.completed < 0 || fact.completed > fact.planned) {
               budgetReason = 'Invalid or missing scripted workload budget: ' + key;
-            } else if (fact.planned > 0) budgetRatios[key] = fact.completed / fact.planned;
+            } else budgetRatios[key] = fact.planned > 0 ? fact.completed / fact.planned : 1;
           });
           if (!budgets.steps || budgets.steps.planned !== event.sample_target_count ||
               budgets.steps.completed !== count || budgets.steps.planned <= 0)

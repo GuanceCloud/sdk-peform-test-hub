@@ -49,7 +49,8 @@ class PerfConfig {
     int uploadSampleSeconds = 1, uploadEmptySamples = 3;
     String scenario = "all";
     String workloadKind = "legacy";
-    boolean browsing() { return "browsing_v4".equals(workloadKind); }
+    boolean browsing() { return "browsing_v4".equals(workloadKind) || "browsing_v5".equals(workloadKind); }
+    boolean mixedErrors() { return "browsing_v5".equals(workloadKind); }
 
     static PerfConfig load(Context context, Intent intent) {
         PerfConfig config = new PerfConfig();

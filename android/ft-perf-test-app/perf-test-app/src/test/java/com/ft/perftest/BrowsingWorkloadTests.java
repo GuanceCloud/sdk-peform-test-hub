@@ -5,6 +5,27 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.Assert.*;
 
 public class BrowsingWorkloadTests {
+    @Test public void mediumErrorsReplaceSyntheticActionsWithoutIncreasingInputCount() {
+        for (int rate : new int[]{2, 3, 7, 50, 101}) {
+            BrowsingWorkload plan = new BrowsingWorkload(180, true, rate, true);
+            int errors = 0, actions = 0, business = 0;
+            for (int i = 0; i < plan.size(); i++) {
+                BrowsingWorkload.Step step = plan.step(i);
+                assertTrue(step.has(BrowsingWorkload.LOG));
+                assertTrue(step.has(BrowsingWorkload.HTTP));
+                assertNotEquals(step.has(BrowsingWorkload.ACTION), step.has(BrowsingWorkload.ERROR));
+                if (step.businessAction) { business++; assertFalse(step.has(BrowsingWorkload.ERROR)); }
+                if (step.has(BrowsingWorkload.ERROR)) errors++;
+                if (step.has(BrowsingWorkload.ACTION)) actions++;
+            }
+            assertEquals(39, business); assertEquals(180 * rate, errors + actions);
+            assertEquals(errors, plan.planned(BrowsingWorkload.ERROR));
+            assertEquals(actions, plan.planned(BrowsingWorkload.ACTION));
+            if (rate == 50) { assertEquals(90, errors); assertEquals(8910, actions); }
+        }
+        assertEquals(0, new BrowsingWorkload(180, false, 50, true).planned(BrowsingWorkload.ERROR));
+        assertEquals(0, new BrowsingWorkload(180, true, 50).planned(BrowsingWorkload.ERROR));
+    }
     @Test public void lightHasBusinessBudgetsAndDoesNotCountReadingAsSamples() {
         BrowsingWorkload plan = new BrowsingWorkload(180, false, 50);
         assertEquals(90, plan.size());

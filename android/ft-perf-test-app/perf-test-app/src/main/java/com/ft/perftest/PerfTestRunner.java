@@ -411,12 +411,12 @@ class PerfTestRunner {
         if (config.browsing()) {
             boolean medium = "sdk_medium".equals(config.scenario)
                     || "baseline".equals(config.scenario) && config.baselineRatePerSecond == config.mediumRatePerSecond;
-            BrowsingWorkload plan = new BrowsingWorkload(config.durationSeconds, medium, config.mediumRatePerSecond);
+            BrowsingWorkload plan = new BrowsingWorkload(config.durationSeconds, medium, config.mediumRatePerSecond, config.mixedErrors());
             JSONObject contract = run.getJSONObject("measurement_contract");
             contract.put("scheduler", BrowsingWorkload.SCHEDULER).put("sample_unit", "planned_business_step")
-                    .put("workload_revision", BrowsingWorkload.ID);
+                    .put("workload_revision", plan.identity());
             run.put("workload_definition", new JSONObject().put("schema_version", 1)
-                    .put("implementation_id", BrowsingWorkload.ID).put("tier", medium ? "medium" : "light")
+                    .put("implementation_id", plan.identity()).put("tier", medium ? "medium" : "light")
                     .put("sample_unit", "planned_business_step").put("scheduler", BrowsingWorkload.SCHEDULER)
                     .put("cycle_seconds", 60).put("producer_threads", config.threadCount).put("max_inflight_samples", 256)
                     .put("target_rate_scope", medium ? "total_mixed_samples_across_producers" : "fixed_script_budget")
@@ -425,7 +425,9 @@ class PerfTestRunner {
                     .put("image_response_body_bytes", BrowsingWorkload.IMAGE_BYTES)
                     .put("http_request_body_bytes", 0).put("http_method", "GET")
                     .put("http_timeout_ms", HTTP_TIMEOUT_SECONDS * 1000).put("http_response_body_policy", "read_validate_decode_and_display_images")
-                    .put("log_payload_bytes", BrowsingWorkload.LOG_BYTES).put("sdk_error_index_modulus", JSONObject.NULL)
+                    .put("log_payload_bytes", BrowsingWorkload.LOG_BYTES).put("sdk_error_index_modulus", config.mixedErrors() && medium ? 100 : JSONObject.NULL)
+                    .put("input_plan_id", config.mixedErrors() ? "native-browsing-v5" : "native-browsing-v4")
+                    .put("error_operation", config.mixedErrors() ? "replace_synthetic_action_every_100_samples_preserve_business_actions" : "no_synthetic_errors")
                     .put("image_dimensions", "128x64").put("image_format", "PNG")
                     .put("image_content_policy", "paired_identity_phase_cycle_variant_unique_pixels_v1")
                     .put("image_cache_policy", "no_store_no_http_client_cache")
@@ -433,7 +435,7 @@ class PerfTestRunner {
                     .put("log_operation", "android_logcat_auto_capture_when_sdk_on")
                     .put("action_operation", medium ? "business_and_synthetic_actions_when_sdk_on" : "business_actions_when_sdk_on")
                     .put("resource_operation", "okhttp_auto_resource_when_sdk_on")
-                    .put("error_operation", "no_synthetic_errors").put("phase_policy", "separate_warmup_and_measured"));
+                    .put("phase_policy", "separate_warmup_and_measured"));
         }
         run.put("cache_isolation", "preserved");
         run.put("purpose", recovering ? "storage_recovery" : "measurement");
@@ -803,7 +805,7 @@ class PerfTestRunner {
     private int runBrowsingPhase(RunStore store, ResourceSampler sampler, String scenario, boolean useSdk,
                                  int rate, int threads, String phase, int seconds) throws Exception {
         boolean medium = "sdk_medium".equals(scenario) || "baseline".equals(scenario) && rate == config.mediumRatePerSecond;
-        BrowsingWorkload plan = new BrowsingWorkload(seconds, medium, config.mediumRatePerSecond);
+        BrowsingWorkload plan = new BrowsingWorkload(seconds, medium, config.mediumRatePerSecond, config.mixedErrors());
         sampler.setPhase(phase);
         JSONObject start = stressEvent(store.getRunId(), scenario, "start", "scenario.started", 1);
         start.put("measurement_phase", phase).put("tags", scenarioTags(rate, threads));
@@ -811,6 +813,7 @@ class PerfTestRunner {
         JSONObject trafficStart = sdkTraffic.snapshot();
         long started = SystemClock.elapsedRealtime();
         AtomicInteger logs = new AtomicInteger(), actions = new AtomicInteger(), views = new AtomicInteger();
+        AtomicInteger inputErrors = new AtomicInteger();
         AtomicInteger scrolls = new AtomicInteger(), images = new AtomicInteger(), httpSuccess = new AtomicInteger();
         AtomicInteger httpFailures = new AtomicInteger(), errors = new AtomicInteger(), businessActions = new AtomicInteger();
         AtomicLong httpBytes = new AtomicLong(), lastSample = new AtomicLong(started);
@@ -823,7 +826,7 @@ class PerfTestRunner {
             LoadScheduler.Completion completed = success -> {
                 sampleDuration.add(System.nanoTime() - sampleStarted); done.done(success);
             };
-            HashMap<String, Object> properties = tags("workload", BrowsingWorkload.ID);
+            HashMap<String, Object> properties = tags("workload", plan.identity());
             properties.put("index", index); properties.put("producer", producer); properties.put("phase", phase);
             try {
                 if (step.ui()) {
@@ -848,6 +851,12 @@ class PerfTestRunner {
                     if (useSdk && config.enableRum)
                         sdkDuration.record(() -> FTRUMGlobalManager.get().addAction(action, step.businessAction ? "click" : "stress", 0, properties));
                     actions.incrementAndGet();
+                }
+                if (step.has(BrowsingWorkload.ERROR)) {
+                    String message = "Synthetic mixed error";
+                    if (useSdk && config.enableRum)
+                        sdkDuration.record(() -> FTRUMGlobalManager.get().addError("PerfStressError", message, ErrorType.JAVA, AppState.RUN, properties));
+                    inputErrors.incrementAndGet();
                 }
                 if (!step.has(BrowsingWorkload.HTTP)) { completed.done(true); return; }
                 okhttp3.HttpUrl.Builder url = okhttp3.HttpUrl.get(config.httpRequestUrl).newBuilder();
@@ -912,7 +921,7 @@ class PerfTestRunner {
         }, () -> maybeWriteStressSample(store, scenario, rate, threads,
                 ((Number)load.snapshot().get("sample_attempted_count")).intValue(), errors.get(),
                 useSdk && config.enableLog ? logs.get() : 0, useSdk && config.enableRum ? actions.get() : 0,
-                useSdk && config.enableRum ? httpSuccess.get() : 0, 0, lastSample, phase, load));
+                useSdk && config.enableRum ? httpSuccess.get() : 0, useSdk && config.enableRum ? inputErrors.get() : 0, lastSample, phase, load));
         long duration = Math.max(1, SystemClock.elapsedRealtime() - started);
         JSONObject end = stressEvent(store.getRunId(), scenario, "measured".equals(phase) ? "complete" : "warmup_complete",
                 "scenario.completed", ((Number)load.snapshot().get("sample_attempted_count")).intValue());
@@ -920,10 +929,11 @@ class PerfTestRunner {
                 .put("tags", scenarioTags(rate, threads)).put("duration_ms", duration)
                 .put("target_rate_per_second", plan.size() / (double)seconds)
                 .put("load_basis", "scripted_budget_v1").put("planned_duration_ms", seconds * 1000L)
-                .put("workload_revision", BrowsingWorkload.ID).put("scheduler", BrowsingWorkload.SCHEDULER)
+                .put("workload_revision", plan.identity()).put("scheduler", BrowsingWorkload.SCHEDULER)
                 .put("error_count", errors.get()).put("log_count", useSdk && config.enableLog ? logs.get() : 0)
                 .put("rum_action_count", useSdk && config.enableRum ? actions.get() : 0)
-                .put("rum_resource_count", useSdk && config.enableRum ? httpSuccess.get() : 0).put("rum_error_count", 0)
+                .put("rum_resource_count", useSdk && config.enableRum ? httpSuccess.get() : 0).put("rum_error_count", useSdk && config.enableRum ? inputErrors.get() : 0)
+                .put("synthetic_error_count", inputErrors.get())
                 .put("business_action_count", businessActions.get()).put("synthetic_action_count", medium ? actions.get() - businessActions.get() : 0)
                 .put("http_success_count", httpSuccess.get()).put("http_failure_count", httpFailures.get())
                 .put("http_response_body_bytes", httpBytes.get()).put("network_image_displayed_count", images.get())
@@ -938,9 +948,12 @@ class PerfTestRunner {
         budgets.put("scrolls", budget(plan.planned(BrowsingWorkload.SCROLL), scrolls.get()));
         budgets.put("http", budget(plan.planned(BrowsingWorkload.HTTP), httpSuccess.get()));
         budgets.put("images", budget(plan.planned(BrowsingWorkload.IMAGE), images.get()));
+        if (config.mixedErrors()) budgets.put("errors", budget(plan.planned(BrowsingWorkload.ERROR), inputErrors.get()));
         end.put("workload_budgets", budgets);
         sampleDuration.write(end, "sample_duration", "business_step_including_ui_and_http");
-        sdkDuration.write(end, "sdk_api_duration", "explicit_log_action_view_calls_excluding_http_callbacks");
+        sdkDuration.write(end, "sdk_api_duration", config.mixedErrors()
+                ? "explicit_log_action_error_view_calls_excluding_http_callbacks"
+                : "explicit_log_action_view_calls_excluding_http_callbacks");
         httpDuration.write(end, "http_duration", "request_body_decode_and_image_display");
         store.appendJsonLine("stress.jsonl", end);
         sampler.setPhase("drain");

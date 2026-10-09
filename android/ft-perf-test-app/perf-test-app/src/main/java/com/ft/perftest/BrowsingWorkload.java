@@ -4,7 +4,7 @@ package com.ft.perftest;
 final class BrowsingWorkload implements LoadScheduler.Schedule {
     static final String ID = "android-native-browsing-v4";
     static final String SCHEDULER = "fixed_plan_skip_expired_slots_250ms_cap_v1";
-    static final int LOG = 1, ACTION = 2, HTTP = 4, IMAGE = 8, VIEW = 16, SCROLL = 32;
+    static final int LOG = 1, ACTION = 2, HTTP = 4, IMAGE = 8, VIEW = 16, SCROLL = 32, ERROR = 64;
     static final int RESPONSE_BYTES = 4096, IMAGE_BYTES = 16384, LOG_BYTES = 256;
     private static final int[] TIMES = {0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 13, 15, 16, 18, 20, 22, 25, 26, 27, 28, 29, 30, 32, 35, 38, 40, 42, 45, 48, 52};
     private static final int[] LOG_TIMES = {0, 2, 4, 5, 6, 8, 10, 12, 13, 16, 18, 22, 25, 27, 29, 30, 32, 35, 38, 42, 45, 48, 52};
@@ -13,11 +13,19 @@ final class BrowsingWorkload implements LoadScheduler.Schedule {
     private static final int[] SCROLL_TIMES = {6, 10, 13, 15, 20, 29, 40, 48};
     final int seconds, rate;
     final boolean medium;
+    final boolean mixedErrors;
 
     BrowsingWorkload(int seconds, boolean medium, int rate) {
+        this(seconds, medium, rate, false);
+    }
+
+    BrowsingWorkload(int seconds, boolean medium, int rate, boolean mixedErrors) {
         if (seconds < 0 || medium && rate < 2) throw new IllegalArgumentException("Invalid browsing plan");
         this.seconds = seconds; this.medium = medium; this.rate = rate;
+        this.mixedErrors = mixedErrors;
     }
+
+    String identity() { return mixedErrors ? "android-native-browsing-v5" : ID; }
 
     static final class Step {
         final int flags, cycle, second;
@@ -57,7 +65,11 @@ final class BrowsingWorkload implements LoadScheduler.Schedule {
             if (contains(VIEW_TIMES, second)) flags |= VIEW;
             if (contains(SCROLL_TIMES, second)) flags |= SCROLL;
         }
-        return new Step(flags, elapsed / 60, second, scheduled && contains(ACTION_TIMES, second));
+        boolean businessAction = scheduled && contains(ACTION_TIMES, second);
+        // Replace synthetic actions only, with at most one error per 100 mixed samples.
+        if (medium && mixedErrors && (index + 1) % 100 == 0 && !businessAction)
+            flags = (flags & ~ACTION) | ERROR;
+        return new Step(flags, elapsed / 60, second, businessAction);
     }
 
     int planned(int flag) {

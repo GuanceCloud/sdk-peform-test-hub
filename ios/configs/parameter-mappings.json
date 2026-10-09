@@ -96,5 +96,15 @@
   },
   "extensions_namespace": "extensions.ios",
   "applied_evidence": "resolved-config.json is a request, not SDK readback; inspect raw host effective_config independently",
-  "sampling_policy": "SDK Log selection and Trace sampling use distinct SDK populations; equal percentages do not imply equal counts"
+  "sampling_policy": "SDK Log selection and Trace sampling use distinct SDK populations; equal percentages do not imply equal counts",
+  "scenario_workload": {
+    "profile": "extensions.ios.scenario_workload.kind",
+    "host": "scenario_workload.kind",
+    "values": [
+      "legacy",
+      "browsing_v4", "browsing_v5"
+    ],
+    "browsing_light_rate": "fixed script, legacy 1 selects Light; explicit light-rate overrides rejected",
+    "browsing_medium_rate": "total mixed samples/s, browsing inputs occupy mixed slots"
+  }
 }
