@@ -49,7 +49,7 @@ class PerfConfig {
     int uploadSampleSeconds = 1, uploadEmptySamples = 3;
     String scenario = "all";
     String workloadKind = "legacy";
-    boolean browsing() { return "browsing_v2".equals(workloadKind); }
+    boolean browsing() { return "browsing_v4".equals(workloadKind); }
 
     static PerfConfig load(Context context, Intent intent) {
         PerfConfig config = new PerfConfig();
@@ -82,8 +82,11 @@ class PerfConfig {
             config.threadCount = sp.getInt("threadCount", config.threadCount);
             config.scenario = sp.getString("scenario", config.scenario);
             config.workloadKind = sp.getString("workloadKind", config.workloadKind);
-            // Upgrade the saved UI selection only; automated v1 requests remain unsupported.
-            if ("browsing_v1".equals(config.workloadKind)) config.workloadKind = "browsing_v2";
+            // Upgrade saved UI selections only; automated older revisions remain unsupported.
+            if ("browsing_v1".equals(config.workloadKind) || "browsing_v2".equals(config.workloadKind)
+                    || "browsing_v3".equals(config.workloadKind)) {
+                config.workloadKind = "browsing_v4";
+            }
         }
         config.applyIntent(intent);
         if (autoRun) {

@@ -10,7 +10,7 @@ public class BrowsingWorkloadTests {
         assertEquals(90, plan.size());
         assertEquals(69, plan.planned(BrowsingWorkload.LOG));
         assertEquals(39, plan.planned(BrowsingWorkload.ACTION));
-        assertEquals(12, plan.planned(BrowsingWorkload.HTTP));
+        assertEquals(90, plan.planned(BrowsingWorkload.HTTP));
         assertEquals(6, plan.planned(BrowsingWorkload.IMAGE));
         assertEquals(9, plan.planned(BrowsingWorkload.VIEW));
         assertEquals(24, plan.planned(BrowsingWorkload.SCROLL));
@@ -21,9 +21,14 @@ public class BrowsingWorkloadTests {
     @Test public void lightStepsAreMeaningfulAndImagesKeepTheirFixedCadence() {
         BrowsingWorkload plan = new BrowsingWorkload(60, false, 50);
         assertEquals(30, plan.size());
+        assertEquals(30, plan.planned(BrowsingWorkload.HTTP));
         int images = 0;
+        int responseBytes = 0;
         for (int i = 0; i < plan.size(); i++) {
             BrowsingWorkload.Step step = plan.step(i);
+            assertTrue(step.has(BrowsingWorkload.HTTP));
+            responseBytes += step.has(BrowsingWorkload.IMAGE)
+                    ? BrowsingWorkload.IMAGE_BYTES : BrowsingWorkload.RESPONSE_BYTES;
             assertTrue(step.ui() || step.has(BrowsingWorkload.LOG | BrowsingWorkload.HTTP));
             if (step.has(BrowsingWorkload.IMAGE)) {
                 assertEquals(images == 0 ? 3 : 28, step.second);
@@ -32,6 +37,8 @@ public class BrowsingWorkloadTests {
             }
         }
         assertEquals(2, images);
+        assertEquals(144 * 1024, responseBytes);
+        assertEquals(4096, BrowsingWorkload.RESPONSE_BYTES);
         assertEquals(16384, BrowsingWorkload.IMAGE_BYTES);
     }
 
@@ -83,7 +90,7 @@ public class BrowsingWorkloadTests {
 
     @Test public void browsingConfigRejectsPartialCyclesAndAmbiguousBaseline() {
         PerfConfig config = PerfConfig.defaults();
-        config.workloadKind = "browsing_v2"; config.lightRatePerSecond = 1; config.mediumRatePerSecond = 50;
+        config.workloadKind = "browsing_v4"; config.lightRatePerSecond = 1; config.mediumRatePerSecond = 50;
         config.durationSeconds = 180; config.warmupSeconds = 60; config.baselineRatePerSecond = 1;
         config.validateAutomatedRun();
         config.baselineRatePerSecond = 50; config.validateAutomatedRun();
@@ -91,5 +98,7 @@ public class BrowsingWorkloadTests {
         try { config.validateAutomatedRun(); fail("Ambiguous baseline accepted"); } catch (IllegalArgumentException expected) {}
         config.baselineRatePerSecond = 1; config.durationSeconds = 61;
         try { config.validateAutomatedRun(); fail("Partial cycle accepted"); } catch (IllegalArgumentException expected) {}
+        config.durationSeconds = 180; config.workloadKind = "browsing_v3";
+        try { config.validateAutomatedRun(); fail("Historical workload accepted as current"); } catch (IllegalArgumentException expected) {}
     }
 }

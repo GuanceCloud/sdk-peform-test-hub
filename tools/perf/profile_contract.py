@@ -244,9 +244,9 @@ def resolve_profile(args):
     sources = {key: 'profile' if key in supplied else 'project_default' for key in leaves(resolved)}
     if project == 'android':
         kind = resolved['extensions']['android']['scenario_workload']['kind']
-        if kind not in ('legacy', 'browsing_v2'):
+        if kind not in ('legacy', 'browsing_v4'):
             raise ValueError('Unknown Android scenario_workload.kind')
-        if kind == 'browsing_v2' and getattr(args, 'light_rate', None) is not None:
+        if kind == 'browsing_v4' and getattr(args, 'light_rate', None) is not None:
             raise ValueError('Browsing light uses a fixed business script; --light-rate is unsupported')
     for key, value in WORKLOAD_DEFAULTS.items():
         if 'workload.' + key not in supplied and resolved['workload'][key] == value:
@@ -303,7 +303,7 @@ def resolve_profile(args):
     legacy = legacy_from_canonical(resolved)
     if project == 'android':
         validate_android_legacy(legacy)
-        if legacy['scenario_workload']['kind'] == 'browsing_v2':
+        if legacy['scenario_workload']['kind'] == 'browsing_v4':
             work = resolved['workload']
             if args.mode not in ('single', 'compare'):
                 raise ValueError('Browsing workloads support single and compare only')

@@ -21,7 +21,7 @@
     "profile": "extensions.android.scenario_workload.kind",
     "intent": "workload_kind",
     "host": "PerfConfig.workloadKind",
-    "values": ["legacy", "browsing_v2"],
+    "values": ["legacy", "browsing_v4"],
     "browsing_light_rate": "fixed script; explicit light-rate overrides rejected; legacy 1 selects the tier only",
     "browsing_medium_rate": "total mixed samples/second; browsing inputs replace mixed slots"
   },

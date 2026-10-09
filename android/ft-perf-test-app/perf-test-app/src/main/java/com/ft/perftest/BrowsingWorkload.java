@@ -2,14 +2,13 @@ package com.ft.perftest;
 
 /** Versioned, credential-free business plan shared by SDK-off and SDK-on runs. */
 final class BrowsingWorkload implements LoadScheduler.Schedule {
-    static final String ID = "android-native-browsing-v2";
+    static final String ID = "android-native-browsing-v4";
     static final String SCHEDULER = "fixed_plan_skip_expired_slots_250ms_cap_v1";
     static final int LOG = 1, ACTION = 2, HTTP = 4, IMAGE = 8, VIEW = 16, SCROLL = 32;
-    static final int RESPONSE_BYTES = 32768, IMAGE_BYTES = 16384, LOG_BYTES = 256;
+    static final int RESPONSE_BYTES = 4096, IMAGE_BYTES = 16384, LOG_BYTES = 256;
     private static final int[] TIMES = {0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 13, 15, 16, 18, 20, 22, 25, 26, 27, 28, 29, 30, 32, 35, 38, 40, 42, 45, 48, 52};
     private static final int[] LOG_TIMES = {0, 2, 4, 5, 6, 8, 10, 12, 13, 16, 18, 22, 25, 27, 29, 30, 32, 35, 38, 42, 45, 48, 52};
     private static final int[] ACTION_TIMES = {4, 8, 12, 16, 18, 22, 25, 32, 35, 38, 42, 45, 52};
-    private static final int[] HTTP_TIMES = {1, 3, 26, 28};
     private static final int[] VIEW_TIMES = {0, 25, 45};
     private static final int[] SCROLL_TIMES = {6, 10, 13, 15, 20, 29, 40, 48};
     final int seconds, rate;
@@ -49,11 +48,11 @@ final class BrowsingWorkload implements LoadScheduler.Schedule {
         int elapsed = medium ? index / rate : index / TIMES.length * 60 + TIMES[index % TIMES.length];
         int second = elapsed % 60;
         boolean scheduled = !medium || index % rate == 0;
-        int flags = medium ? LOG | ACTION | HTTP : 0;
+        // Every scheduled sample performs one request; images replace ordinary bodies.
+        int flags = HTTP | (medium ? LOG | ACTION : 0);
         if (scheduled) {
             if (contains(LOG_TIMES, second)) flags |= LOG;
             if (contains(ACTION_TIMES, second)) flags |= ACTION;
-            if (contains(HTTP_TIMES, second)) flags |= HTTP;
             if (second == 3 || second == 28) flags |= IMAGE;
             if (contains(VIEW_TIMES, second)) flags |= VIEW;
             if (contains(SCROLL_TIMES, second)) flags |= SCROLL;

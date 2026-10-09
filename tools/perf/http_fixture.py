@@ -229,10 +229,10 @@ def workload_fixture(output, kind='legacy'):
             self.close_connection = True
             self.reply(405, b'workload only')
     WorkloadFixture.output = output
-    if kind not in ('legacy', 'browsing_v1', 'browsing_v2'):
+    if kind not in ('legacy', 'browsing_v1', 'browsing_v2', 'browsing_v3', 'browsing_v4'):
         raise ValueError('Unsupported workload fixture')
-    if kind in ('browsing_v1', 'browsing_v2'):
-        WorkloadFixture.body = b'x' * 32768
+    if kind in ('browsing_v1', 'browsing_v2', 'browsing_v3', 'browsing_v4'):
+        WorkloadFixture.body = b'x' * (4096 if kind in ('browsing_v3', 'browsing_v4') else 32768)
         WorkloadFixture.browsing = True
         WorkloadFixture.image_revision = 1 if kind == 'browsing_v1' else 2
     server_type = BrowsingHTTPServer if WorkloadFixture.browsing else ThreadingHTTPServer
@@ -242,7 +242,9 @@ def workload_fixture(output, kind='legacy'):
     try:
         yield {'FT_PERF_HTTP_URL': f'http://127.0.0.1:{server.server_port}/workload',
                'FT_PERF_HTTP_WORKLOAD_ID': {'browsing_v1': 'local-browsing-32k-images-v1',
-                                            'browsing_v2': 'local-browsing-32k-16k-images-v2'}.get(kind, 'local-fixed-512-v1')}
+                                            'browsing_v2': 'local-browsing-32k-16k-images-v2',
+                                            'browsing_v3': 'local-browsing-4k-16k-images-v3',
+                                            'browsing_v4': 'local-browsing-4k-16k-images-v4'}.get(kind, 'local-fixed-512-v1')}
     finally:
         server.shutdown()
         server.server_close()

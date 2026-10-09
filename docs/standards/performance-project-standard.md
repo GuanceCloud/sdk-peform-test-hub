@@ -106,10 +106,11 @@ one producer must explicitly select 1 in their profiles and reject a request for
 Do not reinterpret threads as tasks or per-thread rates, or silently reduce them.
 
 Versioned scripted workloads may explicitly declare rate inputs unsupported.
-The Android `browsing_v2` profile reserves the legacy light value `1` only for
+The Android `browsing_v4` profile reserves the legacy light value `1` only for
 tier selection; it does not mean one completed business step per second. Reject
 explicit `--light-rate` overrides before device operations. Its measured plan
-contains 30 meaningful steps per 60-second cycle; idle ticks are not samples.
+contains 30 meaningful steps per 60-second cycle, each with one HTTP request;
+two requests load images in place of ordinary response bodies. Idle ticks are not samples.
 Record the plan count, duration, budget and actual completion. Medium retains
 the common total mixed-samples/second meaning, defaulting to 50 in that profile.
 Reports derive scripted target rates from the versioned plan, never the reserved

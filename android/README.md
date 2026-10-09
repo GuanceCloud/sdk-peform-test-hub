@@ -159,8 +159,9 @@ and 50/s with SQLite. See the profile details below. Manual app runs still use
 
 The home screen provides these actions:
 
-- `Run Baseline`, `Run SDK Light`, and `Run SDK Medium`: run one scenario.
-- `Run Compatibility`: runs the functional compatibility cases in one run.
+- Select `Light` or `Medium`, toggle SDK collection, and use the primary Start
+  button. SDK disabled selects the matching tier's baseline.
+- `Compatibility`: runs functional checks for the legacy workload.
 - `Configuration`: configures upload endpoints, RUM app ID, duration, workload
   rates, Log/Trace sampling rates, thread count, and SDK module switches.
 - `History`: lists device runs newest first, with single-run deletion and
@@ -169,14 +170,30 @@ The home screen provides these actions:
   pending uploads and unreadable or unverified run state remain protected with a
   visible reason. SDK storage and persistent upload-boundary markers are retained.
   Deletion runs off the UI thread and refreshes the latest-run export target.
-- `Export Latest Zip`: exports the latest run result as a ZIP file.
+- `Export latest ZIP`: exports the latest run result as a ZIP file.
 
 Destructive Crash/ANR triggers are disabled by default. Enable
 `Allow destructive Crash/ANR triggers` only when that behavior is explicitly
 required for the test.
 
+The native home screen groups single-run controls into a Light/Medium selector,
+an SDK-enabled switch and one primary start action. Switching SDK off selects
+a baseline at the chosen tier's rate. Current status and Workspace tools are
+separate cards. Configuration groups connection, workload, modules, sampling,
+storage/upload and advanced options, with Save/Cancel fixed at the bottom.
+History provides per-run export and protected deletion actions. Workload,
+configuration, history navigation and export controls are disabled during active
+work or upload recovery; Stop and Home remain on the running screen. Restoring
+default configuration requires confirmation and does not delete SDK storage.
+Idle home has no empty image panel, while its continuously moving native marker
+remains visible. Running/home navigation preserves the active browsing scene and
+activity log; the running scene labels network-image loading. The marker is also
+shown alongside scripted browsing images, independent of SDK/Replay switches.
+These UI changes alter the host's rendered workload: compare only matching host
+builds and retain the recorded build identity.
+
 The home and running screens keep a native animated panel fixed below the
-scrollable content. A 32 dp blue marker moves horizontally inside a 64 dp track
+scrollable content, including scripted browsing runs. A 32 dp blue marker moves horizontally inside a 40 dp track
 with a sinusoidal period of approximately 3.14 seconds, matching the iOS scene.
 The scene updates on display frame callbacks while the activity is resumed and
 stops in the background or on configuration/history screens. It runs identically
@@ -216,14 +233,14 @@ reverse mapping. SDK endpoints continue to come from the supplied environment.
 ### Scripted browsing and mixed-input workloads
 
 Use [native-browsing.json](configs/native-browsing.json) for the versioned
-`android-native-browsing-v2` workload. This is a synthetic active-browsing reference,
+`android-native-browsing-v4` workload. This is a synthetic active-browsing reference,
 not a measured production-user distribution. Native Android is implemented;
 this profile cannot be applied to native iOS or Cocos.
 
 Both tiers execute the same 60-second list/detail/list UI script, including eight
 scroll operations, thirteen business actions, three page entries and reading pauses.
 Light has 30 meaningful scheduled steps per cycle, producing 23 business logs
-and four HTTP requests. Two of those requests download and display network PNG
+and 30 HTTP requests, one per step. Two of those requests download and display network PNG
 images in real ImageViews. No synthetic errors are generated. Medium defaults
 to **50 mixed samples/s total across producers**: each sample prepares a 256-byte
 log message, an Action and one HTTP request. Browsing actions/logs/requests occupy
@@ -233,7 +250,12 @@ SDK module switches do not remove business HTTP or image work from either baseli
 Automatic user-action/view tracking is disabled for this workload because the
 script explicitly emits those calls; automatic HTTP resource/Trace collection remains.
 
-Ordinary workload HTTP responses have exactly 32,768 body bytes. The two network
+Light downloads 28 ordinary responses and two images per minute: 147,456
+HTTP response-body bytes (144 KiB), excluding protocol overhead and SDK uploads.
+Medium retains 3,000 total requests/minute, including two images; the browsing
+requests are embedded in that total.
+
+Ordinary workload HTTP responses have exactly 4,096 body bytes (4 KiB). The two network
 images each have exactly 16,384 body bytes and remain 128x64 PNGs, using an
 indexed color palette and a padding chunk; their actual decoded pixels vary by paired
 run identity, phase, cycle and page. This prevents identical input images from
@@ -293,11 +315,11 @@ hide missing HTTP/image/UI work. Displayed-image counts and business/synthetic
 Actions are separate from SDK generated/uploaded events. HTML and Word share
 the same normalized calculations, budgets, medians, ranges and baseline checks.
 Network image hashes remain in raw and companion JSON evidence. Historical
-exports (including browsing v1) and the existing 20/80 and 3/50 mixed-input
-profiles remain readable. Saved browsing UI selections upgrade to v2; automated
-requests for v1 are rejected instead of silently changing their workload. New
-run definitions record `android-native-browsing-v2`, the distinct ordinary/image
-response budgets and the v2 fixture identity, preventing pairing with v1 inputs.
+exports (including browsing v1/v2/v3) and the existing 20/80 and 3/50 mixed-input
+profiles remain readable. Saved browsing UI selections upgrade to v4; automated
+requests for v1/v2/v3 are rejected instead of silently changing their workload. New
+run definitions record `android-native-browsing-v4`, the distinct ordinary/image
+response budgets and the v4 fixture identity, preventing pairing with v1/v2/v3 inputs.
 
 Implementation validation is offline build/unit/fixture/report validation;
 physical-device execution, Replay asset uploads and thermal stability require

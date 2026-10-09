@@ -2,7 +2,11 @@ package com.ft.perftest;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
@@ -15,11 +19,14 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
-import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -31,6 +38,8 @@ import java.util.List;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
+    private static final int BACKGROUND = 0xFFF4F6FB, INK = 0xFF17243D, MUTED = 0xFF62718A;
+    private static final int BLUE = 0xFF2563EB, BORDER = 0xFFE0E6EF, RED = 0xFFB42318;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private PerfConfig config;
     private PerfTestRunner runner;
@@ -42,10 +51,18 @@ public class MainActivity extends Activity {
     private BrowsingSceneView browsingScene;
     private boolean resumed;
     private boolean historyCleanupRunning;
+    private boolean selectedMedium, selectedSdk = true, stopRequested, activityLogExpanded;
+    private String statusMessage = "Ready", activityLog = "", activeRunId = "";
+    private String progressMessage = "Select a workload to begin.";
+    private TextView workloadHint, progressCaption, runIdentityView;
+    private Button launchButton, stopButton, compatibilityButton, exportButton;
+    private ProgressBar progressBar;
+    private final List<View> idleControls = new ArrayList<>();
     private final Runnable recoveryPoll = new Runnable() {
         @Override public void run() {
             if (resumed) {
                 if (runner != null && !historyCleanupRunning) runner.pollUploadRecovery();
+                refreshControls();
                 mainHandler.postDelayed(this, 1000);
             }
         }
@@ -79,6 +96,9 @@ public class MainActivity extends Activity {
             return;
         }
         latestRunDir = RunStore.latestRunDir(this);
+        selectedSdk = !"baseline".equals(config.scenario);
+        selectedMedium = "sdk_medium".equals(config.scenario)
+                || !selectedSdk && config.baselineRatePerSecond == config.mediumRatePerSecond;
         showHome();
         if (getIntent() != null && getIntent().getBooleanExtra("auto_run", false)) {
             runFromIntentScenario();
@@ -156,69 +176,105 @@ public class MainActivity extends Activity {
 
     private void showHome() {
         LinearLayout root = baseLayout();
-        root.addView(title("FT SDK Performance Test"));
+        pageHeader(root, "FT Performance", "Android SDK test workspace");
+        boolean active = historyWriterActive();
+        if (active) {
+            statusCard(root);
+            root.addView(primaryButton("View current run", v -> showRunning("Current run")));
+        }
+        LinearLayout setup = card(root, "Single-run check", "Choose the load and SDK state, then start one run.");
+        RadioGroup tiers = new RadioGroup(this);
+        tiers.setOrientation(LinearLayout.HORIZONTAL);
+        RadioButton light = radio("Light"), medium = radio("Medium");
+        tiers.addView(light, new RadioGroup.LayoutParams(0, dp(48), 1));
+        tiers.addView(medium, new RadioGroup.LayoutParams(0, dp(48), 1));
+        tiers.check(selectedMedium ? medium.getId() : light.getId());
+        setup.addView(tiers);
+        idleControls.add(light); idleControls.add(medium);
+        Switch sdk = new Switch(this);
+        sdk.setText(selectedSdk ? "SDK enabled" : "SDK disabled · baseline"); sdk.setTextSize(15); sdk.setTextColor(INK);
+        sdk.setMinHeight(dp(48)); sdk.setChecked(selectedSdk);
+        setup.addView(sdk, new LinearLayout.LayoutParams(-1, -2));
+        idleControls.add(sdk);
+        workloadHint = fieldDescription("");
+        setup.addView(workloadHint);
+        metricRow(setup, "MEASUREMENT", config.durationSeconds + " s", "EVENT STORE",
+                config.useFileDataStore ? "FileDataStore" : "SQLite");
+        launchButton = primaryButton("Start run", v -> startSingleRun(
+                selectedSdk ? selectedMedium ? "sdk_medium" : "sdk_light" : "baseline", selectedMedium));
+        setup.addView(launchButton);
+        idleControls.add(launchButton);
+        tiers.setOnCheckedChangeListener((group, checkedId) -> {
+            selectedMedium = checkedId == medium.getId(); updateWorkloadSelection();
+        });
+        sdk.setOnCheckedChangeListener((view, checked) -> {
+            selectedSdk = checked; sdk.setText(checked ? "SDK enabled" : "SDK disabled · baseline");
+            updateWorkloadSelection();
+        });
+        updateWorkloadSelection();
+        setup.addView(fieldDescription("For matched baseline comparisons and repeated rounds, use the host compare command."));
 
+        if (!active) statusCard(root);
+        LinearLayout tools = card(root, "Workspace", "Configuration, results and functional checks.");
+        Button configure = button("Configuration", v -> showConfig());
+        idleControls.add(configure);
+        Button history = button("History", v -> showHistory());
+        idleControls.add(history);
+        buttonRow(tools, configure, history);
+        compatibilityButton = button("Compatibility", v -> startRun(PerfTestRunner.Mode.COMPATIBILITY));
+        exportButton = button("Export latest ZIP", v -> exportLatest());
+        buttonRow(tools, compatibilityButton, exportButton);
+        if (config.browsing()) tools.addView(fieldDescription("Compatibility checks require the legacy workload."));
+        tools.addView(quietButton("Close app", v -> exitApp()));
+        LinearLayout deviceCard = card(root, "Device", null);
         try {
             JSONObject device = DeviceSnapshot.collect(this);
-            root.addView(section("Device"));
-            root.addView(text(device.optString("manufacturer") + " " + device.optString("model")
-                    + " / API " + device.optInt("api_level")
-                    + " / " + device.optString("abi")
-                    + " / RAM " + device.optLong("total_mem_mb") + " MB"));
-            root.addView(text("WebView: " + device.optString("webview_version", "unknown")));
+            deviceCard.addView(text(device.optString("manufacturer") + " " + device.optString("model")));
+            deviceCard.addView(fieldDescription("Android API " + device.optInt("api_level")
+                    + " · " + device.optString("abi") + " · " + device.optLong("total_mem_mb") + " MB RAM"));
+            deviceCard.addView(fieldDescription("WebView " + device.optString("webview_version", "unknown")));
         } catch (Exception e) {
-            root.addView(text("Device snapshot failed: " + e.getMessage()));
+            deviceCard.addView(fieldDescription("Device information unavailable"));
         }
-
-        root.addView(section("Configuration"));
-        root.addView(text(config.summaryText()));
-        root.addView(text("Monitoring: CPU, memory, disk, UID/device traffic, SDK HTTP body traffic (Log/RUM/Replay/other), threads and FDs."));
-        root.addView(button("Run Baseline", v -> startSingleRun("baseline")));
-        root.addView(button("Run SDK Light", v -> startSingleRun("sdk_light")));
-        root.addView(button("Run SDK Medium", v -> startSingleRun("sdk_medium")));
-        root.addView(button("Run Compatibility", v -> startRun(PerfTestRunner.Mode.COMPATIBILITY)));
-        root.addView(text("Use the host compare command for paired tests. Each round waits for SDK queues to settle and starts a new process; backend ingestion remains unverified."));
-        root.addView(button("Configuration", v -> showConfig()));
-        root.addView(button("History", v -> showHistory()));
-        root.addView(button("Export Latest Zip", v -> exportLatest()));
-        root.addView(button("Exit App", v -> exitApp()));
-
-        statusView = text(runner != null && runner.isRunning() ? "Run active" : "Idle");
-        logView = text("");
-        root.addView(section("Status"));
-        root.addView(statusView);
-        if (runner != null && runner.isRunning()) {
-            root.addView(button("Stop Current Run", v -> runner.stop()));
-        }
-        root.addView(logView);
-        setContent(root, true);
+        refreshControls();
+        // The moving native marker remains visible even on idle home for Replay.
+        setContent(root, true, null, historyWriterActive());
     }
 
     private void showRunning(String title) {
         LinearLayout root = baseLayout();
-        root.addView(title(title));
-        statusView = text("Preparing");
-        logView = text("");
-        root.addView(statusView);
-        root.addView(button("Stop", v -> {
-            if (runner != null) {
-                runner.stop();
-                appendLog("Stop requested");
+        pageHeader(root, title, "Live status and workload preview");
+        statusCard(root);
+        LinearLayout activity = card(root, "Run activity", null);
+        logView = text(activityLog.isEmpty() ? "Waiting for the first update…" : activityLog);
+        logView.setTextSize(12); logView.setTypeface(Typeface.MONOSPACE);
+        logView.setTextColor(0xFFDCE6FA); logView.setPadding(dp(12), dp(12), dp(12), dp(12));
+        logView.setBackground(roundedBackground(0xFF17243D, 12));
+        logView.setVisibility(activityLogExpanded ? View.VISIBLE : View.GONE);
+        Button details = button(activityLogExpanded ? "Hide activity log" : "Show activity log", v -> {
+            activityLogExpanded = !activityLogExpanded;
+            logView.setVisibility(activityLogExpanded ? View.VISIBLE : View.GONE);
+            ((Button) v).setText(activityLogExpanded ? "Hide activity log" : "Show activity log");
+        });
+        activity.addView(details);
+        activity.addView(logView);
+        stopButton = dangerButton("Stop run", v -> {
+            if (runner != null && runner.isRunning()) {
+                stopRequested = true; runner.stop(); appendLog("Stop requested"); refreshControls();
             }
-        }));
-        root.addView(button("Home", v -> showHome()));
-        root.addView(button("Exit App", v -> exitApp()));
-        root.addView(section("Progress"));
-        root.addView(logView);
-        setContent(root, true);
+        });
+        LinearLayout actions = actionBar();
+        buttonRow(actions, stopButton, button("Home", v -> showHome()));
+        refreshControls();
+        setContent(root, true, actions);
     }
 
     private void showConfig() {
-        if (runner != null && runner.isRunning()) {
+        if (historyWriterActive()) {
             Toast.makeText(this, "Stop the current run before changing configuration", Toast.LENGTH_LONG).show(); return;
         }
         LinearLayout root = baseLayout();
-        root.addView(title("Configuration"));
+        pageHeader(root, "Configuration", "Connection, workload and collection settings");
 
         EditText dataway = input("Dataway URL", config.datawayUrl, false);
         EditText token = input("Client Token", config.clientToken, true);
@@ -260,40 +316,34 @@ public class MainActivity extends Activity {
             }
         });
 
-        root.addView(section("Connection"));
-        addInput(root, "Dataway URL", "SDK intake endpoint. Leave empty for offline result generation.", dataway);
-        addInput(root, "Client Token", "Token used with Dataway URL. Keep private.", token);
-        addInput(root, "Datakit URL", "Local Datakit endpoint. Used when Dataway URL is empty.", datakit);
-        addInput(root, "HTTP Request URL", "Real GET endpoint used by OkHttp resource scenarios.", httpRequest);
-        addInput(root, "RUM App ID", "RUM application identifier written into generated test data.", rum);
+        LinearLayout connection = card(root, "Connection", "SDK collection and business request endpoints.");
+        addInput(connection, "Dataway URL", "SDK intake endpoint. Leave empty when using Datakit.", dataway);
+        addInput(connection, "Client Token", "Required with Dataway. Stored locally.", token);
+        addInput(connection, "Datakit URL", "Use either Datakit or Dataway.", datakit);
+        addInput(connection, "HTTP Request URL", "Business endpoint used by resource scenarios.", httpRequest);
+        addInput(connection, "RUM App ID", "Application identifier for generated RUM data.", rum);
 
-        root.addView(section("Stress"));
-        root.addView(browsing);
-        addInput(root, "Duration seconds", "How long each stress scenario runs.", duration);
-        addInput(root, "Light rate / sec", "Legacy input rate. Scripted browsing follows its fixed business schedule.", lightRate);
-        addInput(root, "Medium rate / sec", "Total workload samples per second across all producers for sdk_medium.", mediumRate);
-        addInput(root, "Threads", "Number of workload producer threads, 1-8.", threads);
+        LinearLayout workload = card(root, "Workload", "Light and Medium share the selected business scenario.");
+        workload.addView(browsing);
+        addInput(workload, "Measurement duration · seconds", "Scripted browsing requires complete 60-second cycles.", duration);
+        addInput(workload, "Light rate · samples/s", "Reserved when scripted browsing is selected: 30 business steps/min.", lightRate);
+        addInput(workload, "Medium rate · samples/s", "Total mixed samples per second across all producers.", mediumRate);
+        addInput(workload, "Producer threads", "Number of workload producers, from 1 to 8.", threads);
 
-        root.addView(section("Sync"));
-        addInput(root, "Page size", "SDK sync page size for each upload batch.", pageSize);
-        addInput(root, "Sync sleep ms", "Delay between SDK sync batches.", sleep);
+        LinearLayout modules = card(root, "SDK collection", "Modules applied to SDK-enabled runs.");
+        modules.addView(enableLog); modules.addView(enableRum);
+        modules.addView(enableTrace); modules.addView(sessionReplay);
+        LinearLayout sampling = card(root, "Sampling", "Percentages from 0 to 100.");
+        addInput(sampling, "Log sampling · %", null, logSamplingRate);
+        addInput(sampling, "Trace sampling · %", null, traceSamplingRate);
+        LinearLayout storage = card(root, "Storage & upload", "Uncheck FileDataStore to use SQLite.");
+        storage.addView(fileStore); storage.addView(autoSync); storage.addView(compress);
+        addInput(storage, "Upload batch size", "Records per SDK upload batch.", pageSize);
+        addInput(storage, "Batch delay · ms", "Pause between SDK upload batches.", sleep);
+        LinearLayout advanced = card(root, "Advanced", "Diagnostic and destructive test options.");
+        advanced.addView(sdkDebugLog); advanced.addView(destructive);
 
-        root.addView(section("Sampling"));
-        addInput(root, "Log sampling percent", "Requested SDK Log sampling percentage, integer 0-100.", logSamplingRate);
-        addInput(root, "Trace sampling percent", "Requested SDK Trace sampling percentage, integer 0-100.", traceSamplingRate);
-
-        root.addView(section("SDK Switches"));
-        root.addView(enableLog);
-        root.addView(enableRum);
-        root.addView(enableTrace);
-        root.addView(sessionReplay);
-        root.addView(fileStore);
-        root.addView(autoSync);
-        root.addView(sdkDebugLog);
-        root.addView(compress);
-        root.addView(destructive);
-
-        root.addView(button("Save", v -> {
+        Button save = primaryButton("Save changes", v -> {
             final int parsedDuration, parsedLightRate, parsedMediumRate, parsedThreads;
             final int parsedPageSize, parsedSleep, parsedLogPercent, parsedTracePercent;
             try {
@@ -358,29 +408,32 @@ public class MainActivity extends Activity {
             config.enableSdkDebugLog = sdkDebugLog.isChecked();
             config.compress = compress.isChecked();
             config.allowDestructive = destructive.isChecked();
-            config.workloadKind = browsing.isChecked() ? "browsing_v2" : "legacy";
+            config.workloadKind = browsing.isChecked() ? "browsing_v4" : "legacy";
             if (config.browsing()) config.warmupSeconds = 60;
             config.normalize();
             config.save(this);
             Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show();
             showHome();
-        }));
-        root.addView(button("Restore Defaults", v -> {
-            config = PerfConfig.defaults();
-            config.save(this);
-            showConfig();
-        }));
-        root.addView(button("Cancel", v -> showHome()));
-        setContent(root);
+        });
+        advanced.addView(dangerButton("Restore defaults", v -> new AlertDialog.Builder(this)
+                .setTitle("Restore default settings?")
+                .setMessage("Saved connection and workload settings will be replaced. Existing run results and SDK data are kept.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Restore", (dialog, which) -> {
+                    config = PerfConfig.defaults(); config.save(this); showConfig();
+                }).show()));
+        LinearLayout actions = actionBar();
+        buttonRow(actions, save, button("Cancel", v -> showHome()));
+        setContent(root, false, actions);
     }
 
     private void showHistory() {
         LinearLayout root = baseLayout();
-        root.addView(title("History"));
+        pageHeader(root, "Run history", "Local results and exports");
         File[] runs = RunStore.history(this);
         boolean busy = historyCleanupRunning || historyWriterActive();
         List<File> removable = new ArrayList<>();
-        root.addView(text("Delete removes local results and their exported ZIP. SDK upload data is kept."));
+        root.addView(fieldDescription("Deleting a run removes its results and ZIP export. SDK upload data is kept."));
         if (busy) root.addView(text(historyCleanupRunning ? "Deleting history…"
                 : "History cleanup is unavailable while a test or upload recovery is running."));
         if (runs.length == 0) {
@@ -394,28 +447,35 @@ public class MainActivity extends Activity {
             }
             root.addView(text(runs.length + " runs · " + removable.size() + " can be deleted · "
                     + (runs.length - removable.size()) + " protected"));
-            Button clear = button("Clear deletable history (" + removable.size() + ")",
+            Button clear = dangerButton("Clear deletable history (" + removable.size() + ")",
                     v -> confirmHistoryDeletion(removable));
             clear.setEnabled(!busy && !removable.isEmpty());
             root.addView(clear);
             for (int index = 0; index < runs.length; index++) {
                 File run = runs[index];
                 String reason = reasons.get(index);
-                root.addView(section(run.getName()));
-                root.addView(text(android.text.format.DateFormat.format("yyyy-MM-dd HH:mm:ss", run.lastModified())
-                        + "\n" + run.getAbsolutePath()));
-                if (reason != null) root.addView(text("Protected: " + reason));
-                Button delete = button("Delete run", v -> {
+                LinearLayout entry = card(root, null, null);
+                entry.addView(section(android.text.format.DateFormat.format("MMM dd, yyyy · HH:mm", run.lastModified()).toString()));
+                TextView id = fieldDescription(run.getName()); id.setTextSize(11); id.setTextIsSelectable(true);
+                entry.addView(id);
+                if (reason != null) {
+                    TextView protectedReason = fieldDescription("Protected · " + reason);
+                    protectedReason.setTextColor(0xFF9A6700); entry.addView(protectedReason);
+                }
+                Button export = button("Export ZIP", v -> { latestRunDir = run; exportLatest(); });
+                export.setEnabled(!busy);
+                Button delete = dangerButton("Delete", v -> {
                     List<File> selected = new ArrayList<>();
                     selected.add(run);
                     confirmHistoryDeletion(selected);
                 });
                 delete.setEnabled(!busy && reason == null);
-                root.addView(delete);
+                buttonRow(entry, export, delete);
             }
         }
-        root.addView(button("Home", v -> showHome()));
-        setContent(root);
+        LinearLayout actions = actionBar();
+        actions.addView(button("Home", v -> showHome()));
+        setContent(root, false, actions);
     }
 
     private boolean historyWriterActive() {
@@ -472,9 +532,10 @@ public class MainActivity extends Activity {
         }, "perf-history-cleanup").start();
     }
 
-    private void startSingleRun(String scenario) {
+    private void startSingleRun(String scenario, boolean medium) {
         config.scenario = scenario;
-        if ("baseline".equals(scenario)) config.baselineRatePerSecond = config.lightRatePerSecond;
+        if ("baseline".equals(scenario)) config.baselineRatePerSecond = medium
+                ? config.mediumRatePerSecond : config.lightRatePerSecond;
         startRun(PerfTestRunner.Mode.SINGLE);
     }
 
@@ -483,7 +544,7 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Wait for history cleanup to finish", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (runner != null && runner.isRunning()) {
+        if (historyWriterActive()) {
             Toast.makeText(this, "A run is already active", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -500,13 +561,24 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Use host --mode compare for paired rounds; select one scenario here", Toast.LENGTH_LONG).show();
             return;
         }
-        showRunning("Running " + mode.name().toLowerCase(Locale.US));
+        stopRequested = false; activityLogExpanded = false;
+        activeRunId = ""; activityLog = "";
+        progressMessage = "Preparing the workload…";
+        updateStatus("Preparing");
+        showRunning(mode == PerfTestRunner.Mode.SINGLE ? "baseline".equals(config.scenario)
+                ? (config.baselineRatePerSecond == config.mediumRatePerSecond ? "Medium baseline" : "Light baseline")
+                : "sdk_medium".equals(config.scenario) ? "SDK Medium" : "SDK Light"
+                : "Running " + mode.name().toLowerCase(Locale.US));
         runner = new PerfTestRunner(this, config, new PerfTestRunner.Listener() {
             @Override
             public void onRunStarted(String runId, File runDir) {
                 mainHandler.post(() -> {
                     latestRunDir = runDir;
-                    statusView.setText("Run " + runId + "\n" + runDir.getAbsolutePath());
+                    activeRunId = runId;
+                    if (runIdentityView != null) {
+                        runIdentityView.setText(runId); runIdentityView.setVisibility(View.VISIBLE);
+                    }
+                    updateStatus("Running");
                     appendLog("Started " + runId);
                 });
             }
@@ -521,7 +593,7 @@ public class MainActivity extends Activity {
                 mainHandler.post(() -> {
                     boolean success = false;
                     try {
-                        if (!isDestroyed() && !isFinishing() && resumed && browsingScene != null)
+                        if (!isDestroyed() && !isFinishing() && resumed && browsingScene != null && browsingScene.isShown())
                             success = browsingScene.apply(step, image);
                     } finally { complete.done(success); }
                 });
@@ -531,28 +603,34 @@ public class MainActivity extends Activity {
             public void onRunFinished(String runId, File runDir, JSONObject summary) {
                 mainHandler.post(() -> {
                     latestRunDir = runDir;
-                    statusView.setText("pending".equals(summary.optString("delivery_status"))
-                            ? "Workload finished; SDK delivery pending " + runId
-                            : "Finished " + runId);
-                    if (summary.has("carryover_warning")) statusView.append("\n" + summary.optString("carryover_warning"));
+                    String delivery = summary.optString("delivery_status", "unknown");
+                    progressMessage = "confirmed".equals(delivery) ? "SDK upload confirmed"
+                            : "pending".equals(delivery) ? "Waiting for SDK uploads"
+                            : "not_required".equals(delivery) ? "SDK disabled · no upload required" : "Upload status unknown";
+                    updateStatus("pending".equals(summary.optString("delivery_status"))
+                            ? "Workload finished · upload pending" : stopRequested ? "Run stopped" : "Workload finished");
+                    if (summary.has("carryover_warning")) appendLog(summary.optString("carryover_warning"));
                     appendLog(summary.toString());
+                    mainHandler.postDelayed(() -> refreshControls(), 200);
                 });
             }
 
             @Override
             public void onRunFailed(String message, Throwable throwable) {
                 mainHandler.post(() -> {
-                    statusView.setText("Failed");
+                    updateStatus("Run failed");
                     appendLog(message);
+                    mainHandler.postDelayed(() -> refreshControls(), 200);
                 });
             }
         });
         runner.start(mode);
+        refreshControls();
     }
 
     private void exportLatest() {
-        if (historyCleanupRunning) {
-            Toast.makeText(this, "Wait for history cleanup to finish", Toast.LENGTH_SHORT).show();
+        if (historyCleanupRunning || historyWriterActive()) {
+            Toast.makeText(this, "Wait for the current operation to finish before exporting", Toast.LENGTH_SHORT).show();
             return;
         }
         try {
@@ -563,9 +641,7 @@ public class MainActivity extends Activity {
             }
             File zip = RunStore.zipExistingRun(this, run);
             Toast.makeText(this, "Exported " + zip.getAbsolutePath(), Toast.LENGTH_LONG).show();
-            if (statusView != null) {
-                statusView.setText("Exported:\n" + zip.getAbsolutePath());
-            }
+            updateStatus("ZIP exported");
         } catch (Exception e) {
             Toast.makeText(this, "Export failed: " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
@@ -580,38 +656,156 @@ public class MainActivity extends Activity {
     }
 
     private void appendLog(String message) {
-        if (logView == null) {
-            return;
-        }
-        String current = logView.getText().toString();
-        String next = current + (current.isEmpty() ? "" : "\n") + message;
+        String next = activityLog + (activityLog.isEmpty() ? "" : "\n") + message;
         if (next.length() > 6000) {
             next = next.substring(next.length() - 6000);
         }
-        logView.setText(next);
+        activityLog = next;
+        if (logView != null) logView.setText(next);
+        if (!message.startsWith("{")) {
+            progressMessage = config.browsing() && "Running stress scenarios".equals(message)
+                    ? "Running scripted browsing workload" : message;
+            if (progressCaption != null) progressCaption.setText(progressMessage);
+        }
     }
 
     private LinearLayout baseLayout() {
+        idleControls.clear();
+        launchButton = null; stopButton = null; compatibilityButton = null; exportButton = null;
+        workloadHint = null; statusView = null; logView = null; progressCaption = null; progressBar = null; runIdentityView = null;
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int padding = dp(16);
+        int padding = dp(20);
         root.setPadding(padding, padding, padding, padding);
-        root.setGravity(Gravity.CENTER_HORIZONTAL);
+        root.setBackgroundColor(BACKGROUND);
         return root;
+    }
+
+    private void pageHeader(LinearLayout root, String heading, String description) {
+        TextView label = fieldDescription("ANDROID  /  NATIVE SDK");
+        label.setTextColor(BLUE); label.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        label.setLetterSpacing(.08f);
+        root.addView(label);
+        root.addView(title(heading));
+        TextView subtitle = fieldDescription(description);
+        subtitle.setPadding(0, 0, 0, dp(20)); root.addView(subtitle);
+    }
+
+    private LinearLayout card(LinearLayout parent, String heading, String description) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(16), dp(14), dp(16), dp(16));
+        GradientDrawable background = roundedBackground(0xFFFFFFFF, 18);
+        background.setStroke(dp(1), BORDER); card.setBackground(background);
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+        params.bottomMargin = dp(14); parent.addView(card, params);
+        if (heading != null) card.addView(section(heading));
+        if (description != null) card.addView(fieldDescription(description));
+        return card;
+    }
+
+    private void metricRow(LinearLayout parent, String firstLabel, String firstValue, String secondLabel, String secondValue) {
+        LinearLayout row = new LinearLayout(this);
+        row.setPadding(0, dp(10), 0, dp(8));
+        String[] labels = {firstLabel, secondLabel}, values = {firstValue, secondValue};
+        for (int i = 0; i < labels.length; i++) {
+            LinearLayout column = new LinearLayout(this); column.setOrientation(LinearLayout.VERTICAL);
+            TextView label = fieldDescription(labels[i]); label.setTextSize(10);
+            TextView value = text(values[i]); value.setTextSize(17); value.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            column.addView(label); column.addView(value);
+            row.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
+        }
+        parent.addView(row);
+    }
+
+    private void buttonRow(LinearLayout parent, Button first, Button second) {
+        LinearLayout row = new LinearLayout(this);
+        for (int i = 0; i < 2; i++) {
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+            params.topMargin = dp(8);
+            if (i == 0) params.rightMargin = dp(5); else params.leftMargin = dp(5);
+            row.addView(i == 0 ? first : second, params);
+        }
+        parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private LinearLayout actionBar() {
+        LinearLayout bar = new LinearLayout(this); bar.setOrientation(LinearLayout.VERTICAL);
+        bar.setPadding(dp(20), dp(4), dp(20), dp(12)); bar.setBackgroundColor(0xFFFFFFFF);
+        return bar;
+    }
+
+    private RadioButton radio(String label) {
+        RadioButton radio = new RadioButton(this); radio.setId(View.generateViewId());
+        radio.setText(label); radio.setTextSize(15); radio.setTextColor(INK);
+        radio.setButtonTintList(ColorStateList.valueOf(BLUE));
+        return radio;
+    }
+
+    private void updateWorkloadSelection() {
+        String tier = selectedMedium ? "Medium" : "Light";
+        if (launchButton != null) launchButton.setText(selectedSdk ? "Start SDK " + tier : "Start " + tier + " baseline");
+        if (workloadHint != null) workloadHint.setText(config.browsing()
+                ? (selectedMedium ? config.mediumRatePerSecond + " mixed samples/s · " : "")
+                    + "30 business steps/min · " + (selectedMedium ? "" : "30 HTTP/min · ")
+                    + "4 KiB HTTP · 16 KiB images"
+                : (selectedMedium ? config.mediumRatePerSecond : config.lightRatePerSecond)
+                    + " samples/s · " + config.threadCount + " producers");
+    }
+
+    private void statusCard(LinearLayout root) {
+        LinearLayout status = card(root, "Status", null);
+        statusView = text(statusMessage); statusView.setTextSize(17);
+        statusView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        statusView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.addView(statusView);
+        progressCaption = fieldDescription(progressMessage); status.addView(progressCaption);
+        runIdentityView = fieldDescription(activeRunId); runIdentityView.setTextSize(11); runIdentityView.setTextIsSelectable(true);
+        runIdentityView.setVisibility(activeRunId.isEmpty() ? View.GONE : View.VISIBLE);
+        status.addView(runIdentityView);
+        progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setIndeterminate(true); progressBar.setIndeterminateTintList(ColorStateList.valueOf(BLUE));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, dp(4));
+        params.topMargin = dp(10); status.addView(progressBar, params);
+        updateStatus(statusMessage);
+    }
+
+    private void updateStatus(String message) {
+        statusMessage = message;
+        if (statusView != null) {
+            statusView.setText(message);
+            statusView.setTextColor(message.contains("failed") ? RED : message.contains("pending") ? 0xFF9A6700 : BLUE);
+        }
+        if (progressCaption != null) progressCaption.setText(progressMessage);
+        refreshControls();
+    }
+
+    private void refreshControls() {
+        boolean busy = historyCleanupRunning || historyWriterActive();
+        for (View view : idleControls) view.setEnabled(!busy);
+        if (compatibilityButton != null) compatibilityButton.setEnabled(!busy && !config.browsing());
+        if (exportButton != null) exportButton.setEnabled(!busy && latestRunDir != null);
+        if (stopButton != null) {
+            stopButton.setEnabled(runner != null && runner.isRunning() && !stopRequested);
+            stopButton.setText(stopRequested ? "Stopping…" : "Stop run");
+        }
+        if (progressBar != null) progressBar.setVisibility(busy ? View.VISIBLE : View.GONE);
     }
 
     private TextView title(String value) {
         TextView text = text(value);
-        text.setTextSize(22);
+        text.setTextSize(28);
+        text.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         text.setGravity(Gravity.START);
-        text.setPadding(0, dp(4), 0, dp(12));
+        text.setPadding(0, dp(4), 0, dp(6));
         return text;
     }
 
     private TextView section(String value) {
         TextView text = text(value);
-        text.setTextSize(16);
-        text.setPadding(0, dp(18), 0, dp(6));
+        text.setTextSize(17);
+        text.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        text.setPadding(0, 0, 0, dp(6));
         return text;
     }
 
@@ -619,7 +813,8 @@ public class MainActivity extends Activity {
         TextView view = new TextView(this);
         view.setText(value);
         view.setTextSize(14);
-        view.setTextColor(0xFF222222);
+        view.setTextColor(INK);
+        view.setLineSpacing(dp(2), 1);
         view.setGravity(Gravity.START);
         view.setPadding(0, dp(4), 0, dp(4));
         view.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -627,9 +822,38 @@ public class MainActivity extends Activity {
     }
 
     private Button button(String label, View.OnClickListener listener) {
+        return styledButton(label, listener, 0xFFFFFFFF, BLUE, BORDER);
+    }
+
+    private Button primaryButton(String label, View.OnClickListener listener) {
+        return styledButton(label, listener, BLUE, 0xFFFFFFFF, BLUE);
+    }
+
+    private Button dangerButton(String label, View.OnClickListener listener) {
+        return styledButton(label, listener, 0xFFFFF5F3, RED, 0xFFF3D2CB);
+    }
+
+    private Button quietButton(String label, View.OnClickListener listener) {
+        return styledButton(label, listener, 0x00000000, MUTED, 0x00000000);
+    }
+
+    private Button styledButton(String label, View.OnClickListener listener, int fill, int ink, int stroke) {
         Button button = new Button(this);
         button.setText(label);
         button.setAllCaps(false);
+        button.setTextSize(14); button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        button.setMinHeight(dp(48)); button.setMinimumHeight(dp(48));
+        button.setPadding(dp(12), dp(10), dp(12), dp(10));
+        button.setStateListAnimator(null);
+        button.setTextColor(new ColorStateList(new int[][]{{-android.R.attr.state_enabled}, {}},
+                new int[]{0xFF78869A, ink}));
+        GradientDrawable enabled = roundedBackground(fill, 12); enabled.setStroke(dp(1), stroke);
+        GradientDrawable disabled = roundedBackground(0xFFEAF0F6, 12);
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{-android.R.attr.state_enabled}, disabled);
+        states.addState(new int[]{}, enabled);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x222563EB), states,
+                roundedBackground(0xFFFFFFFF, 12)));
         button.setOnClickListener(listener);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         params.setMargins(0, dp(6), 0, 0);
@@ -642,13 +866,21 @@ public class MainActivity extends Activity {
         editText.setHint(hint);
         editText.setText(value == null ? "" : value);
         editText.setSingleLine(true);
+        editText.setId(View.generateViewId());
+        editText.setTextSize(15); editText.setTextColor(INK); editText.setHintTextColor(MUTED);
+        editText.setMinHeight(dp(48)); editText.setPadding(dp(12), dp(10), dp(12), dp(10));
+        StateListDrawable borders = new StateListDrawable();
+        GradientDrawable focused = roundedBackground(0xFFFFFFFF, 10); focused.setStroke(dp(2), BLUE);
+        GradientDrawable normal = roundedBackground(0xFFF8FAFD, 10); normal.setStroke(dp(1), BORDER);
+        borders.addState(new int[]{android.R.attr.state_focused}, focused);
+        borders.addState(new int[]{}, normal); editText.setBackground(borders);
         editText.setInputType(password ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD : InputType.TYPE_CLASS_TEXT);
         editText.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         return editText;
     }
 
     private void addInput(LinearLayout root, String label, String description, EditText editText) {
-        root.addView(fieldLabel(label));
+        TextView field = fieldLabel(label); field.setLabelFor(editText.getId()); root.addView(field);
         if (description != null && !description.isEmpty()) {
             root.addView(fieldDescription(description));
         }
@@ -658,16 +890,17 @@ public class MainActivity extends Activity {
     private TextView fieldLabel(String value) {
         TextView text = text(value);
         text.setTextSize(14);
-        text.setTextColor(0xFF111111);
-        text.setPadding(0, dp(10), 0, 0);
+        text.setTextColor(INK);
+        text.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        text.setPadding(0, dp(14), 0, dp(6));
         return text;
     }
 
     private TextView fieldDescription(String value) {
         TextView text = text(value);
         text.setTextSize(12);
-        text.setTextColor(0xFF666666);
-        text.setPadding(0, dp(1), 0, dp(2));
+        text.setTextColor(MUTED);
+        text.setPadding(0, dp(1), 0, dp(6));
         return text;
     }
 
@@ -675,8 +908,9 @@ public class MainActivity extends Activity {
         CheckBox checkBox = new CheckBox(this);
         checkBox.setText(label);
         checkBox.setChecked(checked);
-        checkBox.setOnCheckedChangeListener((CompoundButton buttonView, boolean isChecked) -> {
-        });
+        checkBox.setTextColor(INK); checkBox.setTextSize(14); checkBox.setMinHeight(dp(48));
+        checkBox.setButtonTintList(ColorStateList.valueOf(BLUE));
+        checkBox.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
         return checkBox;
     }
 
@@ -685,30 +919,42 @@ public class MainActivity extends Activity {
     }
 
     private void setContent(LinearLayout root, boolean showReplayScene) {
+        setContent(root, showReplayScene, null);
+    }
+
+    private void setContent(LinearLayout root, boolean showReplayScene, LinearLayout actions) {
+        setContent(root, showReplayScene, actions, true);
+    }
+
+    private void setContent(LinearLayout root, boolean showReplayScene, LinearLayout actions, boolean showBrowsingPreview) {
         Choreographer.getInstance().removeFrameCallback(replayAnimation);
         replayScene = null;
         replayMarker = null;
-        browsingScene = null;
-        ScrollView scrollView = new ScrollView(this);
-        scrollView.addView(root);
-        if (!showReplayScene) {
-            setContentView(scrollView);
-            return;
+        if (browsingScene != null && browsingScene.getParent() instanceof android.view.ViewGroup) {
+            ((android.view.ViewGroup) browsingScene.getParent()).removeView(browsingScene);
         }
+        if (!config.browsing()) browsingScene = null;
+        ScrollView scrollView = new ScrollView(this);
+        scrollView.setFillViewport(true); scrollView.setBackgroundColor(BACKGROUND);
+        scrollView.setClipToPadding(false);
+        scrollView.addView(root);
         LinearLayout screen = new LinearLayout(this);
         screen.setOrientation(LinearLayout.VERTICAL);
+        screen.setBackgroundColor(BACKGROUND);
         screen.addView(scrollView, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
-        if (config.browsing()) {
-            browsingScene = new BrowsingSceneView(this);
+        if (!showReplayScene) {
+            if (actions != null) screen.addView(actions);
+            setContentView(screen); return;
+        }
+        if (config.browsing() && showBrowsingPreview) {
+            if (browsingScene == null) browsingScene = new BrowsingSceneView(this);
             screen.addView(browsingScene);
-            setContentView(screen);
-            return;
         }
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(16), dp(4), dp(16), dp(6));
-        TextView caption = text("Same animation for baseline and SDK runs");
+        panel.setPadding(dp(20), dp(4), dp(20), dp(10));
+        TextView caption = text("Replay motion · continuous native animation");
         caption.setTextSize(12);
         caption.setPadding(0, 0, 0, dp(2));
         panel.addView(caption);
@@ -718,13 +964,14 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(40)));
         replayMarker = new View(this);
         replayMarker.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        replayMarker.setBackground(roundedBackground(0xFF0099FF, 9));
+        replayMarker.setBackground(roundedBackground(BLUE, 9));
         FrameLayout.LayoutParams markerParams = new FrameLayout.LayoutParams(dp(32), dp(32));
         markerParams.leftMargin = dp(12);
         markerParams.gravity = Gravity.CENTER_VERTICAL;
         replayScene.addView(replayMarker, markerParams);
         screen.addView(panel, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        if (actions != null) screen.addView(actions);
         setContentView(screen);
         startReplayAnimation();
     }
