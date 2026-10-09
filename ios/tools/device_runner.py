@@ -68,16 +68,48 @@ class CoreDevice:
                          '--domain-identifier',BUNDLE,'--source',str(source),'--destination',str(destination))
 
 
-def select_device(result,identifier):
+def _inventory_device(result,identifier):
     devices=result.get('devices')
     if not isinstance(devices,list):raise DeviceError('Unsupported device inventory schema')
-    matches=[v for v in devices if v.get('identifier')==identifier]
+    matches=[v for v in devices if isinstance(v,dict) and v.get('identifier')==identifier]
     if len(matches)!=1:raise DeviceError('The specified paired device was not found')
-    device=matches[0]
+    device=dict(matches[0])
+    properties=device.get('properties') or {}
+    if not isinstance(properties,dict):raise DeviceError('Unsupported device properties schema')
+    # Recent devicectl versions deprecate the legacy fields. Normalize the new
+    # properties for existing consumers, including the USB/RVI identity check.
+    for category,legacy in (('hardware','hardwareProperties'),('connection','connectionProperties')):
+        old=device.get(legacy) or {};current=properties.get(category) or {}
+        if not isinstance(old,dict) or not isinstance(current,dict):
+            raise DeviceError('Unsupported device properties schema')
+        device[legacy]={**old,**current}
+    if 'state' in (properties.get('connection') or {}):
+        device['connectionProperties']['tunnelState']=properties['connection']['state']
     if device.get('hardwareProperties',{}).get('platform')!='iOS':raise DeviceError('The selected device is not iOS')
+    return device
+
+
+def select_device(result,identifier):
+    device=_inventory_device(result,identifier)
     if device.get('connectionProperties',{}).get('tunnelState')!='connected':
         raise DeviceError('The paired iOS device is unavailable; connect, unlock and trust it before running')
     return device
+
+
+def require_device(core,identifier):
+    """Resolve an existing paired iPhone and establish its connection if needed."""
+    inventory=core.call('list','devices')
+    device=_inventory_device(inventory,identifier)
+    connection=device['connectionProperties']
+    if connection.get('tunnelState')!='connected' and connection.get('pairingState')=='paired':
+        # Inventory is a snapshot, not a connection attempt. The read-only
+        # details command can connect to built-in services on a paired device.
+        # CoreDevice.call bounds this single attempt; pairing alone never passes.
+        try:device=core.call('device','info','details','--device',identifier)
+        except DeviceError as error:
+            raise DeviceError('The paired iOS device could not establish a CoreDevice connection; '
+                              'unlock it and check its USB connection and Developer Mode') from error
+    return select_device({'devices':[device]},identifier)
 
 
 def check_app(app):
@@ -221,7 +253,7 @@ def collect(core,manifest,path,wait_seconds,poll_seconds=3,network=None):
 
 def start(core,args,manifest,path,profile,runtime_environment=None,network=None):
     device=args.device
-    select_device(core.call('list','devices'),device);check_app(args.app)
+    require_device(core,device);check_app(args.app)
     process_boundary = None
     if not args.fresh_install and not (args.compatibility or args.network_probe):
         result=core.call('device','info','apps','--device',device,'--bundle-id',BUNDLE)
@@ -278,7 +310,7 @@ def prepare_network(core,args,manifest,path):
     if capture not in ('rvi','off'):raise DeviceError('FT_PERF_IOS_NETWORK_CAPTURE must be rvi or off')
     if manifest['mode']!='performance' or capture=='off':return None
     from rvi_network import RviNetworkCollector,device_identity
-    device=select_device(core.call('list','devices'),args.device)
+    device=require_device(core,args.device)
     network=RviNetworkCollector(path.parent/'network-capture',device_identity(device),manifest['launch_id'],BUNDLE)
     manifest['network_capture_directory']=str(network.directory);save(path,manifest)
     network.start()
@@ -325,7 +357,7 @@ def _execute(args, profile=None, source_environment=None, comparison_output=None
             result=collect(core,manifest,path,args.wait_seconds or 120)
         else:
             if args.preflight:
-                select_device(core.call('list','devices'),args.device)
+                require_device(core,args.device)
                 if args.app:check_app(args.app.resolve())
                 print(json.dumps({'status':'ready','device_id':args.device,'app_checked':args.app is not None,'acceptance_status':'pending'}));return 0
             args.app=args.app.resolve()

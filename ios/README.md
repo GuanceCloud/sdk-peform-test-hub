@@ -426,7 +426,11 @@ python3 tools/perf/run.py --platform ios --framework native \
 ```
 
 Preflight verifies the selected device and, when supplied, app bundle/platform,
-embedded provisioning profile and code signature. It does not install or launch,
+embedded provisioning profile and code signature. If an already-paired iPhone has
+no active CoreDevice connection in the inventory, the runner makes one bounded,
+read-only `devicectl device info details` request before checking readiness again.
+Both current and deprecated devicectl property fields are supported; pairing alone
+does not establish readiness. Preflight does not install or launch,
 check workload/upload reachability or establish that physical measurements pass
 acceptance. It accepts no profile, workload/output overrides or test mode.
 

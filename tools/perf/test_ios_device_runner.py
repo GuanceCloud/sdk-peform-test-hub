@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import uuid
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -57,6 +57,71 @@ class DeviceRunnerTests(unittest.TestCase):
             if field=='platform':device['hardwareProperties']['platform']=value
             if field=='id':device['identifier']=value
             with self.assertRaises(runner.DeviceError):runner.select_device(data,DEVICE)
+
+    def test_current_properties_work_without_deprecated_fields_for_usb_capture(self):
+        from rvi_network import device_identity
+        udid='00000000-0000000000000000'
+        device={'identifier':DEVICE,'properties':{
+            'hardware':{'platform':'iOS','udid':udid},
+            'connection':{'state':'connected','pairingState':'paired','transportType':'wired'}}}
+        result=runner.select_device({'devices':[device]},DEVICE)
+        self.assertEqual(device_identity(result),udid)
+        self.assertNotIn('hardwareProperties',device)
+
+    def test_current_properties_override_stale_deprecated_connection(self):
+        device=FakeDevice().call('list','devices')['devices'][0]
+        device['properties']={'connection':{'state':'disconnected','pairingState':'paired'}}
+        with self.assertRaises(runner.DeviceError):runner.select_device({'devices':[device]},DEVICE)
+
+    def test_connected_inventory_does_not_need_another_device_command(self):
+        core=FakeDevice()
+        self.assertEqual(runner.require_device(core,DEVICE)['identifier'],DEVICE)
+        self.assertEqual([call[0] for call in core.calls],[('list','devices')])
+
+    def test_paired_inactive_device_connects_through_read_only_details(self):
+        for state in ('disconnected','connecting','unavailable'):
+            with self.subTest(state=state):
+                inventory=FakeDevice().call('list','devices')
+                inventory['devices'][0]['connectionProperties'].update(tunnelState=state,pairingState='paired')
+                details={'identifier':DEVICE,'properties':{'hardware':{'platform':'iOS'},
+                    'connection':{'state':'connected','pairingState':'paired','transportType':'wired'}}}
+                core=Mock();core.call.side_effect=[inventory,details]
+                self.assertEqual(runner.require_device(core,DEVICE)['connectionProperties']['tunnelState'],'connected')
+                self.assertEqual([call.args for call in core.call.call_args_list],
+                    [('list','devices'),('device','info','details','--device',DEVICE)])
+
+    def test_details_never_accept_an_offline_or_different_device(self):
+        inventory=FakeDevice().call('list','devices')
+        inventory['devices'][0]['connectionProperties'].update(tunnelState='disconnected',pairingState='paired')
+        for change in ('offline','identity','platform'):
+            with self.subTest(change=change):
+                details=json.loads(json.dumps(inventory['devices'][0]))
+                if change!='offline':details['connectionProperties']['tunnelState']='connected'
+                if change=='identity':details['identifier']='another-device'
+                if change=='platform':details['hardwareProperties']['platform']='tvOS'
+                core=Mock();core.call.side_effect=[inventory,details]
+                with self.assertRaises(runner.DeviceError):runner.require_device(core,DEVICE)
+                self.assertEqual(core.call.call_count,2)
+
+    def test_unpaired_unknown_and_non_ios_devices_are_not_probed(self):
+        for change in ('unpaired','identity','platform'):
+            with self.subTest(change=change):
+                inventory=FakeDevice().call('list','devices');device=inventory['devices'][0]
+                device['connectionProperties'].update(tunnelState='disconnected',pairingState='paired')
+                if change=='unpaired':device['connectionProperties']['pairingState']='unpaired'
+                if change=='identity':device['identifier']='another-device'
+                if change=='platform':device['hardwareProperties']['platform']='tvOS'
+                core=Mock();core.call.return_value=inventory
+                with self.assertRaises(runner.DeviceError):runner.require_device(core,DEVICE)
+                core.call.assert_called_once_with('list','devices')
+
+    def test_connection_attempt_failure_is_bounded_and_actionable(self):
+        inventory=FakeDevice().call('list','devices')
+        inventory['devices'][0]['connectionProperties'].update(tunnelState='disconnected',pairingState='paired')
+        core=Mock();core.call.side_effect=[inventory,runner.DeviceError('Device command timed out')]
+        with self.assertRaisesRegex(runner.DeviceError,'CoreDevice connection'):
+            runner.require_device(core,DEVICE)
+        self.assertEqual(core.call.call_count,2)
 
     def test_backup_failure_never_uninstalls_or_launches(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(runner,'check_app'):

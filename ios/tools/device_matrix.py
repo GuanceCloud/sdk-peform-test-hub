@@ -57,7 +57,7 @@ def execute_compare(args, profile):
     from preserved_compare import execute_compare as execute_shared
     fixture=validate_comparison_fixture(profile,os.environ)
     with device.device_lock(args.device):
-        device.select_device(device.CoreDevice().call('list','devices'),args.device)
+        device.require_device(device.CoreDevice(),args.device)
         device.check_app(args.app.resolve())
         fingerprint=app_digest(args.app.resolve())
 
@@ -251,7 +251,7 @@ def execute(core,path,matrix,profiles,app,identifier,wait_seconds=None,allow_new
                                              'collect attempted cases only and retain pending cases')
                 if case.get('status')!='pending':raise device.DeviceError('Attempt checkpoint is missing; refusing to relaunch')
                 if app is None:raise device.DeviceError('Provide --app to launch remaining pending cases with the original build')
-                device.select_device(core.call('list','devices'),identifier);device.check_app(app)
+                device.require_device(core,identifier);device.check_app(app)
                 if app_digest(app)!=fingerprint:raise device.DeviceError('App changed while the matrix was running')
                 matrix['app_sha256']=fingerprint;device.save(path,matrix)
                 if index:

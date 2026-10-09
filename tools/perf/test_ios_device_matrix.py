@@ -66,7 +66,7 @@ class DeviceMatrixTests(unittest.TestCase):
         self.enterContext(patch.object(device,'require_disposable_storage'))
         self.start=self.enterContext(patch.object(device,'start',side_effect=self.fake.start))
         self.collect=self.enterContext(patch.object(device,'collect',side_effect=self.fake.collect))
-        self.enterContext(patch.object(device,'select_device'))
+        self.enterContext(patch.object(device,'require_device'))
         self.enterContext(patch.object(device,'check_app'))
         self.enterContext(patch.object(device,'prepare_network',return_value=None))
         self.report=self.enterContext(patch.object(scheduler,'report_run'))
