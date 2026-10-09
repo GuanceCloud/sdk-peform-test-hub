@@ -50,6 +50,8 @@ def add_common_arguments(parser, default_platform=None, default_framework='nativ
     parser.add_argument('--suite', help='Configuration suite for matrix mode; supported values depend on the adapter')
     parser.add_argument('--tiers', nargs='+', choices=('light', 'medium'),
                         help='Workload tiers for compare; also supported by Cocos matrix (default: both)')
+    parser.add_argument('--compare-replay', action='store_true',
+                        help='Native compare: baseline, SDK Replay off and SDK Replay on per tier/repetition')
     parser.add_argument('--scenario', choices=('baseline', 'sdk_light', 'sdk_medium'),
                         help='Workload for single mode')
     parser.add_argument('--duration-seconds', '--seconds', dest='seconds', type=int,
@@ -106,6 +108,9 @@ def normalize(parser, args):
         parser.error('--run-id requires --mode recover-uploads')
     if args.suite and args.mode != 'matrix':
         parser.error('--suite requires --mode matrix')
+    if args.compare_replay and (args.mode != 'compare' or args.framework != 'native'
+                               or args.fresh_install or getattr(args, 'preflight', False)):
+        parser.error('--compare-replay requires native compare with preserved storage, without preflight')
     if args.tiers:
         if args.mode not in ('compare', 'matrix'):
             parser.error('--tiers requires --mode compare or Cocos matrix')

@@ -31,16 +31,18 @@ reads the adapter entries before installation or launch.
 | Log / RUM / Trace | Module settings are mapped by SDKAdapter | Complete standalone SDK configuration | Do not infer independently switchable Cocos modules |
 | Replay | Explicit module; requires RUM | Explicit recorder switch; requires sampled RUM | On/off controls must match every other recorded condition |
 | Threads | 1–8 actual producers; default 2 | Exactly one engine thread | Cocos logical lanes (default 8) and in-flight capacity (256) are namespaced extensions |
-| Compare | Fresh-process simulator exploratory pairs; stricter device/matrix paths retain their documented gates | Shared preserved-process scheduler; light/medium baseline, SDK and Replay controls | A readable settled upload boundary permits the next exploratory process; it does not confirm ingestion |
+| Compare | Fresh-process exploratory pairs on device and simulator, including three-variant Replay comparison; matrix/fresh-install paths retain their documented gates | Shared preserved-process scheduler; light/medium baseline, SDK and Replay controls | A readable settled upload boundary permits the next exploratory process; it does not confirm ingestion |
 | Matrix | Five suites, planning and historical checkpoint recovery | Six suites, planning plus manual stage/register | Cocos compare automation does not make every matrix suite automatically executable |
 | Fresh install | Baseline-only when no SDK data exists; SDK cache retained | Rejected by the shared/direct runner | Queue emptiness and history backup cannot authorize deleting unconfirmed SDK data |
 | Delivery confirmation | Shared native queue probe and bounded drain; whole-round acknowledgement absent | Reuses the corresponding native queue probe/drain plus FTDiagnostics | Native self-monitoring and queue settlement do not establish whole-run server ingestion |
 | iOS simulator Cocos transport | Not applicable | Implemented through existing native simulator transport | Existing iPhone 17 ARM64 simulator validated with the default 18-case campaign; 12 SDK cases exported Diagnostics and reached queue empty, six baseline boundaries were not required; local receipt does not confirm backend ingestion |
 
 Native iOS operational examples use the repository-root `tools/perf/run.py` entry
-with `--platform ios --framework native`. Simulator compare is executable with
-retained storage; new physical compare and both targets' matrix execution remain
-blocked by the missing whole-round delivery barrier. Matrix planning is local.
+with `--platform ios --framework native`. Both targets support compare with
+retained storage; physical compare requires an explicit device-reachable controlled
+HTTP fixture and a signed Release app. Both targets' matrix execution and
+fresh-install comparisons remain blocked by the missing whole-round delivery
+barrier. Matrix planning is local. Real-device comparison acceptance remains pending.
 Physical `--preflight` checks device/signing only, and `--resume` collects original
 single/historical matrix checkpoints without replacement profiles or new cases.
 Same-process upload observation uses `--mode recover-uploads` while the original
@@ -65,7 +67,7 @@ The versioned `tools/perf/parameter_registry.json` owns common defaults and boun
 | platform, framework | Adapter selection | OS and framework remain separate in v2 | Wrong identity rejected; legacy `platform: cocos` remains v1 only |
 | target, device, app | Platform transport/build selection | CLI-only; explicit physical identity; unique booted native iOS simulator resolution | Unsupported target or mismatched Android emulator rejected before install |
 | mode, suite, scenario | Legacy launch flags or matrix planner | single/sdk_light; suite implies matrix/core | Conflicting flags and unknown suites rejected |
-| duration, warmup | workload seconds | 60 / 10; CLI overrides preserve warmup | Bounds rejected; physical iOS compare/matrix requires at least 60 measured seconds |
+| duration, warmup | workload seconds | 60 / 10; CLI overrides preserve warmup | Bounds rejected; legacy physical iOS matrix requires at least 60 measured seconds |
 | cooldown, repetitions | Between-case gap and repeats | 15 seconds / 3; compare/matrix only | Single-mode overrides rejected |
 | baseline/light/medium rate | Workload samples per second | 20 / 20 / 80 across all producers | Baseline CLI override only in single baseline mode |
 | threads | Actual workload producers | 2 native / explicitly 1 Cocos | No silent conversion to logical tasks |

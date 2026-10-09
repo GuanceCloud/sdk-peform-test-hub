@@ -38,6 +38,7 @@
     "rum": true,
     "trace": true,
     "replay": true,
+    "independent_module_switches": true,
     "replay_requires_rum": true,
     "whole_run_delivery_confirmation": false
   },

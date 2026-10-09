@@ -1178,6 +1178,11 @@ var FTPerfReportCore = (function () {
                  a.baseline_case_id !== b.baseline_case_id) {
         reasons.push('Replay control belongs to another baseline case or repetition');
       }
+      var nativePair = (a.platform === 'android' || a.platform === 'ios') && a.platform === b.platform;
+      if (nativePair && pair.kind === 'replay_increment' &&
+          (!a.baseline_run_id || a.baseline_run_id !== b.baseline_run_id || a.replay_control_run_id !== b.run_id)) {
+        reasons.push('Replay control belongs to another baseline run or repetition');
+      }
       function settledProcess(run) {
         var boundary = run.process_boundary || {}, isolation = run.isolation_evidence || {};
         var cocosInitial = run.platform === 'cocos' && run.scenario === 'baseline' &&
@@ -1201,6 +1206,14 @@ var FTPerfReportCore = (function () {
         (pair.kind === 'sdk_total' ? a.baseline_run_id === b.run_id :
           a.replay_control_run_id === b.run_id && a.process_boundary.previous_run_id === b.run_id);
       settledPair = settledPair || cocosSettledPair;
+      var nativeReplayPair = nativePair && settledProcess(a) && settledProcess(b) && !!b.run_id &&
+        a.isolation_evidence.launch_id !== b.isolation_evidence.launch_id &&
+        (pair.kind === 'sdk_total'
+          ? a.baseline_run_id === b.run_id && !!a.replay_control_run_id &&
+            a.process_boundary.previous_run_id === a.replay_control_run_id
+          : a.replay_control_run_id === b.run_id && a.baseline_run_id === b.baseline_run_id &&
+            !!a.baseline_run_id && a.process_boundary.previous_run_id === b.run_id);
+      settledPair = settledPair || nativeReplayPair;
       var carryover = [a, b].some(function (run) {
         return (run.process_boundary || {}).policy === 'forced_preserved_process_v1';
       });
@@ -1350,6 +1363,24 @@ var FTPerfReportCore = (function () {
     }
     function applied(run) {
       if (run.sdk_projection && typeof run.sdk_projection === 'object') return run.sdk_projection;
+      if (run.platform === 'android' || run.platform === 'ios') {
+        var source = (run.platform === 'android' ? run.applied_config : run.effective_config) || {};
+        var moduleKey = run.platform === 'android' ? 'modules' : 'module_enabled';
+        var modules = source[moduleKey] || {};
+        var flag = modules[run.platform === 'android' ? 'replay_initialized' : 'replay'];
+        var other = {};
+        Object.keys(source).forEach(function (key) {
+          if (key !== 'FTSessionReplayConfig' && key !== 'run_id' && key !== moduleKey) other[key] = source[key];
+        });
+        other[moduleKey] = {};
+        Object.keys(modules).forEach(function (key) {
+          if (key !== 'replay' && key !== 'replay_initialized' && key !== 'replay_failure') other[moduleKey][key] = modules[key];
+        });
+        return {replay_truthy: flag === true && present(source.FTSessionReplayConfig),
+          replay_key_present: flag !== false || Object.prototype.hasOwnProperty.call(source, 'FTSessionReplayConfig'),
+          nonempty: present(source.FTSDKConfig) && present(modules),
+          other_fingerprint: stableStringify(other), full_fingerprint: stableStringify(other)};
+      }
       var effective = run.effective_config && typeof run.effective_config === 'object'
         ? run.effective_config : {};
       var sdk = effective.sdk && typeof effective.sdk === 'object' ? effective.sdk : {};
@@ -1377,8 +1408,9 @@ var FTPerfReportCore = (function () {
       var b = pair.reference && pair.reference.run && typeof pair.reference.run === 'object'
         ? pair.reference.run : {};
       var reasons = [];
-      if (a.platform !== 'cocos' || b.platform !== 'cocos') {
-        reasons.push('Replay increment requires Cocos runs');
+      var native = (a.platform === 'android' || a.platform === 'ios') && a.platform === b.platform;
+      if (!native && (a.platform !== 'cocos' || b.platform !== 'cocos')) {
+        reasons.push('Replay increment requires matching Android, iOS or Cocos hosts');
       }
       if ((a.scenario !== 'sdk_light' && a.scenario !== 'sdk_medium') || a.scenario !== b.scenario) {
         reasons.push('Replay control must use the same SDK-enabled scenario');
@@ -1388,7 +1420,7 @@ var FTPerfReportCore = (function () {
         var requested = run.requested_config && typeof run.requested_config === 'object'
           ? run.requested_config : {};
         var config = run.config && typeof run.config === 'object' ? run.config : {};
-        if (requested.replay_enabled !== enabled || config.enable_session_replay !== enabled) {
+        if ((!native && requested.replay_enabled !== enabled) || config.enable_session_replay !== enabled) {
           reasons.push('Replay on/off switches are missing or inconsistent');
         }
       });
@@ -1396,7 +1428,10 @@ var FTPerfReportCore = (function () {
         b.execution_policy === a.execution_policy && present(a.acceptance_gate) &&
         equal(a.acceptance_gate, b.acceptance_gate) &&
         !present(a.ios_gate_evidence_digest) && !present(b.ios_gate_evidence_digest);
-      ['sdk_versions', 'sdk_version', 'session_replay_version', 'ios_gate_evidence_digest']
+      var versionKeys = native ? ['sdk_version', 'session_replay_version']
+        : ['sdk_versions', 'sdk_version', 'session_replay_version', 'ios_gate_evidence_digest'];
+      if (native && (present(a.sdk_versions) || present(b.sdk_versions))) versionKeys.push('sdk_versions');
+      versionKeys
         .forEach(function (key) {
           if (key === 'ios_gate_evidence_digest' && exploratoryWithoutGate) return;
           if (!present(a[key]) || !equal(a[key], b[key])) {
@@ -1405,11 +1440,32 @@ var FTPerfReportCore = (function () {
         });
       var ar = a.requested_config && typeof a.requested_config === 'object' ? a.requested_config : {};
       var br = b.requested_config && typeof b.requested_config === 'object' ? b.requested_config : {};
-      ['sdk_config', 'engine', 'workload', 'measurement'].forEach(function (key) {
-        if (!present(ar[key]) || !equal(ar[key], br[key])) {
-          reasons.push('Different or missing requested ' + key + ' for Replay control');
+      if (native) {
+        function nativeRequested(run) {
+          if (typeof run.native_requested_fingerprint === 'string') return run.native_requested_fingerprint;
+          var config = {}, requested = {}, raw = run.requested_config || {};
+          Object.keys(run.config || {}).forEach(function (key) {
+            if (key !== 'enable_session_replay') config[key] = run.config[key];
+          });
+          Object.keys(raw).forEach(function (key) {
+            if (key !== 'modules' && key !== 'replay_enabled') requested[key] = raw[key];
+          });
+          if (raw.modules) {
+            requested.modules = {};
+            Object.keys(raw.modules).forEach(function (key) {
+              if (key !== 'replay') requested.modules[key] = raw.modules[key];
+            });
+          }
+          return stableStringify({config: config, requested_config: requested});
         }
-      });
+        if (!equal(nativeRequested(a), nativeRequested(b))) reasons.push('Requested native settings differ beyond Replay');
+      } else {
+        ['sdk_config', 'engine', 'workload', 'measurement'].forEach(function (key) {
+          if (!present(ar[key]) || !equal(ar[key], br[key])) {
+            reasons.push('Different or missing requested ' + key + ' for Replay control');
+          }
+        });
+      }
       var left = applied(a), right = applied(b);
       if (!left.replay_truthy || right.replay_key_present || !right.nonempty) {
         reasons.push('Applied Replay configuration does not prove on/off control');

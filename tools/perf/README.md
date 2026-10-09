@@ -250,6 +250,7 @@ Stop the collector after the uploader settles. Validate its protocol with
 | `--scenario` | Workload selected in single mode |
 | `--suite` | Configuration variants selected in matrix mode, default core |
 | `--tiers light` / `--tiers medium` | Restrict compare to selected workload tiers; also supported by Cocos matrix |
+| `--compare-replay` | Native compare: baseline → SDK Replay off → SDK Replay on per selected tier and repetition |
 | `--profile` | Adapter configuration; SDK-specific settings remain here |
 | `--duration-seconds` | Measured duration per case, excluding warmup/cooldown |
 | `--warmup-seconds` | Warmup per case |
@@ -275,11 +276,29 @@ SDK without Replay and SDK with Replay) and one owned process per case.
 Use `--tiers light` with `--mode compare` for only the light-load matched pair;
 the scheduler still owns case links, queue settlement, and the combined report.
 Cocos retains its Replay-off control and Replay-on case for the selected tier.
-Native iOS simulator `compare` automatically executes four fresh-process cases
-with preserved storage and a fixed loopback HTTP fixture, links matching baselines,
+Native Android and native iOS comparisons on devices and simulators also support `--compare-replay`.
+RUM must remain enabled; all other profile settings remain identical. Each tier
+and repetition gets one SDK-off baseline, one SDK case with Replay disabled and
+one SDK case with Replay enabled. Both SDK cases link to that round's baseline;
+the Replay-on case also links to its immediately preceding Replay-off control.
+`--tiers light --repetitions 3 --compare-replay` schedules nine sequential cases;
+selecting both tiers schedules eighteen. Omitting the option retains the existing
+two-case pair per tier. The option is CLI scheduling metadata, recorded in the
+resolution and matrix; it is unavailable in single/matrix, preflight, fresh-install,
+or framework modes. Case profiles are retained under the comparison output.
+The shared HTML/Word model reports both SDK-versus-baseline differences and the
+validated Replay-on-versus-off difference, with independent per-round links.
+Missing applied configuration, different non-Replay settings or mismatched
+controls invalidate the Replay difference. Preserved storage remains exploratory.
+Native iOS `compare` automatically executes four fresh-process cases by default
+with preserved storage, links matching baselines,
 and writes a combined report. These are exploratory differences; preserved caches
-do not establish strict isolation. Physical `compare` and native iOS `matrix`
-execution remain gated on whole-round SDK delivery. Matrix planning still describes
+do not establish strict isolation. Simulator compare owns a temporary loopback
+fixture; physical compare requires an explicit device-reachable controlled fixture,
+a signed Release app and one selected connected device. Its per-launch checkpoints
+retain collection-only recovery while the shared scheduler owns case links and
+the combined report. Native iOS `matrix` and fresh-install comparisons
+remain gated on whole-round SDK delivery. Matrix planning still describes
 fresh installations per case. iOS single runs retain storage and finish after
 observed queue settlement. Subsequent iOS single runs use fresh processes with
 preserved caches; discarded batches or drain timeouts block continuation. Queue settlement does not authorize fresh-install deletion.
@@ -327,7 +346,7 @@ active-use proxy and a sustained stress preset, not production event-rate eviden
 
 | Platform/framework | Shared entry point |
 | --- | --- |
-| iOS/native | Single/compatibility/network on both targets; simulator compare with retained storage; physical compare and matrix execution gated on delivery confirmation |
+| iOS/native | Single/compatibility/network and retained-storage compare on both targets, including `--compare-replay`; physical compare requires an external controlled fixture; matrix/fresh-install execution gated on delivery confirmation |
 | Android/native | Single/compatibility; one-device compare/matrix, device-free matrix planning and same-process upload-only recovery; network/fresh-install pending |
 | iOS/Cocos | Single/compare on physical devices and existing booted simulators; shared preserved-process scheduling; optional verified iOS gate; matrix planning |
 | Android/Cocos | Single/compare on physical devices and existing emulators; shared preserved-process scheduling; optional verified iOS gate; matrix planning |

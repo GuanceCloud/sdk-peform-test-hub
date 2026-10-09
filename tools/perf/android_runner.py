@@ -126,7 +126,8 @@ def intent_arguments(args, profile, launch_id, environment):
         ('FT_PERF_HTTP_URL', 'http_request_url', 'https://example.com/'),
         ('FT_PERF_HTTP_WORKLOAD_ID', 'http_workload_id', '')]:
         result += ['--es', extra, environment.get(key, default)]
-    for key, extra in [('FT_PERF_MATRIX_CASE_ID', 'matrix_case_id'), ('FT_PERF_BASELINE_RUN_ID', 'baseline_run_id')]:
+    for key, extra in [('FT_PERF_MATRIX_CASE_ID', 'matrix_case_id'), ('FT_PERF_BASELINE_RUN_ID', 'baseline_run_id'),
+                       ('FT_PERF_REPLAY_CONTROL_RUN_ID', 'replay_control_run_id')]:
         if environment.get(key):
             result += ['--es', extra, environment[key]]
     return result

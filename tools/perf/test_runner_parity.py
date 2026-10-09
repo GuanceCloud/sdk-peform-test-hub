@@ -21,6 +21,30 @@ def arguments(extra):
 
 
 class RunnerParityTests(unittest.TestCase):
+    def test_native_replay_comparison_rejects_unsupported_modes_and_profiles_before_adb(self):
+        self.assertTrue(arguments(['--mode', 'compare', '--compare-replay']).compare_replay)
+        for extra in (['--compare-replay'], ['--mode', 'matrix', '--compare-replay'],
+                      ['--mode', 'compare', '--compare-replay', '--framework', 'cocos']):
+            with self.subTest(extra=extra), patch('sys.stderr', new_callable=io.StringIO), self.assertRaises(SystemExit):
+                arguments(extra)
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'rum-off.json'
+            path.write_text(json.dumps({'modules': {'rum': False, 'replay': False}}))
+            with patch.object(android_runner, 'adb') as adb, patch('sys.stderr', new_callable=io.StringIO), self.assertRaises(SystemExit):
+                android_runner.main(['--target', 'device', '--device', 'selected', '--mode', 'compare',
+                                     '--compare-replay', '--profile', str(path)])
+            adb.assert_not_called()
+
+    def test_native_replay_control_identity_reaches_both_transports(self):
+        args = arguments([])
+        environment = {'FT_PERF_REPLAY_CONTROL_RUN_ID': 'fixture-control'}
+        command = android_runner.intent_arguments(args, android_runner.profile_for(args), 'identity', environment)
+        self.assertEqual(command[command.index('replay_control_run_id') + 1], 'fixture-control')
+        sys.path.insert(0, str(ROOT / 'ios/tools'))
+        from simulator_runner import launch_environment
+        self.assertEqual(launch_environment(environment, 'launch', False)['SIMCTL_CHILD_FT_PERF_REPLAY_CONTROL_RUN_ID'],
+                         'fixture-control')
+
     def test_android_sample_timing_diagnostic_is_explicit_and_defaults_off(self):
         from runner_cli import add_android_arguments
         parser = argparse.ArgumentParser()

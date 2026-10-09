@@ -523,7 +523,7 @@ def replay_pair_reasons(pairs):
         effective = run.get('effective_config') if isinstance(run.get('effective_config'), dict) else {}
         sdk = effective.get('sdk') if isinstance(effective.get('sdk'), dict) else {}
         without_replay = {key: value for key, value in sdk.items() if key != 'replay'}
-        selected = {'platform': 'cocos' if run.get('platform') == 'cocos' else None,
+        selected = {'platform': run.get('platform') if run.get('platform') in ('android', 'ios', 'cocos') else None,
                     'execution_policy': run.get('execution_policy') if run.get('execution_policy') == 'exploratory_preserved_storage_v1' else None,
                     'acceptance_gate': comparable(run.get('acceptance_gate')),
                     'scenario': run.get('scenario') if run.get('scenario') in ('sdk_light', 'sdk_medium') else None,
@@ -537,6 +537,27 @@ def replay_pair_reasons(pairs):
                                            else fingerprint(without_replay),
                                        'full_fingerprint': '@invalid-nonfinite' if contains_nonfinite(sdk)
                                            else fingerprint(sdk)}}
+        if run.get('platform') in ('android', 'ios'):
+            native_config = {key: value for key, value in config.items() if key != 'enable_session_replay'}
+            native_requested = {key: value for key, value in requested.items() if key not in ('modules', 'replay_enabled')}
+            if isinstance(requested.get('modules'), dict):
+                native_requested['modules'] = {key: value for key, value in requested['modules'].items() if key != 'replay'}
+            selected['native_requested_fingerprint'] = comparable(
+                {'config': native_config, 'requested_config': native_requested})
+            source = run.get('applied_config') if run['platform'] == 'android' else effective
+            source = source if isinstance(source, dict) else {}
+            module_key = 'modules' if run['platform'] == 'android' else 'module_enabled'
+            modules = source.get(module_key) if isinstance(source.get(module_key), dict) else {}
+            flag = modules.get('replay_initialized' if run['platform'] == 'android' else 'replay')
+            other = {key: value for key, value in source.items()
+                     if key not in ('FTSessionReplayConfig', 'run_id', module_key)}
+            other[module_key] = {key: value for key, value in modules.items()
+                                 if key not in ('replay', 'replay_initialized', 'replay_failure')}
+            selected['sdk_projection'] = {
+                'replay_truthy': flag is True and bool(source.get('FTSessionReplayConfig')),
+                'replay_key_present': flag is not False or 'FTSessionReplayConfig' in source,
+                'nonempty': bool(source.get('FTSDKConfig')) and bool(modules),
+                'other_fingerprint': comparable(other), 'full_fingerprint': comparable(other)}
         for key in control_keys:
             selected[key] = comparable(run.get(key))
         return {'run': selected}

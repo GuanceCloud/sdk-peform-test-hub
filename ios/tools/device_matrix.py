@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Plan and execute paired physical-iOS suites with resumable launch collection.
+"""Preserved physical comparisons and historical isolated matrix collection.
 
-Every case uses a fresh installation after backing up terminal run history.
+Compare shares the retained-storage scheduler. Legacy matrix cases use fresh
+installations only after the stronger storage-disposal gate has been satisfied.
 Resume never repeats an attempted launch. Collected results still need G1 review.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import copy
 import fcntl
 import hashlib
@@ -25,6 +26,53 @@ from validate_configs import validate
 ROOT=device.ROOT
 SUITES=('core','modules','sampling','storage','privacy')
 CASE_FIELDS=('matrix_case_id','scenario','profile','profile_sha256','rate','repetition','baseline_case_id','launch_id')
+
+
+def validate_comparison_fixture(profile, environment):
+    """A physical comparison cannot use the Mac's simulator loopback fixture."""
+    from urllib.parse import urlsplit
+    import ipaddress
+    url=urlsplit(environment.get('FT_PERF_HTTP_URL',''))
+    host=(url.hostname or '').lower().rstrip('.')
+    unavailable=host=='localhost'
+    try:
+        address=ipaddress.ip_address(host)
+        unavailable=address.is_loopback or address.is_unspecified
+        if isinstance(address,ipaddress.IPv6Address) and address.ipv4_mapped:
+            unavailable=unavailable or address.ipv4_mapped.is_loopback or address.ipv4_mapped.is_unspecified
+    except ValueError:
+        pass
+    kind=profile.get('scenario_workload',{}).get('kind')
+    identity=('local-browsing-4k-16k-images-v4' if kind in ('browsing_v4','browsing_v5')
+              else 'local-fixed-512-v1')
+    if (url.scheme not in ('http','https') or not host or unavailable
+            or environment.get('FT_PERF_HTTP_WORKLOAD_ID')!=identity):
+        raise device.DeviceError('Physical compare requires an explicit device-reachable controlled HTTP fixture '
+                                 'and FT_PERF_HTTP_WORKLOAD_ID='+identity)
+    return {key:environment[key] for key in ('FT_PERF_HTTP_URL','FT_PERF_HTTP_WORKLOAD_ID')}
+
+
+def execute_compare(args, profile):
+    """The same preserved three-variant schedule, through the physical transport."""
+    from preserved_compare import execute_compare as execute_shared
+    fixture=validate_comparison_fixture(profile,os.environ)
+    with device.device_lock(args.device):
+        device.select_device(device.CoreDevice().call('list','devices'),args.device)
+        device.check_app(args.app.resolve())
+        fingerprint=app_digest(args.app.resolve())
+
+        def run_case(child, case_profile, source_environment):
+            if app_digest(child.app.resolve())!=fingerprint:
+                raise device.DeviceError('Signed app changed during this comparison; storage retained')
+            return device.run_case(child,case_profile,source_environment=source_environment)
+
+        def validate_case(run, case_profile):
+            if (run.get('platform')!='ios' or run.get('device',{}).get('simulator') is not False
+                    or run.get('build_type')!='release' or run.get('cache_isolation')!='preserved'):
+                raise device.DeviceError('Expected a physical Release run with retained SDK storage')
+
+        return execute_shared(args,profile,run_case,fixture_context=lambda path:nullcontext(fixture),
+                              validate_case=validate_case)
 
 
 def digest(value):

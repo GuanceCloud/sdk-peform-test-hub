@@ -189,6 +189,7 @@ static NSString *PerfImagePixels(UIImage *image) {
         @"workload_definition":workloadDefinition,
         @"matrix_case_id":NSProcessInfo.processInfo.environment[@"FT_PERF_MATRIX_CASE_ID"] ?: NSNull.null,
         @"baseline_run_id":NSProcessInfo.processInfo.environment[@"FT_PERF_BASELINE_RUN_ID"] ?: NSNull.null,
+        @"replay_control_run_id":NSProcessInfo.processInfo.environment[@"FT_PERF_REPLAY_CONTROL_RUN_ID"] ?: NSNull.null,
         @"cache_isolation":NSProcessInfo.processInfo.environment[@"FT_PERF_CACHE_ISOLATION"] ?: @"unverified",
         @"performance_eligible":(!TARGET_OS_SIMULATOR && [buildType isEqual:@"release"]) ? @YES : @NO,
         @"config":@{@"duration_seconds":config.workload[@"duration_seconds"], @"thread_count":config.workload[@"thread_count"],

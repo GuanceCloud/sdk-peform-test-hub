@@ -30,6 +30,17 @@ def cocos_cases(work, tiers=('light', 'medium')):
             for tier in tiers for variant in ('baseline', 'sdk', 'replay')]
 
 
+def native_replay_cases(work, tiers=('light', 'medium')):
+    return [{'matrix_case_id': f'{tier}-{variant}-r{repeat}',
+             'variant_id': variant,
+             'scenario': 'baseline' if variant == 'baseline' else 'sdk_' + tier,
+             'replay_enabled': variant == 'replay-on',
+             'profile': 'profiles/replay-on.json' if variant == 'replay-on' else 'profiles/replay-off.json',
+             'rate': work[tier + '_rate_per_second'], 'repetition': repeat, 'status': 'pending'}
+            for repeat in range(1, work['repetitions'] + 1)
+            for tier in tiers for variant in ('baseline', 'replay-off', 'replay-on')]
+
+
 def matrix_cases(profiles, tiers=('light', 'medium')):
     """Pair every suite variant with its own baseline in each repeat and tier."""
     cases = []
@@ -79,6 +90,9 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
         raise RuntimeError('Comparison requires one resolved device identifier')
     if profile_variants is not None and (args.mode != 'matrix' or not profile_variants):
         raise ValueError('Suite variants require a nonempty matrix')
+    compare_replay = getattr(args, 'compare_replay', False)
+    if compare_replay and (args.framework != 'native' or not profile['modules']['rum']):
+        raise RuntimeError('Native Replay comparison requires RUM enabled')
     selected_device = args.device
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -87,10 +101,16 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
         raise RuntimeError('Comparison output already contains a matrix; choose a new --output')
     tiers = tuple(getattr(args, 'tiers', None) or ('light', 'medium'))
     cases = (matrix_cases(profile_variants, tiers) if profile_variants is not None else
-             (case_factory or paired_cases)(profile['workload'], tiers))
+             (case_factory or (native_replay_cases if compare_replay else paired_cases))(profile['workload'], tiers))
     (output / 'profiles').mkdir(exist_ok=True)
     profiles = ({f'profiles/{name}.json': value for name, value in profile_variants.items()}
                 if profile_variants is not None else {'profiles/core.json': profile})
+    if compare_replay:
+        for name, enabled in (('replay-off', False), ('replay-on', True)):
+            variant = copy.deepcopy(profile)
+            variant['modules']['replay'] = enabled
+            filename = f'profiles/{name}.json'
+            profiles[filename] = variant
     for filename, value in profiles.items():
         (output / filename).write_text(json.dumps(value, indent=2) + '\n')
     matrix = {'schema_version': 1, 'platform': args.platform,
@@ -105,6 +125,8 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
         if getattr(args, 'resolution', None):
             from profile_contract import write_resolution
             write_resolution(output, args.resolution)
+    if compare_replay:
+        matrix['comparison_variants'] = ['baseline', 'replay-off', 'replay-on']
     if getattr(args, 'framework', 'native') == 'cocos':
         matrix.update(platform='cocos', native_platform=args.platform, framework='cocos')
     def save():
@@ -114,7 +136,8 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
     def report():
         paths = [Path(c['run_dir']) for c in cases if c.get('run_dir')
                  and (profile_variants is None or c['status'] == 'completed')]
-        links = {c['run_id']: c['baseline_run_id'] for c in cases if c.get('baseline_run_id') and c.get('run_id')}
+        links = {c['run_id']: {key: c[key] for key in ('baseline_run_id', 'replay_control_run_id') if c.get(key)}
+                 for c in cases if c.get('baseline_run_id') and c.get('run_id')}
         excluded = ([{'path': str(manifest), 'run_id': c.get('run_id'),
                       'matrix_case_id': c['matrix_case_id'], 'matrix_order': index,
                       'case_status': c['status'], 'reason': c.get('reason', 'Case not executed')}
@@ -148,6 +171,12 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
             case_profile = profiles[case['profile']]
             if profile_variants is not None and getattr(args, 'resolution', None):
                 child.resolution = matrix_resolution(args, case_profile, case)
+            if compare_replay and getattr(args, 'resolution', None):
+                child.resolution = copy.deepcopy(args.resolution)
+                child.resolution['resolved_config']['extensions'][args.platform]['modules']['replay'] = case['replay_enabled']
+                child.resolution['config_sources'][f'extensions.{args.platform}.modules.replay'] = 'comparison_variant'
+                child.resolution['invocation'].update(mode='single', scenario=child.scenario,
+                                                     variant_id=case['variant_id'])
             child.output = output / 'runs'
             environment = {**os.environ, **fixture, 'FT_PERF_MATRIX_CASE_ID': case['matrix_case_id']}
             environment.pop('FT_PERF_BASELINE_RUN_ID', None)

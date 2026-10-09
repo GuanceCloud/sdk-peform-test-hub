@@ -517,6 +517,52 @@ class PortableReportCoreTests(unittest.TestCase):
         for case_id, reasons in fixture['expected'].items():
             self.assertEqual(actual[case_id]['reasons'], reasons)
 
+    def test_native_replay_pair_matches_raw_shared_core_and_rejects_configuration_drift(self):
+        from portable_report_core import invoke
+        fixtures = json.loads((Path(__file__).parent / 'fixtures/replay_pair.json').read_text())['pairs']
+        for platform in ('android', 'ios'):
+            with self.subTest(platform=platform):
+                pair = copy.deepcopy(fixtures[platform + '_matching'])
+                portable = replay_pair_reasons({'pair': pair})
+                raw = invoke({'operation': 'replay_pair_reasons', 'pairs': {'pair': pair}}, ['pair'])
+                self.assertEqual(portable, raw)
+                self.assertEqual(portable['pair']['reasons'], [])
+                pair['current']['run']['config']['log_sampling_rate'] = 0.25
+                self.assertIn('Requested native settings differ beyond Replay',
+                              replay_pair_reasons({'pair': pair})['pair']['reasons'])
+                pair = copy.deepcopy(fixtures[platform + '_matching'])
+                key = 'applied_config' if platform == 'android' else 'effective_config'
+                pair['current']['run'][key].pop('FTSessionReplayConfig')
+                self.assertIn('Applied Replay configuration does not prove on/off control',
+                              replay_pair_reasons({'pair': pair})['pair']['reasons'])
+                pair = copy.deepcopy(fixtures[platform + '_matching'])
+                pair['reference']['run'][key]['FTSDKConfig']['compressIntakeRequests'] = False
+                self.assertIn('Applied SDK settings differ beyond Replay',
+                              replay_pair_reasons({'pair': pair})['pair']['reasons'])
+
+    def test_native_replay_identity_requires_same_round_control_and_baseline(self):
+        for platform in ('android', 'ios'):
+            def side(identifier, previous, scenario):
+                return {'run': {'run_id': identifier, 'platform': platform, 'scenario': scenario,
+                    'cache_isolation': 'preserved',
+                    'process_boundary': {'version': 1, 'policy': 'settled_preserved_process_v1',
+                        'history_settled': True, 'sdk_storage_retained': True, 'launch_id': identifier,
+                        'previous_run_id': previous},
+                    'isolation_evidence': {'version': 1, 'launch_id': identifier,
+                        'sdk_initialized_before_run': False, 'performance_runs_in_process': 1}}}
+            baseline = side('baseline', None, 'baseline')
+            control = side('control', 'baseline', 'sdk_light')
+            control['run']['baseline_run_id'] = 'baseline'
+            replay = side('replay', 'control', 'sdk_light')
+            replay['run'].update(baseline_run_id='baseline', replay_control_run_id='control')
+            for kind, reference in (('sdk_total', baseline), ('replay_increment', control)):
+                self.assertEqual(pair_identity_reasons({'pair': {'kind': kind, 'current': replay,
+                                                                'reference': reference}})['pair']['reasons'], [])
+            control['run']['baseline_run_id'] = 'other-round'
+            reasons = pair_identity_reasons({'pair': {'kind': 'replay_increment', 'current': replay,
+                                                      'reference': control}})['pair']['reasons']
+            self.assertIn('Replay control belongs to another baseline run or repetition', reasons)
+
     def test_cocos_exploratory_replay_pairs_require_matching_explicit_gate_policy(self):
         fixture = json.loads((Path(__file__).parent / 'fixtures/replay_pair.json').read_text())['pairs']['matching']
         for side in ('current', 'reference'):

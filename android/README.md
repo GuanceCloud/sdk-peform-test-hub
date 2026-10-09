@@ -135,6 +135,23 @@ python3 tools/perf/run.py --platform android --framework native \
 ```
 
 The runner collects each case automatically and writes a combined report.
+For three configurations at the Light workload, add `--compare-replay`:
+
+```sh
+python3 tools/perf/run.py --platform android --framework native \
+  --target device --device "$DEVICE_SERIAL" --mode compare --tiers light \
+  --compare-replay --repetitions 3 --profile android/configs/native-browsing.json \
+  --output "perf-results/android/light-replay-$(date +%Y%m%d-%H%M%S)/compare"
+```
+
+This executes baseline → Light Replay off → Light Replay on in each round,
+for nine sequential cases. RUM, Log, Trace and the workload keep the selected
+profile's settings; only Replay changes. Both SDK cases share that round's
+baseline, and Replay on links to Replay off as its control. The combined HTML and
+Word paths use those links for repeated differences; single-run invocation loops
+do not create them automatically. Build/install the current APK to export the new
+`replay_control_run_id` metadata. Queue settlement and retained-storage limitations
+still apply. Use the same `matrix.json` with the report commands below.
 Generate the HTML and Word views from the same manifest, from the repository root:
 
 ```bash

@@ -41,6 +41,7 @@ class PerfConfig {
     String processBoundary = "";
     String matrixCaseId;
     String baselineRunId;
+    String replayControlRunId;
     Boolean targetSimulator = null;
     int lightRatePerSecond = 20;
     int mediumRatePerSecond = 80;
@@ -154,6 +155,7 @@ class PerfConfig {
         mode = intent.getStringExtra("mode") != null ? intent.getStringExtra("mode") : mode;
         matrixCaseId = intent.getStringExtra("matrix_case_id");
         baselineRunId = intent.getStringExtra("baseline_run_id");
+        replayControlRunId = intent.getStringExtra("replay_control_run_id");
         processBoundary = intent.getStringExtra("process_boundary") != null ? intent.getStringExtra("process_boundary") : "";
         launchId = intent.getStringExtra("launch_id") != null ? intent.getStringExtra("launch_id") : launchId;
         if (intent.hasExtra("target_simulator")) {

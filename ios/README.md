@@ -106,10 +106,10 @@ python3 tools/perf/http_fixture.py --kind browsing_v4 --host 192.168.1.10 \
   --port 8767 --output perf-results/ios/manual-browsing/http-workload.jsonl
 ```
 
-For physical CLI single runs, explicitly export `FT_PERF_HTTP_URL` with that
+For physical CLI single and compare runs, explicitly export `FT_PERF_HTTP_URL` with that
 `/workload` URL and `FT_PERF_HTTP_WORKLOAD_ID=local-browsing-4k-16k-images-v4`.
 An uncontrolled public URL cannot satisfy the fixed input contract. Physical
-comparison execution remains blocked by the existing SDK delivery boundary.
+compare uses the same retained-storage scheduler as simulator compare.
 The prior dated legacy simulator evidence does not validate this new workload.
 
 ## Supported Workflows
@@ -117,7 +117,7 @@ The prior dated legacy simulator evidence does not validate this new workload.
 | Operation | Simulator | Physical device |
 | --- | --- | --- |
 | `--mode single` | One baseline, SDK Light or SDK Medium case | Implemented; explicit device and signed Release app required; physical validation pending |
-| `--mode compare` | Fresh-process matched cases with retained storage | Blocked by the missing confirmed whole-round SDK delivery barrier |
+| `--mode compare` | Fresh-process matched cases with retained storage | Same shared schedule, including `--compare-replay`; explicit controlled HTTP fixture and signed Release app required; physical validation pending |
 | `--mode compatibility` | UIKit/WKWebView and public API probes with the matching profile | Implemented transport; physical validation pending |
 | `--mode network` | Log or RUM/Trace probes with their matching profile and controlled endpoints | Implemented transport; physical validation pending |
 | `--mode matrix --plan-only` | Five suite plans without device operations | Same planning support |
@@ -172,7 +172,8 @@ Export values in the same shell as the shared runner. No runner automatically
 loads environment files. Runtime connection values use common `FT_PERF_*` names
 and remain separate from credential-free profiles and generated configuration
 records. Do not print them or put them in command arguments, reports or Git.
-Compare supplies its controlled workload HTTP fixture. Usage/stress single runs
+Simulator compare supplies its controlled workload HTTP fixture; physical compare
+requires an explicit device-reachable controlled fixture. Usage/stress single runs
 use `FT_PERF_HTTP_URL` when supplied, otherwise `https://example.com/`; the default
 external request is a functional input, not a controlled performance fixture.
 Network probes need the controlled endpoint contract described below.
@@ -291,12 +292,23 @@ baseline/SDK-Light plus baseline/SDK-Medium, giving 12 cases over three repetiti
 The selected iOS profile defaults Medium to 80/s; explicit rates override it.
 The recorded 2026-10-08 verification covers the Light-only 3/s workflow.
 
+Add `--compare-replay` for three configurations per selected tier: SDK-off baseline,
+SDK Replay off, then SDK Replay on. With `--tiers light --repetitions 3`, this is
+nine sequential cases; both tiers produce eighteen. RUM must remain enabled.
+The current native app exports each Replay-on control link, and shared reports
+retain the per-round baseline and Replay-off associations. Rebuild the selected
+app before using this option. Other SDK settings and workload inputs remain the
+selected profile's values. The original pair schedule remains the default.
+The same option is implemented for physical compare, using the device transport
+and an explicitly supplied reachable HTTP fixture. Native matrix execution and
+fresh-install comparisons retain the SDK whole-round delivery gate.
+
 The scheduler holds one device lock, starts a fresh process for each case, records
 same-rate baseline links and retains SDK storage. It requires the previous history
 to settle before normal continuation. A new process does not prove clean disk
 caches. A failed case, drain timeout, discarded upload or invalid pairing stops the
 sequence; partial reports are written when usable workload evidence exists.
-Unfinished uploaders and their storage remain available. Simulator comparison
+Unfinished uploaders and their storage remain available. Preserved comparison
 has no automatic checkpoint resume; inspect the evidence, use supported upload
 recovery if available, then start new complete pairs in a new output directory.
 
@@ -399,8 +411,9 @@ Functional profiles do not accept common performance rate/duration overrides.
 
 Physical single and functional transports are implemented, but connected-device
 execution/signing acceptance remains pending. They require an explicit CoreDevice
-identifier and a signed Release app. Physical compare and new matrix execution
-remain blocked by the pinned SDK's missing confirmed whole-round delivery barrier.
+identifier and a signed Release app. Physical compare reuses the shared preserved
+scheduler; new matrix execution and fresh-install comparisons remain blocked by
+the pinned SDK's missing confirmed whole-round delivery barrier.
 
 Identify the connected, unlocked/trusted iPhone and check its signed app:
 
@@ -434,6 +447,67 @@ a Mac loopback address does not identify the host from a physical device.
 Physical compatibility/network probes use the same target/device/app arguments
 with their matching mode/profile. A copied result remains pending physical
 acceptance. The host deployment minimum is iOS 15; iOS 12–14 need a host change.
+
+### Repeated Physical Replay Comparison
+
+Build a signed Release app from the current sources with one job, using your
+configured signing team and the existing workspace. For example:
+
+```sh
+TEAM_ID='<configured-signing-team-id>'
+(cd ios/FTPerfTestApp && xcodebuild -workspace FTPerfTestApp.xcworkspace \
+  -scheme FTPerfTestApp -configuration Release -sdk iphoneos \
+  -destination 'generic/platform=iOS' -jobs 1 \
+  -derivedDataPath build/DeviceDerivedData \
+  DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic build </dev/null)
+DEVICE_APP="$PWD/ios/FTPerfTestApp/build/DeviceDerivedData/Build/Products/Release-iphoneos/FTPerfTestApp.app"
+```
+
+Reuse one connected, unlocked/trusted iPhone. Keep one browsing fixture running
+in another terminal on the Mac's LAN address reachable from that iPhone, as shown
+in the browsing setup above. Then, from the repository root:
+
+```sh
+set -a
+source .env.ios.local
+set +a
+DEVICE_ID='<CoreDevice-ID>'
+export FT_PERF_HTTP_URL='http://192.168.1.10:8767/workload'
+export FT_PERF_HTTP_WORKLOAD_ID='local-browsing-4k-16k-images-v4'
+sudo -v
+RUN_DIR="perf-results/ios/device-light-replay-$(date +%Y%m%d-%H%M%S)"
+python3 -u tools/perf/run.py --platform ios --framework native \
+  --target device --device "$DEVICE_ID" --app "$DEVICE_APP" \
+  --mode compare --tiers light --compare-replay --repetitions 3 \
+  --profile ios/configs/native-browsing.json \
+  --pending-upload-policy wait --output "$RUN_DIR/compare" </dev/null
+```
+
+Replace the example LAN address with the reachable Mac address. The runner rejects
+missing fixture identity and Mac loopback URLs before device operations. Legacy
+`runner-default.json` comparisons instead require a 512-byte fixture and
+`FT_PERF_HTTP_WORKLOAD_ID=local-fixed-512-v1`. Physical compare does not create a
+loopback server automatically. `--wait-seconds`, when supplied, is the collection
+budget for each case, not the entire comparison.
+
+Three Light repetitions schedule nine sequential cases: baseline, Replay off,
+Replay on in each round. Omitting `--compare-replay` retains the two-case schedule;
+selecting both tiers schedules eighteen cases with Replay comparison enabled.
+The campaign holds the same device lock as single runs and historical matrices,
+pins the signed app bytes, starts a new process per case and never uninstalls the
+app or clears SDK storage. Upload policies and pairing checks use the same shared
+code as simulator compare. A failed transfer, invalid pairing, active workload or
+failed upload recovery stops the sequence and retains all existing evidence.
+
+Outputs include `matrix.json`, `matrix_summary.json`, `matrix_report.html`,
+native exports in `runs/<run_id>/`, and per-launch checkpoints in
+`launches/<launch_id>/launch.json`. A collection timeout retains its checkpoint
+and uploader. Collect that original launch with `--mode single --resume
+<checkpoint>`; this operation does not launch another case or automatically
+continue the comparison. Use a new output directory for a new campaign.
+Preserved SDK storage keeps strict isolation and formal acceptance inconclusive.
+Synthetic transport/report tests cover this workflow; completed real-device
+campaign evidence is still pending.
 
 Physical performance collection defaults to USB RVI plus Apple PKTAP/tcpdump.
 Authenticate with `sudo -v` in the caller's terminal before testing; only the
@@ -540,8 +614,8 @@ storage and privacy. The planner prints the actual manifest path beneath the
 output root, with immutable generated profiles, case IDs, rates and baseline links.
 A core plan has four cases per repetition at the selected Light/Medium rates.
 Its proposed fresh-install isolation does not authorize execution or storage
-cleanup. Both targets' new matrix execution and physical compare remain gated;
-use simulator compare for the implemented retained-storage campaign.
+cleanup. Both targets' new matrix execution remains gated; use compare on the
+selected target for the implemented retained-storage campaign.
 
 ## Shared Configuration
 
@@ -834,7 +908,7 @@ Use retained run/build evidence when reviewing an actual campaign.
 ## iOS acceptance gate
 
 The strict physical G1 audit is separate from the implemented exploratory simulator
-workflow. Current physical compare/matrix restrictions are not lifted by generating
+workflow. Current native matrix/fresh-install restrictions are not lifted by generating
 a plan or an HTML/Word report. Copy
 [acceptance-manifest.example.json](configs/acceptance-manifest.example.json) into a
 preserved ignored physical-evidence package and fill review checks only after
@@ -869,7 +943,8 @@ performance acceptance is still pending.
 | Simulator missing or ambiguous | Select the exact existing booted UDID; do not create or switch devices to bypass a failure. |
 | App artifact rejected | Rebuild the matching Release platform artifact; physical work requires signing, simulator work uses the simulator bundle. |
 | Profile/option rejected | Correct the common CLI/profile; physical preflight/resume accept no replacement workload/output. |
-| Physical compare or matrix rejected | Use supported single/functional observation or a plan; the pinned SDK has no confirmed whole-round delivery barrier. |
+| Physical compare rejected | Check the signed Release app, explicit connected device, reachable controlled fixture and pending-upload evidence. Fresh-install compare remains gated. |
+| Native matrix rejected | Use retained-storage compare or matrix planning; the pinned SDK has no confirmed whole-round delivery barrier for cache deletion. |
 | Upload pending/unreadable | Preserve storage and process; use supported same-process recovery if the original uploader still exists. |
 | Physical collection timeout/disconnect | Resume the saved launch checkpoint without changing identity or starting another workload. |
 | Report missing or partial | Read the exact native summary and launch/matrix status; completed usable measurements are required for a report. |
