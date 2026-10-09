@@ -115,9 +115,15 @@ raw calculations remain in bytes.
 
 ## Publishing reports to the OSS viewing site
 
-Use the maintained publisher for a generated, self-contained `matrix_report.html`
-or `report.html`. It reads the recorded SDK/platform version, refuses mixed-version
-matrices and obvious embedded credentials, and prints the exact object and URL
+Each report describes the tested SDK combination, not a single SDK package.
+Use the maintained publisher for a generated `matrix_report.html` or `report.html`
+with inline presentation assets. It also uploads linked companion JSON files
+(`matrix_summary.json`, `report_summary.json`, or `network_summary.json`) into the
+same versioned directory, preserving relative download links. Keep those files
+beside the HTML when publishing. Missing, invalid, or sensitive JSON and unsupported
+local download links fail before any OSS operation. It reads the recorded
+platform/framework identity, refuses mixed targets and obvious embedded
+credentials, and prints the exact object and URL
 before any write. Set `FT_PERF_REPORT_OSS_BUCKET`, `FT_PERF_REPORT_OSS_PREFIX`,
 and `FT_PERF_REPORT_BASE_URL` in an ignored `.env.local` copy of the root
 [environment template](../../.env.example), then source that file explicitly.
@@ -130,14 +136,44 @@ python3 tools/perf/publish_report_oss.py perf-results/android/<run>/matrix_repor
 python3 tools/perf/publish_report_oss.py perf-results/android/<run>/matrix_report.html --publish
 ```
 
-Reports are retained at `<sdk>/<version>/<platform>/<run>/<content-sha>/report.html`
-(or `matrix_report.html`). The publisher rebuilds `index.html` and the exact
-trailing-slash object for the configured mobile viewing homepage.
-It verifies the versioned page and homepage over HTTPS. Repeating an unchanged
-publication skips the immutable report object; an improved report receives a new
-content revision. Inspect the HTML before publishing because report evidence is
-publicly reachable through this domain. Detailed run records and the first
-publication are kept in the local-only `docs/local/report-oss-publishing/` notes.
+Paths under the configured OSS prefix follow the platform/framework layout:
+
+- Native: `<platform>/<run>/<revision>/report.html` (or `matrix_report.html`).
+- Cocos: `cocos/<native-platform>/<run>/<revision>/report.html` (or `matrix_report.html`).
+
+For example, a matrix at
+`perf-results/android/pixel10-light-replay-20261009-154318/compare/matrix_report.html`
+is published under `android/pixel10-light-replay-20261009-154318/<revision>/`.
+The run component is the batch directory immediately under
+`perf-results/<platform-or-framework>/`, even when the HTML is nested in
+`compare/` or individual-run directories. Outside that result layout, matrices
+use their containing directory name and single reports use the recorded run ID
+(falling back to the containing directory name). Platform and framework come
+from recorded metadata; historical Cocos exports with `platform=cocos` use their
+recorded `native_platform`. All declared SDK component versions and version maps
+remain in report metadata and contribute to the revision hash, without choosing
+a primary SDK or adding package/version directory layers. The publisher permits
+multiple SDK combinations or versions within a same-target matrix and does not
+require the legacy `sdk_version` field. Comparison validity remains the report
+generator's responsibility.
+The publisher rebuilds `index.html` and the exact trailing-slash object for the
+configured mobile viewing homepage. The homepage also recognizes previously
+published `<sdk>/<version>/<platform>/<run>/<revision>/` paths; their visible labels
+use platform/framework and run, without assigning the report to that old package
+name. Existing objects are retained without being moved or deleted. The English
+homepage is titled `SDK Combination Performance Reports`.
+Linked JSON is uploaded and verified before HTML with `application/json` and
+`Content-Disposition: attachment`, so the link downloads the original JSON bytes.
+The publisher verifies content hashes, JSON response headers, the versioned page,
+and the homepage over HTTPS. Repeating an unchanged publication skips existing
+immutable HTML/JSON objects; changing the HTML or any linked JSON creates a new
+content revision. A recorded SDK combination version change also creates a distinct revision,
+including for historical HTML without embedded version metadata.
+Other run artifacts are not uploaded. Inspect both HTML and linked JSON
+before publishing because report evidence is publicly reachable through this
+domain; the credential scan is a preflight check, not a complete privacy review.
+Private-object signing is not implemented by this publisher: its configured
+viewing domain must serve both HTML and JSON without individual signed URLs.
 
 Run from the repository root:
 
