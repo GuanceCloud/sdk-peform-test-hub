@@ -1,0 +1,15 @@
+{
+  "design-resolution-width": 960,
+  "design-resolution-height": 1280,
+  "fit-width": true,
+  "fit-height": true,
+  "group-list": [
+    "default"
+  ],
+  "collision-matrix": [
+    [
+      true
+    ]
+  ],
+  "use-project-simulator-setting": false
+}

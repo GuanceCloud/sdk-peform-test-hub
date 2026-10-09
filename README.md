@@ -4,8 +4,8 @@
 Guance mobile SDK. It is organized as a platform-indexed workspace for
 repeatable SDK compatibility and stress testing.
 
-The runtime implementation contains Android and iOS host apps, a Creator 3 Cocos
-test project, and host-side report tools. Native Android physical-device repeated
+The runtime implementation contains Android and iOS host apps, Creator 3.8.8 and
+2.4.9 Cocos test projects, and host-side report tools. Native Android physical-device repeated
 comparisons and native iOS alpha.9 simulator Light comparisons have been verified
 with the shared workload/evidence report view. iOS physical-device acceptance
 remains pending; Cocos exploratory measurements use their documented workflow.
@@ -19,7 +19,7 @@ report commands below.
 | --- | --- | --- | --- |
 | Android | Repeated device workflow verified for documented SQLite profiles | [android/README.md](android/README.md) | Android host app, shared serial comparisons, run export, HTML and Word reports |
 | iOS | Repeated simulator Light workflow verified; device acceptance pending | [ios/README.md](ios/README.md) | UIKit host, CPU/memory/frame metrics, UIKit/WKWebView functional probes, export, HTML and Word evidence reports |
-| Cocos | Creator 3 exploratory workflow; device acceptance pending | [cocos/README.md](cocos/README.md) | Native iOS/Android workload, render FPS/quality and Replay configuration |
+| Cocos | Creator 3 exploratory workflow; Creator 2 native export/integration verified; device acceptance pending | [cocos/README.md](cocos/README.md) | Native iOS/Android workload, render FPS/quality and Replay configuration; [2.4.9 setup](cocos/creator2/README.md) |
 
 The iOS Xcode project and workspace are generated locally and are not checked
 into Git. Start with [Xcode project generation](ios/README.md#xcode-project-generation)

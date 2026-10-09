@@ -1,0 +1,8 @@
+{
+  "replay": {
+    "enabled": true
+  },
+  "ios": {
+    "dependencyManager": "cocoapods"
+  }
+}

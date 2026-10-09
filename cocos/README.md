@@ -1,5 +1,17 @@
 # Cocos performance test host
 
+The [Creator 2.4.9 host](creator2/README.md) adapts this Creator 3.8.8 example using
+the same maintained workload, settlement, native collectors and shared reports.
+Build it with `tools/build.py --creator-version 2.4.9` and select an explicit
+`configs/creator2-runner-android.json` or `configs/creator2-runner-ios.json` profile.
+Creator 2 Android Release compilation and Android/iOS native export/integration
+are verified. An Android 12 ARM64 emulator baseline/Light pilot completed on
+2026-10-09: one matched pair, 60 measured seconds, 20 samples/s, Replay off,
+1,200 completed samples per case and a drained Light upload boundary. It used
+preserved SDK storage and a local synthetic intake; physical acceptance remains
+pending. The existing default host and the completed
+campaigns described below are Creator 3.8.8.
+
 The Creator 3.8.8 project is implemented using **both** official npm packages,
 `@cloudcare/cocos-sdk` and `@cloudcare/cocos-session-replay`, pinned to
 `0.1.0-alpha.7`. Native dependency versions are independently pinned in
@@ -11,6 +23,14 @@ The 2026-09-25 Android ARM64 functional smoke collected light baseline, SDK
 without Replay and SDK with Replay. The first two queue boundaries settled; the
 Replay queue probe failed, so the remaining three core cases were not started.
 Completed workload observations and partial reports are retained.
+
+The 2026-10-08 Android 12 ARM64 emulator Gameplay v3 pilot completed five
+configurations: SDK-off baselines at 3/50 samples per second, light Replay off/on,
+and medium Replay on. After repairing the host's missing resource-probe context,
+all five configurations were rerun with one Release build; each completed its
+60-second workload and 60 measured cache-occupancy observations. All three SDK
+queue boundaries settled. This one-repetition pilot retains SDK storage and is
+exploratory, not physical-device performance acceptance.
 
 The 2026-09-25 iOS ARM64 simulator continuation completed a six-case pilot and
 the default core campaign: 18/18 cases, three repetitions with 60-second
@@ -119,6 +139,11 @@ and manual plan/stage/register commands remain readable.
 The operating system owns common collection; the framework owns scene execution.
 The build integration copies maintained native sources into generated Creator
 projects and includes those sources and SDK pins in the build identity.
+
+Cocos Android passes the application context to the shared resource probe for
+read-only SQLite and FileDataStore occupancy snapshots. The probe does not
+initialize SDK storage; SDK-off baselines may still observe retained historical
+cache files. These logical file sizes exclude Replay files and host outputs.
 
 | Responsibility | Android shared owner | iOS shared owner |
 | --- | --- | --- |

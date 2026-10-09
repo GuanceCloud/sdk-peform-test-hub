@@ -59,7 +59,8 @@ public final class FTPerfHost {
             JSONObject request = new JSONObject(message), data = new JSONObject();
             String action = request.getString("action");
             if ("metrics".equals(action)) {
-                data = NativeResourceProbe.snapshot(monitoringRunId == null ? null : new File(root(), monitoringRunId));
+                data = NativeResourceProbe.snapshot(GlobalObject.getActivity().getApplicationContext(),
+                    monitoringRunId == null ? null : new File(root(), monitoringRunId));
                 data.put("native_platform", "android").put("model", Build.MODEL).put("os_version", Build.VERSION.RELEASE)
                     .put("build_type", (GlobalObject.getActivity().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0 ? "debug" : "release")
                     .put("build_identity", "FT_PERF_BUILD_ID_UNRECORDED")

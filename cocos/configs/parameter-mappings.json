@@ -115,6 +115,12 @@
     "--ios-gate": "Optional validated physical-acceptance evidence; exploratory execution does not require it"
   },
   "extensions_namespace": "extensions.cocos",
+  "creator_host_selection": {
+    "build": "cocos/tools/build.py --creator-version 2.4.9 or 3.8.8 (default)",
+    "runner": "extensions.cocos.creator_version in an explicit v2 profile, or creator_version in a v1 profile",
+    "creator2_defaults": "creator2-default.json; creator2-runner-ios.json; creator2-runner-android.json",
+    "unsupported": "Unregistered Creator versions fail profile validation before device operations"
+  },
   "applied_evidence": "resolved-config.json is a request, not SDK readback; inspect raw host effective_config independently",
   "sampling_policy": "SDK Log selection and Trace sampling use distinct SDK populations; equal percentages do not imply equal counts"
 }

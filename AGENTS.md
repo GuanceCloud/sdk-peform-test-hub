@@ -177,13 +177,13 @@ These are repository-wide requirements; the Android guidance below is platform-s
 ## Project Snapshot
 
 This repository contains Android and iOS native performance hosts, a Cocos
-Creator 3 host, and shared performance/report tooling for Guance mobile SDKs.
+Creator 3.8.8 and 2.4.9 hosts, and shared performance/report tooling for Guance mobile SDKs.
 See each platform/framework README for its current acceptance status.
 
 - `tools/perf`: shared runner, validation, normalized metrics and report tooling.
 - `android/configs`, `ios/configs`, `cocos/configs`: maintained test profiles.
 - `ios/FTPerfTestApp`, `ios/tools`: native iOS host and integration tools.
-- `cocos/creator3`, `cocos/native`, `cocos/tools`: Cocos host and native adapters.
+- `cocos/creator3`, `cocos/creator2`, `cocos/native`, `cocos/tools`: Cocos hosts and native adapters.
 
 The following build and entry-point details are Android-specific:
 

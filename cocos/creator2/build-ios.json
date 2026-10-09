@@ -1,0 +1,32 @@
+{
+  "title": "FTPerfCocos249",
+  "packageName": "com.ft.perftest.cocos",
+  "startScene": "10186bc5-abf9-48cc-b19c-295b91429ba3",
+  "excludeScenes": [],
+  "orientation": {
+    "landscapeLeft": false,
+    "landscapeRight": false,
+    "portrait": true,
+    "upsideDown": false
+  },
+  "template": "link",
+  "debug": false,
+  "inlineSpriteFrames": false,
+  "encryptJs": false,
+  "md5Cache": false,
+  "appABIs": [
+    "arm64-v8a"
+  ],
+  "apiLevel": "android-35",
+  "platform": "ios",
+  "buildPath": "./build",
+  "buildName": "jsb-link",
+  "android": {
+    "packageName": "com.ft.perftest.cocos"
+  },
+  "ios": {
+    "packageName": "com.ft.perftest.cocos",
+    "ios_enable_jit": false
+  },
+  "autoCompile": false
+}

@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "target": "ES2019", "module": "commonjs", "moduleResolution": "node",
+    "strict": true, "skipLibCheck": true, "outDir": "build/tests"
+  },
+  "include": [
+    "assets/scripts/shared/PerfProfile.ts",
+    "assets/scripts/shared/LoadScheduler.ts",
+    "assets/scripts/shared/GameSimulation.ts"
+  ]
+}

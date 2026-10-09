@@ -1,6 +1,11 @@
 {
   "schema_version": 1,
   "framework": "cocos",
+  "creator_versions": ["3.8.8", "2.4.9"],
+  "creator_host_verification": {
+    "3.8.8": "See cocos/README.md for recorded builds and exploratory campaigns",
+    "2.4.9": "Android ARM64 Release build and one emulator baseline/Light pair verified with local SDK intake; Android/iOS export/integration verified; iOS runtime, Replay runtime and physical performance acceptance pending"
+  },
   "adapters": {
     "ios": {
       "targets": [

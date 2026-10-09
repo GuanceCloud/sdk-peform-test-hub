@@ -98,7 +98,7 @@ def validate(config):
         versions = list(dependencies.values())
         require(versions[0] == versions[1] and re.fullmatch(r'\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?', versions[0]),
                 'packages must have the same exact version')
-        require(versions[0] == '0.1.0-alpha.7' and config['creator_version'] == '3.8.8',
+        require(versions[0] == '0.1.0-alpha.7' and config['creator_version'] in ('3.8.8', '2.4.9'),
                 'profile must match the pinned packages and Creator version')
         require(set(sdk) == {'sdk', 'rum', 'logger', 'trace', 'autoTrack', 'replay'}, 'unexpected Cocos config group')
         require(not set(sdk['sdk']) - {'env', 'serviceName', 'debug', 'globalContext'},

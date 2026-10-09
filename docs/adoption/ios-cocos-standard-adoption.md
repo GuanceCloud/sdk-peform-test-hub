@@ -241,3 +241,62 @@ build results are recorded in its README; no runtime acceptance is inferred.
 This update supersedes the earlier blanket requirement for G1 before exploratory
 Cocos execution. It leaves G1/physical acceptance pending and does not alter the
 meaning or provenance of the dated checks above.
+
+## Creator 2.4.9 adoption (2026-10-09)
+
+`cocos/creator2/` implements the Android × Cocos and iOS × Cocos hosts using the
+Creator 3.8.8 workload as the maintained source. The
+[Creator 2 guide](../../cocos/creator2/README.md) owns current setup/build commands,
+engine mappings and limitations. Both npm packages remain `0.1.0-alpha.7`; native
+dependency pins remain in `cocos/native/sdk-versions.json`. Android exports use
+ARM64 with AGP 4.2.2. Release compilation was verified using existing Gradle 7.6,
+JDK 11, NDK 26.1.10909125, build-tools 30.0.3 and an explicit ARM64 AAPT2 from
+build-tools 35. The adapter pins D8/R8 8.3.37 for SDK 35 compatibility. The iOS
+adapter retains CocoaPods and deployment target 15.0; legacy simulator architecture
+compatibility remains unverified.
+
+Preparation materializes ignored script copies with Creator 2 engine/SDK bindings
+and preserved controller UUIDs. Scheduler, fixed-seed gameplay, HTTP work, sample
+counts, monotonic upload settlement, recovery and raw exports remain shared source.
+SDK-off baseline, complete SDK configuration and Replay off/on controls retain
+their declared coupling; no independent module-cost decomposition is added.
+The native collector owners and metric scope tables above also apply to Creator 2.
+
+All common parameter mappings and precedence remain unchanged. Engine selection
+is `extensions.cocos.creator_version` in v2 profiles and `creator_version` in the
+legacy host resource. Maintained defaults are in `cocos/configs/creator2-default.json`
+and explicit OS runner profiles; credentials use the shared environment contract.
+CLI overrides, one actual engine thread, 8 logical lanes, capacity 256, 60 measured
+seconds, 10 warmup seconds, 15 cooldown seconds, three repetitions and rate-matched
+20/80 samples/s cases retain shared semantics. Scenario seed and workload contents
+must match controls. Unsupported versions, adaptive resolution and `battle_3d`
+are rejected by the shared resolution path. Creator 2 reports unsupported rendering
+features with unavailable effective values rather than inventing measurements.
+
+Report schema and calculation versions are unchanged. Single-run HTML, matrix HTML
+and Word analysis consume the same normalization, retain the eight standard
+sections and preserve failed/pending evidence and missing values. Cross-version
+SDK-overhead baselines are ineligible. Version-regression experiments require a
+separately declared comparison; these new profiles do not establish one. Existing
+renderer gaps listed above remain applicable, including in-app geometry pending
+native execution and matrix HTML requiring at least one usable completed run.
+
+| Check | Status | Evidence / limitation |
+| --- | --- | --- |
+| Common fields, precedence, engine identity and rate-matched matrix | pass | `test_cocos_creator2.py`; synthetic profile fixtures |
+| Unsupported threads/engine profiles, baseline/SDK/Replay execution, pending queues, HTTP failures | pass | `npm test --prefix cocos/creator2`; 9 deterministic host tests |
+| Real Creator 2 declarations and SDK entry points | pass | `npm run typecheck --prefix cocos/creator2` |
+| Web scenes/scripts and Android/iOS JSB export | pass | Creator 2.4.9 CLI export; no device execution |
+| Shared Android bridge, dependencies, launch alias and Java 8 collectors | pass | Maintained build entry exported and integrated; idempotence regression |
+| iOS project source registration and pins | pass | Maintained build entry exported and integrated; reapplication on a disposable project retained four unique Objective-C source entries; app compilation pending |
+| Valid/failed/pending/missing-data report facts and section order | pass | Creator 2 synthetic fixtures in `test_cocos_creator2.py`; single/matrix/Word model parity; no physical evidence |
+| Invalid cross-version baseline | pass | Same shared report fixtures; comparison rejected |
+| Android app build | pass | ARM64 Release APK; host-compatible installed toolchain described above; NDK 22 remains unusable on this Mac and fails preflight |
+| Android baseline/Light runtime pilot | pass | Android 12 ARM64 emulator; one rate-matched pair, 10-second warmup, 60 measured seconds, 20 samples/s, Replay off; 1,200/1,200 samples per case, no HTTP failures, Light SDK queue drained; local synthetic intake and retained storage; shared report remains inconclusive under the default three-repetition policy |
+| iOS app build and native runtime/Replay | pending | Build logs remain under ignored `perf-results/cocos/build-*/`; export success is not runtime acceptance |
+| Repeated device measurements, delivery, in-app report geometry and acceptance | pending | Requires complete native apps and retained raw evidence |
+
+Creator 2 onboarding is implemented with export/integration and Android
+baseline/Light runtime verification. Physical performance thresholds, iOS/Replay
+runtime behavior and production backend ingestion are not established by these
+checks.

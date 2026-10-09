@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the test-only metrics/file bridge into a generated Creator 3 project."""
+"""Install the shared metrics/file bridge into a generated Creator native project."""
 import argparse
 from pathlib import Path
 import plistlib
@@ -121,7 +121,14 @@ def main():
     parser.add_argument('platform', choices=['ios', 'android'])
     parser.add_argument('native_platform_dir', type=Path, help='Generated native/engine/ios or native/engine/android directory')
     parser.add_argument('--build-root', type=Path, help='Creator export root; defaults to creator3/build/<platform>/<platform>')
+    parser.add_argument('--creator-version', choices=('3.8.8', '2.4.9'), default='3.8.8')
     args = parser.parse_args()
+    if args.creator_version == '2.4.9':
+        from creator2_native import integrate
+        if not args.build_root:
+            parser.error('Creator 2 integration requires --build-root (the generated jsb-link directory)')
+        integrate(args.platform, args.native_platform_dir.resolve(), args.build_root.resolve())
+        return
     versions = native_versions()
     directory = args.native_platform_dir.resolve()
     build_root = (args.build_root or ROOT / f'creator3/build/{args.platform}/{args.platform}').resolve()

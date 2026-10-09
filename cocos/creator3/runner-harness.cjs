@@ -1,11 +1,13 @@
 // Deterministic engine-thread clock; executes the production runner/scheduler.
 const fs = require('node:fs');
 const vm = require('node:vm');
-const ts = require('typescript');
 const path = require('node:path');
-const profileModule = require('./build/tests/PerfProfile.js');
 const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 function harness(verified = true, options = {}) {
+  const ts = options.typescript || require('typescript');
+  const project = options.projectRoot || __dirname;
+  const scripts = options.scriptsDirectory || path.join(project, 'assets/scripts');
+  const profileModule = require(path.join(project, 'build/tests/PerfProfile.js'));
   let now = 0, createCount = 0, sdkStarts = 0, shutdowns = 0;
   const files = {}, timers = [], requests = [], resourceKeys = [], callbacks = [], completions = [];
   const schedule = (callback, delay = 0) => { const timer = { callback, at: now + delay }; timers.push(timer); return timer; };
@@ -53,7 +55,7 @@ function harness(verified = true, options = {}) {
   const modules = {};
   const context = vm.createContext({ performance: { now: () => now }, XMLHttpRequest: FakeXHR, Promise,
     setTimeout: schedule, clearTimeout(timer) { timer.cancelled = true; }, require(name) {
-      if (name === 'cc') return { game: { frameRate: 60 }, sys: { os: 'iOS', OS: { IOS: 'iOS' } } };
+      if (name === 'cc' || name === '../Creator2Engine') return { game: { frameRate: 60 }, sys: { os: 'iOS', OS: { IOS: 'iOS' } } };
       if (name === './NativeHost') return native;
       if (name === './PerfProfile') return profileModule;
       if (name === './LoadScheduler') return modules.scheduler;
@@ -63,14 +65,14 @@ function harness(verified = true, options = {}) {
     } });
   for (const [name, file] of [['scheduler', 'LoadScheduler'], ['runner', 'PerfRun']]) {
     context.exports = {};
-    vm.runInContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, `assets/scripts/${file}.ts`), 'utf8'), {
+    vm.runInContext(ts.transpileModule(fs.readFileSync(path.join(scripts, `${file}.ts`), 'utf8'), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019 },
     }).outputText, context);
     modules[name] = context.exports;
   }
   const runner = new modules.runner.PerfRun(message => callbacks.push(message),
     (status, runID) => completions.push({ status, runID }));
-  const profile = JSON.parse(fs.readFileSync(path.join(__dirname, '../configs/standalone-default.json'), 'utf8'));
+  const profile = JSON.parse(fs.readFileSync(options.profilePath || path.join(project, '../configs/standalone-default.json'), 'utf8'));
   profile.workload.warmup_seconds = 1;
   const start = (scenario, baselineRate, replayEnabled = scenario !== 'baseline', links = {}) => runner.start(profile, scenario, {}, {}, {
     datakitUrl: 'http://fixture.invalid/', rumAppId: 'private-test', httpUrl: 'http://fixture.invalid/workload', httpWorkloadId: 'unit-test',

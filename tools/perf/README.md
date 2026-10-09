@@ -362,6 +362,14 @@ resolver. Android accepts its original flat profile and v2 canonical profiles;
 both resolve to the original Android intent fields. Existing run artifacts remain
 readable.
 
+Cocos accepts the registered Creator versions 3.8.8 and 2.4.9. Select 2.4.9 with
+`cocos/configs/creator2-runner-android.json` or `creator2-runner-ios.json`, whose
+`extensions.cocos.creator_version` selects the host contract; existing defaults
+remain 3.8.8. Build the matching example with `cocos/tools/build.py --creator-version
+2.4.9`. The app rejects a mismatched engine profile, and shared reports reject
+cross-version SDK-overhead baselines. See the [Creator 2 guide](../../cocos/creator2/README.md)
+for build evidence and pending runtime checks.
+
 V2 separates `platform` (OS) and `framework`; SDK settings live under
 `extensions.android`, `extensions.ios` or `extensions.cocos`. Log/Trace sampling is
 0–100. Android converts it to SDK fractions at the intent boundary, and Cocos

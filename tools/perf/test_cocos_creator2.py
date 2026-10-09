@@ -1,0 +1,250 @@
+"""Creator 2 configuration, native integration and shared-report contracts."""
+import copy
+import argparse
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'cocos/tools'))
+import build as cocos_build
+import creator2_native
+import plan_matrix
+import prepare_creator2
+from profile_contract import resolve_profile
+from runner_cli import add_common_arguments, add_cocos_arguments, normalize
+from validate_configs import validate
+
+
+class Creator2Tests(unittest.TestCase):
+    def setUp(self):
+        self.profile = json.loads((ROOT / 'cocos/configs/creator2-default.json').read_text())
+
+    def test_shared_resolution_preserves_version_and_cli_precedence(self):
+        for platform in ('ios', 'android'):
+            parser = argparse.ArgumentParser()
+            add_common_arguments(parser)
+            add_cocos_arguments(parser)
+            args = normalize(parser, parser.parse_args(['--platform', platform, '--framework', 'cocos',
+                '--target', 'device', '--profile', str(ROOT / f'cocos/configs/creator2-runner-{platform}.json'),
+                '--duration-seconds', '23']))
+            legacy, _ = resolve_profile(args)
+            self.assertEqual(legacy['creator_version'], '2.4.9')
+            self.assertEqual(legacy['workload']['duration_seconds'], 23)
+            validate(legacy)
+
+    def test_unsupported_version_is_rejected_before_planning(self):
+        validate(self.profile)
+        for version in ('2.4.15', '2.4', 'latest'):
+            invalid = copy.deepcopy(self.profile)
+            invalid['creator_version'] = version
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                plan_matrix.build_plan(invalid)
+
+    def test_matrix_retains_creator2_in_all_rate_matched_pairs(self):
+        matrix, profiles = plan_matrix.build_plan(self.profile, platforms=('android',), tiers=('light', 'medium'), repetitions=1)
+        self.assertEqual(len(matrix['cases']), 6)
+        for case in matrix['cases']:
+            profile = json.loads(profiles[case['profile']])
+            self.assertEqual(profile['creator_version'], '2.4.9')
+            self.assertEqual(profile['execution']['baseline_rate_per_second'], case['rate'])
+
+    def test_project_versions_and_fires_reference_the_shared_controller(self):
+        project = ROOT / 'cocos/creator2'
+        self.assertEqual(json.loads((project / 'project.json').read_text())['version'], '2.4.9')
+        expected_type = json.loads((ROOT / 'cocos/creator3/assets/Performance.scene').read_text())[3]['__type__']
+        for name in ('Gameplay', 'Performance'):
+            scene = json.loads((project / f'assets/{name}.fire').read_text())
+            self.assertEqual(scene[3]['__type__'], expected_type)
+            self.assertEqual(scene[1]['_name'], name)
+
+    def test_android_integration_is_idempotent_and_retains_shared_launch_component(self):
+        ns = '{http://schemas.android.com/apk/res/android}'
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            app = directory / 'app'
+            app.mkdir()
+            (directory / 'build.gradle').write_text("buildscript { dependencies { classpath 'com.android.tools.build:gradle:4.2.2' } }\n")
+            (app / 'build.gradle').write_text('/* COCOS_SDK_BEGIN */\n/* COCOS_SDK_END */\n')
+            (app / 'AndroidManifest.xml').write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application><activity android:name="org.cocos2dx.javascript.AppActivity" /></application></manifest>')
+            versions = creator2_native.native_versions()
+            for _ in range(2):
+                creator2_native.integrate_android(directory, 'fixture-build-id', versions)
+            source = (app / 'src/com/ft/perftest/FTPerfHost.java').read_text()
+            self.assertNotIn('com.cocos.lib', source)
+            self.assertIn('Cocos2dxActivity.getContext()', source)
+            self.assertIn('fixture-build-id', source)
+            tree = ET.parse(app / 'AndroidManifest.xml')
+            aliases = tree.findall('./application/activity-alias')
+            self.assertEqual(len(aliases), 1)
+            self.assertEqual(aliases[0].get(ns + 'name'), 'com.cocos.game.AppActivity')
+            self.assertEqual(aliases[0].get(ns + 'targetActivity'), 'org.cocos2dx.javascript.AppActivity')
+            gradle = (app / 'build.gradle').read_text()
+            self.assertEqual(gradle.count('ft-diagnostics-api:'), 1)
+            self.assertIn(versions['android']['ft-sdk'], gradle)
+            self.assertEqual(gradle.count('sourceCompatibility JavaVersion.VERSION_1_8'), 1)
+            root_gradle = (directory / 'build.gradle').read_text()
+            self.assertEqual(root_gradle.count('com.android.tools:r8:8.3.37'), 1)
+            self.assertLess(root_gradle.index('com.android.tools:r8'), root_gradle.index('com.android.tools.build:gradle'))
+
+    def test_native_stage_replaces_assets_but_preserves_compiler_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / 'workspace with spaces'
+            exported = project / 'build/jsb-link'
+            native = exported / 'frameworks/runtime-src/proj.android-studio'
+            native.mkdir(parents=True)
+            (exported / 'assets').mkdir()
+            (exported / 'assets/old.json').write_text('{}')
+            build = cocos_build.Creator2Build.__new__(cocos_build.Creator2Build)
+            build.project, build.manifest = project, {}
+            with patch('build.tempfile.gettempdir', return_value=str(root)), patch.object(build, 'save'):
+                first = build.android_stage(exported, native)
+                cache = first / '.cxx/cache.o'
+                cache.parent.mkdir()
+                cache.write_bytes(b'compiled')
+                (exported / 'assets/old.json').unlink()
+                (exported / 'assets/new.json').write_text('{}')
+                second = build.android_stage(exported, native)
+            self.assertEqual(first, second)
+            self.assertEqual(cache.read_bytes(), b'compiled')
+            stage = Path(build.manifest['native_work_directory'])
+            self.assertFalse((stage / 'assets/old.json').exists())
+            self.assertTrue((stage / 'assets/new.json').exists())
+            (stage / 'ft-perf-stage-owner.json').unlink()
+            with patch('build.tempfile.gettempdir', return_value=str(root)), self.assertRaisesRegex(cocos_build.BuildError, 'ownership marker'):
+                build.android_stage(exported, native)
+
+    def test_generation_fails_closed_when_a_required_engine_binding_changes(self):
+        controller = (prepare_creator2.SOURCE / 'PerfController.ts').read_text()
+        with self.assertRaisesRegex(ValueError, 'binding changed'):
+            prepare_creator2.adapt('PerfController', controller.replace('const canvas = this.canvas.addComponent(Canvas);', ''))
+
+    def test_build_selection_keeps_existing_creator3_defaults(self):
+        base = ['--platform', 'android', '--target', 'device']
+        old = cocos_build.parse_args(base)
+        new = cocos_build.parse_args([*base, '--creator-version', '2.4.9', '--jobs', '1'])
+        self.assertEqual(old.creator_version, '3.8.8')
+        self.assertEqual(old.android_ndk, '26.1.10909125')
+        self.assertEqual(new.android_ndk, '22.1.7171670')
+        self.assertIn('/2.4.9/', new.creator)
+
+    def test_export_identity_tracks_scene_bindings_without_formatting_noise(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            for name in ('package-lock.json', 'tsconfig.json'):
+                (project / name).write_text('{}')
+            scripts = project / 'assets/scripts'
+            scripts.mkdir(parents=True)
+            binding = scripts / 'Controller.ts.meta'
+            binding.write_text('{"uuid":"first"}')
+            first = cocos_build.asset_identity({}, project)
+            binding.write_text('{\n  "uuid": "first"\n}\n')
+            self.assertEqual(cocos_build.asset_identity({}, project), first)
+            binding.write_text('{"uuid":"another-component"}')
+            self.assertNotEqual(cocos_build.asset_identity({}, project), first)
+
+    def test_cocoapods_wrapper_preserves_its_gem_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gem_home = root / 'libexec'
+            (gem_home / 'bin').mkdir(parents=True)
+            interpreter = root / 'ruby'
+            interpreter.write_text('# synthetic interpreter fixture\n')
+            (gem_home / 'bin/pod').write_text(f'#!{interpreter}\n')
+            wrapper = root / 'pod'
+            wrapper.write_text(f'#!/bin/bash\nGEM_HOME="{gem_home}" exec "{gem_home}/bin/pod" "$@"\n')
+            ruby, env = creator2_native.cocoapods_ruby(wrapper)
+            self.assertEqual(ruby, str(interpreter))
+            self.assertEqual(env['GEM_HOME'], str(gem_home))
+
+    def test_bad_ndk_host_compiler_fails_before_gradle_or_downloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk = Path(tmp)
+            args = cocos_build.parse_args(['--creator-version', '2.4.9', '--platform', 'android', '--target', 'device'])
+            host = 'darwin' if sys.platform == 'darwin' else 'linux' if sys.platform.startswith('linux') else 'windows'
+            suffix = '.exe' if host == 'windows' else ''
+            files = [sdk / 'platforms/android-35/android.jar', sdk / 'ndk/22.1.7171670/ndk-build',
+                     sdk / 'build-tools/35.0.0/aapt2', sdk / f'ndk/22.1.7171670/toolchains/llvm/prebuilt/{host}-x86_64/bin/clang{suffix}']
+            for path in files:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            build = cocos_build.Creator2Build.__new__(cocos_build.Creator2Build)
+            build.args = args
+            with patch.dict('os.environ', {'ANDROID_HOME': str(sdk)}), patch('build.subprocess.run', side_effect=OSError(86, 'Bad CPU type')):
+                with self.assertRaisesRegex(cocos_build.BuildError, 'host compiler cannot execute'):
+                    build.android_build2(sdk / 'unused-native-project')
+
+    def test_creator2_facts_and_sections_share_single_matrix_and_word_models(self):
+        from generate_report import generate
+        from generate_matrix_report import summarize, render
+        from generate_word_report import build_analysis
+        from report_sections import SECTIONS
+        from test_report_details import write_fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            for variant in ('valid', 'pending', 'failed', 'missing_cpu'):
+                with self.subTest(variant=variant):
+                    path = write_fixture(Path(tmp), variant, scenario='sdk_light')
+                    run = json.loads((path / 'run.json').read_text())
+                    run.update(platform='cocos', creator_version='2.4.9')
+                    run['config']['thread_count'] = 1
+                    (path / 'run.json').write_text(json.dumps(run))
+                    frame = {'run_id': variant, 'phase': 'measured', 'frame_count': 60,
+                             'foreground_duration_ms': 1000, 'slow_frame_count': 0,
+                             'active_nodes': 0, 'pool_miss_count': 0}
+                    (path / 'frame_samples.jsonl').write_text(json.dumps(frame) + '\n')
+                    if variant in ('pending', 'failed'):
+                        (path / 'summary.json').write_text(json.dumps({'run_id': variant,
+                            'status': 'upload_pending' if variant == 'pending' else 'failed',
+                            'workload_status': 'completed' if variant == 'pending' else 'failed'}))
+                    if variant == 'missing_cpu':
+                        rows = [json.loads(line) for line in (path / 'resource_samples.jsonl').read_text().splitlines()]
+                        for row in rows: row.pop('cpu_process_pct_total')
+                        (path / 'resource_samples.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in rows))
+                    original = (path / 'frame_samples.jsonl').read_bytes()
+                    single, matrix, word = generate(path), summarize([path]), build_analysis([path])
+                    row = (matrix['runs'] or matrix['excluded'])[0]
+                    self.assertEqual(single['status_dimensions'], row['status_dimensions'])
+                    self.assertEqual(matrix['runs'], word['runs'])
+                    self.assertEqual(matrix['excluded'], word['excluded'])
+                    if matrix['runs']:
+                        self.assertEqual(row['metrics']['render_fps'], single['frame_statistics']['render_fps'])
+                        self.assertEqual(row['metrics']['cpu_process_pct_total'], single['resource_statistics']['cpu_process_pct_total']['avg'])
+                        self.assertEqual(row['metrics']['cocos_active_nodes_peak'], 0)
+                        self.assertEqual(matrix['groups'][0]['conditions']['creator_version'], '2.4.9')
+                    rendered_model = matrix if matrix['runs'] else summarize([Path(tmp) / 'valid', path])
+                    for html in ((path / 'report.html').read_text(), render(rendered_model, [path])):
+                        positions = [html.index(f'id="section-{key}"') for key, _, _ in SECTIONS]
+                        self.assertEqual(positions, sorted(positions))
+                        self.assertIn('N/A', html)
+                    self.assertEqual((path / 'frame_samples.jsonl').read_bytes(), original)
+
+    def test_reports_reject_creator3_as_creator2_sdk_overhead_baseline(self):
+        from generate_report import comparison, load_run
+        from generate_matrix_report import summarize
+        from generate_word_report import build_analysis
+        from test_report_details import write_fixture
+        with tempfile.TemporaryDirectory() as tmp:
+            baseline = write_fixture(Path(tmp), 'base')
+            current = write_fixture(Path(tmp), 'sdk', scenario='sdk_light')
+            for path, version in ((baseline, '3.8.8'), (current, '2.4.9')):
+                run = json.loads((path / 'run.json').read_text())
+                run.update(platform='cocos', creator_version=version)
+                if path == current: run['baseline_run_id'] = baseline.name
+                (path / 'run.json').write_text(json.dumps(run))
+            single = comparison(load_run(current), load_run(baseline))
+            self.assertFalse(single['eligible'])
+            self.assertTrue(any('creator_version' in reason for reason in single['reasons']))
+            matrix, word = summarize([baseline, current]), build_analysis([baseline, current])
+            self.assertEqual(matrix['runs'], word['runs'])
+            pair = next(row['pair'] for row in matrix['runs'] if row['run_id'] == 'sdk')
+            self.assertFalse(pair['eligible'])
+            self.assertTrue(any('creator_version' in reason for reason in pair['reasons']))
+
+
+if __name__ == '__main__':
+    unittest.main()

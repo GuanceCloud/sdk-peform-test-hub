@@ -81,3 +81,16 @@ cocos/creator3/assets/guance-cocos-sdk.meta
 cocos/creator3/native/
 cocos/creator3/cocos-sdk-native/
 cocos/creator3/settings/v2/packages/information.json
+
+# Creator 2 generated content and materialized shared host assets
+cocos/creator2/library/
+cocos/creator2/node_modules
+cocos/creator2/temp/
+cocos/creator2/local/
+cocos/creator2/packages/guance-cocos-sdk/
+cocos/creator2/assets/guance-cocos-sdk/
+cocos/creator2/assets/guance-cocos-sdk.meta
+cocos/creator2/assets/scripts/shared/
+cocos/creator2/assets/scripts/shared.meta
+cocos/creator2/creator.d.ts
+cocos/creator2/cocos-sdk-native/

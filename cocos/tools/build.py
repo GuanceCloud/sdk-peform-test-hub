@@ -16,6 +16,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 COCOS = Path(__file__).resolve().parents[1]
@@ -44,21 +45,27 @@ def require_tool(value: str | Path | None, label: str) -> str:
     return resolved
 
 
-def asset_identity(config: dict) -> str:
+def asset_identity(config: dict, project: Path = PROJECT) -> str:
     """Identify export inputs, excluding generated Creator assets and caches."""
-    paths = [*PROJECT.joinpath('assets/scripts').glob('*.ts'),
-             *PROJECT.joinpath('assets').glob('*.scene'),
-             *PROJECT.joinpath('assets/resources').rglob('*.json'),
-             PROJECT / 'package-lock.json', PROJECT / 'tsconfig.json']
+    paths = [*project.joinpath('assets/scripts').rglob('*.ts'),
+             *project.joinpath('assets/scripts').rglob('*.ts.meta'),
+             *project.joinpath('assets').glob('*.scene'), *project.joinpath('assets').glob('*.fire'),
+             *project.joinpath('assets').glob('*.scene.meta'), *project.joinpath('assets').glob('*.fire.meta'),
+             *project.joinpath('assets/resources').rglob('*.json'),
+             project / 'package-lock.json', project / 'tsconfig.json']
+    paths += [path for path in (project / 'project.json', project / 'settings/project.json',
+                               project / 'cocos-sdk.config.json') if path.is_file()]
     digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode())
     for path in sorted(paths):
-        digest.update(str(path.relative_to(PROJECT)).encode() + b'\0' + path.read_bytes() + b'\0')
+        contents = (json.dumps(json.loads(path.read_text()), sort_keys=True).encode()
+                    if path.suffix == '.meta' else path.read_bytes())
+        digest.update(str(path.relative_to(project)).encode() + b'\0' + contents + b'\0')
     return digest.hexdigest()
 
 
 @contextmanager
-def project_lock():
-    directory = PROJECT / 'build'
+def project_lock(project: Path = PROJECT):
+    directory = project / 'build'
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / '.ft-perf-build.lock').open('a+') as lock:
         try:
@@ -95,12 +102,13 @@ def explicit_native_installation(extension: Path):
 class Build:
     def __init__(self, args: argparse.Namespace):
         self.args = args
+        self.project = PROJECT if args.creator_version == '3.8.8' else COCOS / 'creator2'
         timestamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S-%f')
         self.output = REPOSITORY / 'perf-results/cocos' / f'build-{timestamp}-{args.platform}-{args.target}'
         self.output.mkdir(parents=True)
         self.manifest = {'schema_version': 1, 'status': 'running', 'platform': args.platform,
                          'framework': 'cocos', 'target_type': args.target,
-                         'configuration': args.configuration, 'creator_version': '3.8.8',
+                         'configuration': args.configuration, 'creator_version': args.creator_version,
                          'started_at': datetime.now(timezone.utc).isoformat(), 'steps': [],
                          'device_operations': 'none', 'automatic_retries': 0,
                          'native_sdk_versions': json.loads((COCOS / 'native/sdk-versions.json').read_text())[args.platform]}
@@ -148,7 +156,7 @@ class Build:
 
     def integrate(self, native: Path, build_root: Path, name='shared-native-integration'):
         self.run(name, [sys.executable, str(COCOS / 'tools/integrate_native.py'), self.args.platform,
-                       str(native), '--build-root', str(build_root)], REPOSITORY)
+                       str(native), '--build-root', str(build_root), '--creator-version', self.args.creator_version], REPOSITORY)
 
     def official_native_install(self, node: str, extension: Path, build_root: Path, name='sdk-native-install'):
         # Native version overrides intentionally differ from the npm ownership
@@ -164,7 +172,7 @@ class Build:
             self.save()
         script = 'require(process.argv[1]).installNative(process.argv[2], process.argv[3]);'
         self.run(name, [node, '-e', script, str(extension / 'install-native.cjs'),
-                       str(build_root), str(extension)], PROJECT)
+                       str(build_root), str(extension)], self.project)
 
     def execute(self):
         args = self.args
@@ -219,6 +227,12 @@ class Build:
 
         self.official_native_install(node, extension, build_root)
         self.integrate(native, build_root)
+        if args.export_only:
+            self.manifest.update(status='exported', native_build=json.loads((native / 'ft-perf-native-build.json').read_text()),
+                                 finished_at=datetime.now(timezone.utc).isoformat())
+            self.save()
+            print(f'Exported and integrated: {build_root}', flush=True)
+            return
         if args.platform == 'android':
             artifact = self.android_build(build_root)
         else:
@@ -271,7 +285,7 @@ class Build:
         command = [str(project / 'gradlew'), f':FTPerfCocos:assemble{args.configuration}',
                    f'-PPROP_COMPILE_SDK_VERSION={args.android_compile_sdk}',
                    f'-PPROP_NDK_VERSION={args.android_ndk}', f'-PPROP_BUILD_TOOLS_VERSION={args.android_build_tools}',
-                   '--console=plain']
+                   '--console=plain', '--no-daemon', '--max-workers', str(args.jobs)]
         if args.offline:
             command.append('--offline')
         self.run('android-build', command, project)
@@ -307,25 +321,244 @@ class Build:
         return derived / f'Build/Products/{args.configuration}-{sdk}/FTPerfCocos-mobile.app'
 
 
+class Creator2Build(Build):
+    def execute(self):
+        from prepare_creator2 import prepare
+        args, project = self.args, self.project
+        creator = require_tool(args.creator, 'Creator 2.4.9')
+        python2 = require_tool(args.python2 or os.environ.get('COCOS_PYTHON2') or 'python2.7', 'Creator 2 Python 2.7')
+        version = subprocess.check_output([python2, '-c', 'import sys; print("%s.%s" % sys.version_info[:2])'], text=True).strip()
+        if version != '2.7':
+            raise BuildError('Creator 2 native tooling requires an existing Python 2.7 interpreter')
+        legacy_python = Path(python2).parent / 'python'
+        if not legacy_python.is_file() or subprocess.check_output(
+                [str(legacy_python), '-c', 'import sys; print("%s.%s" % sys.version_info[:2])'], text=True).strip() != '2.7':
+            raise BuildError('Creator 2 invokes python; provide Python 2.7 with a python executable beside it')
+        prepare(project, creator)
+        node = require_tool(args.node or 'node', 'Node.js')
+        sdk_cli = project / 'node_modules/@cloudcare/cocos-sdk/bin/cli.cjs'
+        if not sdk_cli.is_file():
+            raise BuildError('Run npm ci in cocos/creator2 before building')
+        config = json.loads((project / f'build-{args.platform}.json').read_text())
+        config.update(debug=args.configuration == 'Debug', buildPath=str(project / 'build'), buildName='jsb-link')
+        if args.assets_only:
+            config['buildScriptsOnly'] = True
+        config_path = self.output / 'creator-build.json'
+        atomic_json(config_path, config)
+        fingerprint = asset_identity(config, project)
+        self.manifest.update(asset_input_sha256=fingerprint, creator_export='reused' if args.skip_export else 'performed')
+        self.save()
+        build_root = project / 'build/jsb-link'
+        runtime = build_root / 'frameworks/runtime-src'
+        native = runtime / ('proj.android-studio' if args.platform == 'android' else 'proj.ios_mac')
+        extension = project / 'packages/guance-cocos-sdk'
+        marker = build_root / 'ft-perf-asset-export.json'
+        if args.skip_export:
+            if not marker.is_file() or json.loads(marker.read_text()).get('asset_input_sha256') != fingerprint:
+                raise BuildError('--skip-export requires an export matching the current Creator 2 inputs/configuration')
+        else:
+            self.run('sdk-extension-install', [node, str(sdk_cli), 'install', '--project', str(project),
+                     '--creator', '2', '--replay', '--ios-dependency-manager', 'cocoapods'], project)
+            hook = extension / 'main.js'
+            original = hook.read_bytes()
+            try:
+                # Use the official installer explicitly after export, scoped to this build.
+                # Creator 2 reads native paths from its in-memory legacy preferences,
+                # even for export. Apply explicit environment paths without saving
+                # or modifying the user's editor settings on disk.
+                hook.write_text("""'use strict';
+module.exports = { load() {
+  const profile = Editor.App._profile;
+  if (process.env.ANDROID_HOME) profile.set('android-sdk-root', process.env.ANDROID_HOME);
+  if (process.env.ANDROID_NDK_HOME) profile.set('ndk-root', process.env.ANDROID_NDK_HOME);
+}, unload() {} };
+""")
+                environment = dict(os.environ)
+                environment['PATH'] = str(Path(python2).parent) + os.pathsep + environment.get('PATH', '')
+                sdk = environment.get('ANDROID_HOME') or environment.get('ANDROID_SDK_ROOT')
+                if sdk:
+                    environment.update(ANDROID_HOME=sdk, ANDROID_NDK_HOME=str(Path(sdk) / 'ndk' / args.android_ndk))
+                self.run('creator-export', [creator, '--path', str(project), '--build',
+                         f'platform={args.platform};configPath={config_path}'], project,
+                         accepted=(0,), timeout=900, env=environment)
+            finally:
+                hook.write_bytes(original)
+            if (not args.assets_only and not native.is_dir()) or asset_identity(config, project) != fingerprint:
+                raise BuildError('Creator 2 did not export a stable native project')
+            atomic_json(marker, {'schema_version': 1, 'creator_version': '2.4.9', 'asset_input_sha256': fingerprint})
+        if args.assets_only:
+            if not (build_root / 'assets').is_dir() or not (build_root / 'src').is_dir():
+                raise BuildError('Creator 2 reported success without the native JS/assets bundle')
+            self.manifest.update(status='assets_exported', limitations=['Native project integration and compilation were not performed'],
+                                 finished_at=datetime.now(timezone.utc).isoformat())
+            self.save()
+            print(f'Exported native JS/assets: {build_root}', flush=True)
+            return
+        self.official_native_install(node, extension, build_root)
+        self.integrate(native, build_root)
+        self.manifest['native_build'] = json.loads((native / 'ft-perf-native-build.json').read_text())
+        if args.export_only:
+            self.manifest.update(status='exported', finished_at=datetime.now(timezone.utc).isoformat())
+            self.save()
+            print(f'Exported and integrated: {build_root}', flush=True)
+            return
+        if args.platform == 'android':
+            compiled_native = self.android_stage(build_root, native)
+            artifact = self.android_build2(compiled_native)
+        else:
+            artifact = self.ios_build2(native)
+        if asset_identity(config, project) != fingerprint:
+            raise BuildError('Creator 2 inputs changed during the build')
+        if not artifact.exists():
+            raise BuildError(f'Expected build artifact missing: {artifact}')
+        self.manifest['artifact'] = {'path': str(artifact)}
+        if artifact.is_file():
+            self.manifest['artifact'].update(size_bytes=artifact.stat().st_size,
+                sha256=hashlib.sha256(artifact.read_bytes()).hexdigest())
+        else:
+            metadata = plistlib.loads((artifact / 'Info.plist').read_bytes())
+            executable = artifact / metadata['CFBundleExecutable']
+            if not executable.is_file():
+                raise BuildError(f'Built app does not contain its executable: {artifact}')
+            self.manifest['artifact']['executable_sha256'] = hashlib.sha256(executable.read_bytes()).hexdigest()
+        self.manifest.update(status='completed', finished_at=datetime.now(timezone.utc).isoformat())
+        self.save()
+        print(f'Built: {artifact}\nManifest: {self.output / "build-manifest.json"}', flush=True)
+
+    def android_stage(self, build_root, native):
+        """Keep GNU make inputs outside workspace paths containing whitespace."""
+        if not any(character.isspace() for character in str(build_root)):
+            return native
+        identity = hashlib.sha256(str(self.project.resolve()).encode()).hexdigest()[:16]
+        stage = Path(tempfile.gettempdir()) / f'ft-perf-cocos249-native-{identity}'
+        # macOS TMPDIR may itself contain spaces; /private/tmp is the fallback.
+        if any(character.isspace() for character in str(stage)):
+            stage = Path('/private/tmp') / stage.name
+        owner = stage / 'ft-perf-stage-owner.json'
+        expected = {'schema_version': 1, 'source_project': str(self.project.resolve())}
+        if stage.exists() and (not owner.is_file() or json.loads(owner.read_text()) != expected):
+            raise BuildError(f'Native staging directory has no matching ownership marker: {stage}')
+        stage.mkdir(parents=True, exist_ok=True)
+        atomic_json(owner, expected)
+        # This directory contains generated inputs and reusable compiler output.
+        # Clear only old JS/assets bundles; never copy compiler caches or reports.
+        for name in ('assets', 'src', 'remote', 'jsb-adapter'):
+            previous = stage / name
+            if previous.is_dir():
+                shutil.rmtree(previous)
+        shutil.copytree(build_root, stage, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns('build', '.gradle', '.cxx', 'perf-results'))
+        self.manifest['native_work_directory'] = str(stage)
+        self.save()
+        return stage / native.relative_to(build_root)
+
+    def android_build2(self, native):
+        args = self.args
+        sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT')
+        if not sdk:
+            local = native / 'local.properties'
+            match = re.search(r'^sdk\.dir=(.+)$', local.read_text(), re.M) if local.exists() else None
+            sdk = match[1] if match else None
+        if not sdk:
+            raise BuildError('Set ANDROID_HOME to the installed Android SDK')
+        sdk = Path(sdk).expanduser()
+        required = [sdk / f'platforms/android-{args.android_compile_sdk}/android.jar',
+                    sdk / 'ndk' / args.android_ndk / 'ndk-build',
+                    sdk / 'build-tools' / args.android_build_tools / 'aapt2']
+        if any(not path.exists() for path in required):
+            raise BuildError('Missing installed Creator 2 Android tools: ' + ', '.join(str(p) for p in required if not p.exists()))
+        host = 'darwin' if sys.platform == 'darwin' else 'linux' if sys.platform.startswith('linux') else 'windows'
+        prebuilt = sdk / 'ndk' / args.android_ndk / 'toolchains/llvm/prebuilt'
+        compilers = list(prebuilt.glob(f'{host}-*/bin/clang' + ('.exe' if host == 'windows' else '')))
+        if len(compilers) != 1:
+            raise BuildError(f'Expected one installed NDK host compiler under {prebuilt}')
+        compiler = compilers[0]
+        try:
+            probe = subprocess.run([str(compiler), '--version'], stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, timeout=15)
+        except OSError as error:
+            raise BuildError(f'Installed NDK host compiler cannot execute: {compiler}: {error}') from error
+        if probe.returncode:
+            raise BuildError(f'Installed NDK host compiler failed: {compiler}: {probe.stdout[:1000]}')
+        self.manifest['android_toolchain'] = {'ndk': args.android_ndk, 'compile_sdk': args.android_compile_sdk,
+            'build_tools': args.android_build_tools, 'host_compiler': str(compiler), 'jobs': args.jobs}
+        aapt2 = require_tool(args.android_aapt2 or sdk / 'build-tools' / args.android_build_tools / 'aapt2', 'Android AAPT2')
+        self.manifest['android_toolchain']['aapt2'] = aapt2
+        self.save()
+        # The pinned 2.x engine uses ndk-build and Gradle 6.7.1/AGP 4.2.2.
+        # Bound native jobs as well as Gradle workers, replacing template all-core jobs.
+        for gradle in native.rglob('build.gradle'):
+            contents = gradle.read_text()
+            contents = contents.replace("'-j' + Runtime.runtime.availableProcessors()", f"'-j{args.jobs}'")
+            contents = contents.replace('Runtime.runtime.availableProcessors()', str(args.jobs))
+            gradle.write_text(contents)
+        (native / 'local.properties').write_text(f'sdk.dir={sdk}\nndk.dir={sdk / "ndk" / args.android_ndk}\n')
+        gradle = require_tool(args.gradle, 'Selected installed Gradle') if args.gradle else str(native / 'gradlew')
+        command = [gradle, f':FTPerfCocos249:assemble{args.configuration}',
+                   f'-PPROP_COMPILE_SDK_VERSION={args.android_compile_sdk}',
+                   f'-PPROP_BUILD_TOOLS_VERSION={args.android_build_tools}',
+                   f'-Pandroid.aapt2FromMavenOverride={aapt2}',
+                   '--console=plain', '--no-daemon', '--max-workers', str(args.jobs)]
+        if args.offline:
+            command.append('--offline')
+        self.run('android-build', command, native)
+        variant = args.configuration.lower()
+        built = native / f'app/build/outputs/apk/{variant}/FTPerfCocos249-{variant}.apk'
+        if not built.is_file():
+            raise BuildError(f'Android build completed without the expected APK: {built}')
+        artifact = self.output / built.name
+        shutil.copy2(built, artifact)
+        return artifact
+
+    def ios_build2(self, native):
+        args = self.args
+        pod = require_tool('pod', 'CocoaPods')
+        self.run('ios-pods', [pod, 'install'], native)
+        sdk = 'iphonesimulator' if args.target == 'simulator' else 'iphoneos'
+        destination = 'generic/platform=iOS Simulator' if args.target == 'simulator' else 'generic/platform=iOS'
+        derived = self.project / 'build' / f'{args.target}-derived'
+        self.run('ios-build', [require_tool('xcodebuild', 'Xcode'), '-workspace', str(native / 'FTPerfCocos249.xcworkspace'),
+                 '-scheme', 'FTPerfCocos249-mobile', '-configuration', args.configuration, '-sdk', sdk,
+                 '-destination', destination, '-jobs', str(args.jobs), '-derivedDataPath', str(derived),
+                 'CODE_SIGNING_ALLOWED=NO', 'IPHONEOS_DEPLOYMENT_TARGET=15.0', 'build'], native)
+        self.manifest['signing'] = 'disabled; physical-device installation requires local signing'
+        return derived / f'Build/Products/{args.configuration}-{sdk}/FTPerfCocos249-mobile.app'
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--platform', required=True, choices=('android', 'ios'))
     parser.add_argument('--target', required=True, choices=('device', 'simulator'))
     parser.add_argument('--configuration', choices=('Debug', 'Release'), default='Release')
-    parser.add_argument('--creator', default=os.environ.get('COCOS_CREATOR', str(DEFAULT_CREATOR)))
+    parser.add_argument('--creator-version', choices=('3.8.8', '2.4.9'), default='3.8.8')
+    parser.add_argument('--creator', help='Existing executable for the selected Creator version')
+    parser.add_argument('--python2', help='Existing Python 2.7 executable required by Creator 2 native export; also COCOS_PYTHON2')
     parser.add_argument('--node', help='Existing Node.js executable (defaults to PATH)')
+    parser.add_argument('--gradle', help='Existing Gradle executable for Creator 2 Android builds; default uses the generated wrapper')
     parser.add_argument('--cmake', help='Existing CMake executable for iOS (defaults to PATH)')
     parser.add_argument('--android-compile-sdk', type=int, default=35)
-    parser.add_argument('--android-ndk', default='26.1.10909125')
+    parser.add_argument('--android-ndk', help='Installed NDK (Creator 2 default: 22.1.7171670; Creator 3: 26.1.10909125)')
     parser.add_argument('--android-build-tools', default='35.0.0')
-    parser.add_argument('--jobs', type=int, choices=range(1, 5), default=2, help='Maximum iOS build jobs (default: 2)')
+    parser.add_argument('--android-aapt2', help='Existing host-compatible AAPT2 executable for Creator 2 Android builds')
+    parser.add_argument('--jobs', type=int, choices=range(1, 5), default=2, help='Maximum native build jobs and Gradle workers (default: 2)')
     parser.add_argument('--skip-export', action='store_true', help='Reuse a matching export previously recorded by this command')
+    parser.add_argument('--export-only', action='store_true', help='Export and integrate native collectors without compiling the app')
+    parser.add_argument('--assets-only', action='store_true', help='Creator 2 only: compile/export native JS and scenes without native project generation')
     parser.add_argument('--offline', action='store_true', help='Use only cached Gradle dependencies (Android only)')
     args = parser.parse_args(argv)
+    if not args.creator:
+        variable = 'COCOS_CREATOR2' if args.creator_version == '2.4.9' else 'COCOS_CREATOR'
+        args.creator = os.environ.get(variable, str(DEFAULT_CREATOR).replace('3.8.8', args.creator_version))
+    if not args.android_ndk:
+        args.android_ndk = '22.1.7171670' if args.creator_version == '2.4.9' else '26.1.10909125'
     if args.android_compile_sdk < 34 or not re.fullmatch(r'\d+(?:\.\d+)+', args.android_ndk) or not re.fullmatch(r'\d+(?:\.\d+)+', args.android_build_tools):
         parser.error('Android SDK must be >=34 and NDK/build-tools must be numeric installed versions')
     if args.platform == 'ios' and args.offline:
         parser.error('--offline only applies to Android Gradle dependencies')
+    if args.assets_only and (args.creator_version != '2.4.9' or args.skip_export or args.export_only):
+        parser.error('--assets-only requires Creator 2.4.9 and cannot combine with --skip-export or --export-only')
+    if (args.gradle or args.android_aapt2) and (args.creator_version != '2.4.9' or args.platform != 'android'):
+        parser.error('--gradle and --android-aapt2 only apply to Creator 2 Android builds')
     return args
 
 
@@ -333,8 +566,9 @@ def main(argv=None):
     args = parse_args(argv)
     build = None
     try:
-        with project_lock():
-            build = Build(args)
+        project = PROJECT if args.creator_version == '3.8.8' else COCOS / 'creator2'
+        with project_lock(project):
+            build = Creator2Build(args) if args.creator_version == '2.4.9' else Build(args)
             build.execute()
         return 0
     except (BuildError, OSError, ValueError, subprocess.TimeoutExpired, KeyboardInterrupt) as error:
