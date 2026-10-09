@@ -1006,7 +1006,9 @@ HTTP body bytes per run and channel in the shared eight-section layout, while
 keeping the whole-round SDK upload total unavailable until completion and full
 transport coverage can be verified. Pass `--lang en` or `--lang zh` when
 generating this specialized report; the numeric JSON is language independent.
-See the [iOS external capture instructions](../../ios/README.md#external-mitmproxy-traffic-observation-for-real-uploads).
+Start and collect current iOS tests through the
+[unified runner workflow](../../ios/README.md#supported-workflows). Imported proxy
+captures remain optional companion evidence.
 
 ### SDK upload settlement and recovery
 
