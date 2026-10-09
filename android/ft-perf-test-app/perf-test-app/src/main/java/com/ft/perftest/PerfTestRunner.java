@@ -441,6 +441,7 @@ class PerfTestRunner {
         run.put("purpose", recovering ? "storage_recovery" : "measurement");
         run.put("matrix_case_id", config.matrixCaseId);
         run.put("baseline_run_id", config.baselineRunId);
+        run.put("replay_control_run_id", config.replayControlRunId);
         run.put("process_boundary", processBoundary);
         run.put("isolation_evidence", new JSONObject().put("version", 1).put("launch_id", processLaunchId)
                 .put("process_id", android.os.Process.myPid())

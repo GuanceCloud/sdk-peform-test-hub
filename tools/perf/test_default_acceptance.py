@@ -76,6 +76,36 @@ class DefaultAcceptanceTests(unittest.TestCase):
         for value in ('≤ 5 pp', '≤ 20 MiB', '正式真机验收', '性能验收失败'):
             self.assertNotIn(value, visible)
 
+    def test_ios_browsing_defaults_evaluate_script_budgets_in_html_and_word(self):
+        from test_browsing_workload import event as budget_event
+        paths = self.complete_pairs()
+        for revision in (4, 5):
+            with self.subTest(revision=revision):
+                for path in paths:
+                    run = json.loads((path / 'run.json').read_text())
+                    run['workload_definition'].update(implementation_id=f'ios-native-browsing-v{revision}',
+                        planned_sample_count=30, planned_duration_ms=60000)
+                    (path / 'run.json').write_text(json.dumps(run))
+                    event = json.loads((path / 'stress.jsonl').read_text())
+                    event.update(budget_event(), value=30, workload_revision=f'ios-native-browsing-v{revision}')
+                    if revision == 5:
+                        errors = 1 if run['scenario'] != 'baseline' else 0
+                        event['workload_budgets']['errors'] = {'planned': errors, 'completed': errors}
+                    (path / 'stress.jsonl').write_text(json.dumps(event) + '\n')
+                analysis = summarize(paths, acceptance_policy='default')
+                self.assertEqual(analysis['assessment']['load_verdict'], 'pass')
+                rules = [rule for case in analysis['acceptance_input']['profile']['cases'].values()
+                         for rule in case['rules']]
+                self.assertTrue(all(rule['definition']['version'] == 'scripted-budget-1' for rule in rules))
+                word = build_analysis(paths, acceptance_policy='default')
+                self.assertEqual(word['assessment'], analysis['assessment'])
+                self.assertEqual(word['acceptance_input'], analysis['acceptance_input'])
+                self.assertIn('负载达成', render(analysis, paths, lang='zh').split('<script', 1)[0])
+        event['workload_budgets'].pop('images')
+        (paths[-1] / 'stress.jsonl').write_text(json.dumps(event) + '\n')
+        missing = summarize(paths, acceptance_policy='default')
+        self.assertEqual(missing['assessment']['load_verdict'], 'inconclusive')
+
     def test_large_resource_overhead_is_descriptive_and_does_not_fail_assessment(self):
         paths = self.complete_pairs((6, 7, 8))
         for path in paths[1::2]:

@@ -10,11 +10,149 @@
       "current": {"run": {"platform": "cocos", "scenario": "sdk_light", "sdk_versions": {"core": "fixture-1"}, "sdk_version": "fixture-1", "session_replay_version": "fixture-1", "ios_gate_evidence_digest": "fixture-gate", "config": {"enable_session_replay": false}, "requested_config": {"replay_enabled": false, "sdk_config": {"rum": "on"}, "engine": {"fps": 60}, "workload": {"rate": 20}, "measurement": {"interval_ms": 1000}}, "effective_config": {"sdk": {"rum": {"sampleRate": 1}}}}},
       "reference": {"run": {"platform": "cocos", "scenario": "sdk_light", "sdk_versions": {"core": "fixture-2"}, "sdk_version": "fixture-1", "session_replay_version": "fixture-1", "ios_gate_evidence_digest": "fixture-gate", "config": {"enable_session_replay": true}, "requested_config": {"replay_enabled": true, "sdk_config": {"rum": "off"}, "engine": {"fps": 60}, "workload": {"rate": 20}, "measurement": {"interval_ms": 1000}}, "effective_config": {"sdk": {"rum": {"sampleRate": 0}, "replay": {"captureFps": 1}}}}}
     },
+    "android_matching": {
+      "kind": "replay_increment",
+      "current": {
+        "run": {
+          "platform": "android",
+          "scenario": "sdk_light",
+          "sdk_version": "fixture-1",
+          "session_replay_version": "fixture-1",
+          "config": {
+            "enable_session_replay": true,
+            "enable_rum": true,
+            "rate_per_second": 20
+          },
+          "requested_config": {
+            "measurement": {
+              "sample_interval_ms": 1000
+            },
+            "modules": {
+              "rum": true,
+              "replay": true
+            }
+          },
+          "applied_config": {
+            "FTSDKConfig": {
+              "compressIntakeRequests": true
+            },
+            "modules": {
+              "rum": true,
+              "replay_initialized": true
+            },
+            "FTSessionReplayConfig": {
+              "sampleRate": 100
+            }
+          }
+        }
+      },
+      "reference": {
+        "run": {
+          "platform": "android",
+          "scenario": "sdk_light",
+          "sdk_version": "fixture-1",
+          "session_replay_version": "fixture-1",
+          "config": {
+            "enable_session_replay": false,
+            "enable_rum": true,
+            "rate_per_second": 20
+          },
+          "requested_config": {
+            "measurement": {
+              "sample_interval_ms": 1000
+            },
+            "modules": {
+              "rum": true,
+              "replay": false
+            }
+          },
+          "applied_config": {
+            "FTSDKConfig": {
+              "compressIntakeRequests": true
+            },
+            "modules": {
+              "rum": true,
+              "replay_initialized": false
+            }
+          }
+        }
+      }
+    },
+    "ios_matching": {
+      "kind": "replay_increment",
+      "current": {
+        "run": {
+          "platform": "ios",
+          "scenario": "sdk_light",
+          "sdk_version": "fixture-1",
+          "session_replay_version": "fixture-1",
+          "config": {
+            "enable_session_replay": true,
+            "enable_rum": true,
+            "rate_per_second": 20
+          },
+          "requested_config": {
+            "measurement": {
+              "sample_interval_ms": 1000
+            },
+            "modules": {
+              "rum": true,
+              "replay": true
+            }
+          },
+          "effective_config": {
+            "FTSDKConfig": {
+              "compressIntakeRequests": true
+            },
+            "module_enabled": {
+              "rum": true,
+              "replay": true
+            },
+            "FTSessionReplayConfig": {
+              "sampleRate": 100
+            }
+          }
+        }
+      },
+      "reference": {
+        "run": {
+          "platform": "ios",
+          "scenario": "sdk_light",
+          "sdk_version": "fixture-1",
+          "session_replay_version": "fixture-1",
+          "config": {
+            "enable_session_replay": false,
+            "enable_rum": true,
+            "rate_per_second": 20
+          },
+          "requested_config": {
+            "measurement": {
+              "sample_interval_ms": 1000
+            },
+            "modules": {
+              "rum": true,
+              "replay": false
+            }
+          },
+          "effective_config": {
+            "FTSDKConfig": {
+              "compressIntakeRequests": true
+            },
+            "module_enabled": {
+              "rum": true,
+              "replay": false
+            }
+          }
+        }
+      }
+    },
     "not_replay": {"kind": "sdk_total", "current": {"run": {}}, "reference": {"run": {}}}
   },
   "expected": {
     "matching": [],
     "different_control": ["Replay on/off switches are missing or inconsistent", "Replay on/off switches are missing or inconsistent", "Different or missing Replay control sdk_versions", "Different or missing requested sdk_config for Replay control", "Applied Replay configuration does not prove on/off control", "Applied SDK settings differ beyond Replay"],
+    "android_matching": [],
+    "ios_matching": [],
     "not_replay": []
   }
 }

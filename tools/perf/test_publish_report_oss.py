@@ -1,3 +1,6 @@
+import contextlib
+import hashlib
+import io
 import json
 import tempfile
 import unittest
@@ -6,83 +9,318 @@ from unittest.mock import patch
 
 import publish_report_oss as publisher
 
-
 TARGET = publisher.Target('example-report-bucket', 'reports/performance/',
                           'https://reports.example.invalid/reports/performance/')
 
 
 class PublishReportOssTest(unittest.TestCase):
+    def setUp(self):
+        self.objects, self.writes = {}, []
+
+    def make_bundle(self, root, platform='android', framework='native'):
+        compare = root / 'compare'
+        run = compare / 'runs/round-1'
+        run.mkdir(parents=True)
+        conditions = {'platform': platform, 'framework': framework, 'native_platform': platform,
+                      'sdk_versions': {'rum': '1.0', 'replay': '2.0'}}
+        if framework == 'cocos':
+            conditions['platform'] = 'cocos'
+            del conditions['framework']
+        (compare / 'matrix_summary.json').write_text(json.dumps({'groups': [{'conditions': conditions}]}))
+        report = compare / 'matrix_report.html'
+        report.write_text('<!doctype html><a href="matrix_summary.json">Data</a>'
+                          '<a href="runs/round-1/stress.jsonl">Evidence</a><a href="#metrics">Metrics</a>')
+        (compare / 'matrix.json').write_text('{"cases": []}')
+        (run / 'run.json').write_text(json.dumps({**conditions, 'run_id': 'round-1'}))
+        (run / 'stress.jsonl').write_text('{"sample":1}\n{incomplete')
+        (run / 'sdk-inner.log').write_text('SDK upload completed\n')
+        (run / 'report.html').write_text('<!doctype html><p>Child report</p>')
+        (root / '.DS_Store').write_bytes(b'metadata')
+        return report
+
+    def oss(self, *args):
+        if args[1] == 'list-objects-v2':
+            return json.dumps({'Contents': [{'Key': key} for key in self.objects]}) + '\n0.1(s) elapsed\n'
+        self.assertEqual(args[1], 'put-object')
+        key = args[args.index('--key') + 1]
+        path = Path(args[args.index('--body') + 1].removeprefix('file://'))
+        if '--forbid-overwrite' in args:
+            self.assertNotIn(key, self.objects)
+        self.objects[key] = (path.read_bytes(), {
+            'Content-Type': args[args.index('--content-type') + 1],
+            'Content-Disposition': args[args.index('--content-disposition') + 1],
+        })
+        self.writes.append(key)
+        return '{}'
+
+    def fetch(self, url, timeout):
+        key = TARGET.prefix + url.removeprefix(TARGET.base_url).split('?', 1)[0]
+        body, headers = self.objects[key]
+        response = io.BytesIO(body)
+        response.headers = headers
+        return response
+
+    def invoke(self, source, publish=True):
+        argv = ['publish_report_oss.py', str(source)] + (['--publish'] if publish else [])
+        with patch.object(publisher, 'target_from_env', return_value=TARGET), patch('sys.argv', argv), \
+                patch.object(publisher, 'run_oss', side_effect=self.oss), \
+                patch.object(publisher, 'urlopen', side_effect=self.fetch), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            publisher.main()
+        return output.getvalue()
+
+    def prepare(self, source, snapshot):
+        snapshot.mkdir()
+        return publisher.prepare_archive(source, snapshot)[1]
+
     def test_target_requires_matching_explicit_environment(self):
         with self.assertRaisesRegex(ValueError, 'Missing report publishing environment'):
             publisher.target_from_env({})
-        target = publisher.target_from_env({
-            'FT_PERF_REPORT_OSS_BUCKET': TARGET.bucket,
-            'FT_PERF_REPORT_OSS_PREFIX': TARGET.prefix,
-            'FT_PERF_REPORT_BASE_URL': TARGET.base_url,
-        })
-        self.assertEqual(target, TARGET)
+        env = {'FT_PERF_REPORT_OSS_BUCKET': TARGET.bucket, 'FT_PERF_REPORT_OSS_PREFIX': TARGET.prefix,
+               'FT_PERF_REPORT_BASE_URL': TARGET.base_url}
+        self.assertEqual(publisher.target_from_env(env), TARGET)
         with self.assertRaisesRegex(ValueError, 'HTTPS URL ending in the OSS prefix'):
-            publisher.target_from_env({
-                'FT_PERF_REPORT_OSS_BUCKET': TARGET.bucket,
-                'FT_PERF_REPORT_OSS_PREFIX': TARGET.prefix,
-                'FT_PERF_REPORT_BASE_URL': 'https://reports.example.invalid/other/',
-            })
+            publisher.target_from_env({**env, 'FT_PERF_REPORT_BASE_URL': 'https://example.invalid/other/'})
 
-    def test_versioned_key_comes_from_report_metadata_and_content(self):
+    def test_complete_archive_preserves_files_and_indexes_only_final_report(self):
         with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory) / 'compare-light-20260929-173300'
-            folder.mkdir()
-            (folder / 'matrix_summary.json').write_text(json.dumps({
-                'groups': [
-                    {'conditions': {'platform': 'android', 'sdk_version': '1.7.6-alpha08'}},
-                    {'conditions': {'platform': 'android', 'sdk_version': '1.7.6-alpha08'}},
-                ],
-            }))
-            report = folder / 'matrix_report.html'
-            content = b'<!doctype html><html><body>Report</body></html>'
-            report.write_bytes(content)
-            key = publisher.report_key(report, content, TARGET.prefix)
-            self.assertIn('/ft-sdk/1.7.6-alpha08/android/compare-light-20260929-173300/', key)
-            self.assertTrue(key.endswith('/matrix_report.html'))
-            publisher.check_report(content)
+            root = Path(directory) / 'batch'
+            self.make_bundle(root)
+            output = self.invoke(root)
+            manifests = [key for key in self.objects if key.endswith('/publication.json')]
+            self.assertEqual(len(manifests), 1)
+            manifest = json.loads(self.objects[manifests[0]][0])
+            prefix = publisher.publication_prefix(TARGET, manifest)
+            self.assertTrue(prefix.startswith(TARGET.prefix + 'android/batch/archive-'))
+            self.assertEqual(manifest['entry_point'], 'compare/matrix_report.html')
+            originals = {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob('*')
+                         if p.is_file() and p.name != '.DS_Store'}
+            self.assertEqual({info['path'] for info in manifest['files']}, set(originals))
+            for info in manifest['files']:
+                body = self.objects[prefix + info['path']][0]
+                self.assertEqual(body, originals[info['path']])
+                self.assertEqual(hashlib.sha256(body).hexdigest(), info['sha256'])
+                self.assertEqual(len(body), info['size_bytes'])
+            self.assertEqual(self.writes[-4:], [prefix + 'compare/matrix_report.html', manifests[0],
+                                              TARGET.prefix + 'index.html', TARGET.prefix])
+            page = self.objects[TARGET.prefix][0].decode()
+            self.assertEqual(page.count('<li>'), 1)
+            self.assertIn(publisher.object_url(TARGET, prefix + manifest['entry_point']), page)
+            self.assertNotIn('runs/round-1/report.html', page)
+            self.assertIn('SDK Combination Performance Reports', page)
+            self.assertIn('lang="en"', page)
+            self.assertIn('Files: 7', output)
 
-    def test_mixed_versions_refused(self):
+    def test_repeat_skips_files_and_repairs_missing_archive_file(self):
         with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory)
-            (folder / 'matrix_summary.json').write_text(json.dumps({
-                'groups': [
-                    {'conditions': {'platform': 'android', 'sdk_version': '1.0'}},
-                    {'conditions': {'platform': 'android', 'sdk_version': '2.0'}},
-                ],
-            }))
-            with self.assertRaisesRegex(ValueError, 'mixes platforms or SDK versions'):
-                publisher.report_identity(folder / 'matrix_report.html')
+            root = Path(directory) / 'batch'
+            self.make_bundle(root)
+            self.invoke(root)
+            count = len(self.writes)
+            self.invoke(root)
+            self.assertEqual(self.writes[count:], [TARGET.prefix + 'index.html', TARGET.prefix])
+            raw_key = next(key for key in self.objects if key.endswith('/stress.jsonl'))
+            del self.objects[raw_key]
+            count = len(self.writes)
+            self.invoke(root)
+            self.assertEqual(self.writes[count:], [raw_key, TARGET.prefix + 'index.html', TARGET.prefix])
 
-    def test_single_run_uses_recorded_run_id(self):
+    def test_raw_evidence_change_creates_new_archive_and_keeps_old_index_entry(self):
         with tempfile.TemporaryDirectory() as directory:
-            folder = Path(directory) / 'run'
-            folder.mkdir()
-            (folder / 'run.json').write_text(json.dumps({
-                'platform': 'ios', 'sdk_version': '1.6.8-alpha.8', 'run_id': 'ios-run-42',
-            }))
-            self.assertEqual(publisher.report_identity(folder / 'report.html'),
-                             ('GuanceSDK', '1.6.8-alpha.8', 'ios', 'ios-run-42'))
+            root = Path(directory) / 'batch'
+            self.make_bundle(root)
+            self.invoke(root)
+            old_keys = set(self.objects)
+            (root / 'compare/runs/round-1/sdk-inner.log').write_text('New diagnostic evidence\n')
+            self.invoke(root)
+            self.assertTrue(old_keys <= set(self.objects))
+            self.assertEqual(self.objects[TARGET.prefix][0].decode().count('<li>'), 2)
 
-    def test_sensitive_or_nonportable_html_refused(self):
-        with self.assertRaisesRegex(ValueError, 'credential'):
-            publisher.check_report(b'<!doctype html><p>{"client_token":"private-value-123"}</p>')
-        with self.assertRaisesRegex(ValueError, 'credential'):
-            publisher.check_report(b'<!doctype html><p>{&quot;client_token&quot;:&quot;private-value-123&quot;}</p>')
-        with self.assertRaisesRegex(ValueError, 'external resource'):
-            publisher.check_report(b'<!doctype html><script src="./report.js"></script>')
+    def test_dry_run_and_sensitive_preflight_never_write_oss(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'batch'
+            self.make_bundle(root)
+            self.assertIn('Dry run only', self.invoke(root, publish=False))
+            self.assertEqual(self.objects, {})
+            (root / 'private.json').write_text('{"client_token":"\\u0070rivate-value-123"}')
+            with self.assertRaisesRegex(ValueError, 'credential.*private.json'):
+                self.invoke(root)
+            self.assertEqual(self.writes, [])
 
-    def test_oss_listing_parses_json_with_elapsed_line(self):
-        key = TARGET.prefix + 'ft-sdk/1.0/android/run/abc/matrix_report.html'
-        response = json.dumps({'Contents': {'Key': key}, 'IsTruncated': 'false'}) + '\n0.1(s) elapsed\n'
-        with patch.object(publisher, 'run_oss', return_value=response):
-            self.assertEqual(publisher.list_report_keys(TARGET), [key])
-        page = publisher.homepage([key], TARGET)
-        self.assertIn(TARGET.base_url + 'ft-sdk/1.0/android/run/abc/matrix_report.html', page)
+    def test_failed_file_verification_cannot_publish_manifest_or_index(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'batch'
+            self.make_bundle(root)
+            with patch.object(publisher, 'verify', side_effect=RuntimeError('wrong bytes')), \
+                    self.assertRaisesRegex(RuntimeError, 'wrong bytes'):
+                self.invoke(root)
+            self.assertTrue(self.writes)
+            self.assertFalse(any(key.endswith('/publication.json') for key in self.writes))
+            self.assertNotIn(TARGET.prefix, self.writes)
+            self.assertNotIn('<li>', publisher.homepage(list(self.objects), TARGET))
+
+    def test_nested_html_input_archives_entire_batch_for_native_and_cocos(self):
+        for framework, platform in (('native', 'android'), ('native', 'ios'), ('cocos', 'android'), ('cocos', 'ios')):
+            with self.subTest(framework=framework, platform=platform), tempfile.TemporaryDirectory() as directory:
+                base = Path(directory)
+                owner = platform if framework == 'native' else framework
+                root = base / 'perf-results' / owner / 'batch'
+                report = self.make_bundle(root, platform, framework)
+                manifest = self.prepare(report, base / 'snapshot')
+                scope = platform if framework == 'native' else framework + '/' + platform
+                self.assertTrue(publisher.publication_prefix(TARGET, manifest).startswith(TARGET.prefix + scope + '/batch/'))
+                self.assertEqual(manifest['entry_point'], 'compare/matrix_report.html')
+                self.assertEqual(len(manifest['files']), 7)
+
+    def test_snapshot_freezes_original_files_and_ignores_ds_store(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root = base / 'batch'
+            report = self.make_bundle(root)
+            first = self.prepare(root, base / 'first')
+            (root / '.DS_Store').write_bytes(b'changed metadata')
+            second = self.prepare(root, base / 'second')
+            self.assertEqual(first['revision'], second['revision'])
+            original = (base / 'first/compare/matrix_report.html').read_bytes()
+            report.write_text('<!doctype html><p>changed report</p>')
+            self.assertEqual((base / 'first/compare/matrix_report.html').read_bytes(), original)
+
+    def test_missing_or_escaping_final_links_fail_preflight(self):
+        for href in ('missing.json', '../../outside.json', 'file:///tmp/report.json', '/tmp/report.json'):
+            with self.subTest(href=href), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / 'batch'
+                report = self.make_bundle(root)
+                report.write_text(f'<!doctype html><a href="{href}">Evidence</a>')
+                with self.assertRaises(ValueError):
+                    self.invoke(root)
+                self.assertEqual(self.writes, [])
+
+    def test_local_assets_and_binary_downloads_are_retained(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'batch'
+            report = self.make_bundle(root)
+            (report.parent / 'report.css').write_text('body { color: black; }')
+            (report.parent / 'evidence.bin').write_bytes(b'\xff\x00\xfe')
+            report.write_text('<!doctype html><link rel="stylesheet" href="report.css">'
+                              '<a href="evidence.bin">Download</a>')
+            self.invoke(root)
+            key = next(key for key in self.objects if key.endswith('/evidence.bin'))
+            self.assertEqual(self.objects[key][0], b'\xff\x00\xfe')
+            self.assertEqual(self.objects[key][1]['Content-Type'], 'application/octet-stream')
+            self.assertTrue(self.objects[key][1]['Content-Disposition'].startswith('attachment'))
+
+    def test_symlinks_and_reserved_manifest_are_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'batch'
+            self.make_bundle(root)
+            link = root / 'link'
+            link.symlink_to(root / 'compare')
+            with self.assertRaisesRegex(ValueError, 'symbolic link'):
+                self.invoke(root)
+            link.unlink()
+            (root / 'publication.json').write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'reserved'):
+                self.invoke(root)
+            self.assertEqual(self.writes, [])
+
+    def test_ambiguous_final_reports_require_explicit_html_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'batch'
+            self.make_bundle(root)
+            (root / 'matrix_report.html').write_text('<!doctype html><p>Another report</p>')
+            with self.assertRaisesRegex(ValueError, 'pass its HTML path explicitly'):
+                publisher.select_input(root)
+
+    def test_multiple_sdk_combinations_allowed_but_mixed_targets_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'batch'
+            report = self.make_bundle(root)
+            summary = report.parent / 'matrix_summary.json'
+            summary.write_text(json.dumps({'groups': [{'conditions': {'platform': 'android', 'sdk_version': v}}
+                                                      for v in ('1.0', '2.0')]}))
+            self.invoke(root, publish=False)
+            for conditions in ([{'platform': 'android'}, {'platform': 'ios'}],
+                               [{'platform': 'android'}, {'platform': 'android', 'framework': 'cocos'}]):
+                summary.write_text(json.dumps({'groups': [{'conditions': c} for c in conditions]}))
+                with self.assertRaisesRegex(ValueError, 'mixes'):
+                    self.invoke(root)
+
+    def test_manifest_must_point_inside_its_own_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'batch'
+            self.make_bundle(root)
+            self.invoke(root)
+            key = next(key for key in self.objects if key.endswith('/publication.json'))
+            body, headers = self.objects[key]
+            manifest = json.loads(body)
+            manifest['entry_point'] = '../report.html'
+            self.objects[key] = (json.dumps(manifest).encode(), headers)
+            with patch.object(publisher, 'urlopen', side_effect=self.fetch), \
+                    self.assertRaisesRegex(ValueError, 'Invalid archive publication'):
+                publisher.load_publications(list(self.objects), TARGET)
+
+    def test_homepage_preserves_legacy_links_without_package_labels(self):
+        paths = ['ft-sdk/1.0/android/old-run/abc/report.html',
+                 'cloudcare-cocos-sdk/1.0/ios/old-cocos/abc/matrix_report.html',
+                 'android/new-run/def/matrix_report.html', 'cocos/android/new-cocos/def/matrix_report.html']
+        keys = [TARGET.prefix + p for p in paths]
+        page = publisher.homepage(keys + [TARGET.prefix + 'android/incomplete/archive-123456789abc/report.html'], TARGET)
+        for path in paths:
+            self.assertIn(TARGET.base_url + path, page)
+        self.assertEqual(page.count('<li>'), 4)
+        self.assertIn('>android/old-run · abc</a>', page)
+        self.assertIn('>cocos/ios/old-cocos · abc</a>', page)
+
+    def test_listing_handles_pagination(self):
+        responses = [json.dumps({'IsTruncated': True, 'NextContinuationToken': 'next',
+                                 'Contents': {'Key': TARGET.prefix + 'one.json'}}),
+                     json.dumps({'Contents': [{'Key': TARGET.prefix + 'two.json'}]})]
+        with patch.object(publisher, 'run_oss', side_effect=responses) as oss:
+            self.assertEqual(publisher.list_object_keys(TARGET), [TARGET.prefix + 'two.json', TARGET.prefix + 'one.json'])
+            self.assertIn('--continuation-token', oss.call_args.args)
+
+    def test_homepage_links_directly_uploaded_batches_without_compare_as_version(self):
+        paths = ['android/pixel10-batch/compare/matrix_report.html',
+                 'ios/iphone-batch/matrix_report.html',
+                 'cocos/android/game-batch/compare/matrix_report.html',
+                 'cocos/ios/game-single/report.html']
+        keys = [TARGET.prefix + path for path in paths]
+        page = publisher.homepage(keys + [TARGET.prefix + 'android/pixel10-batch/compare/runs/round-1/report.html'], TARGET)
+        for path in paths:
+            self.assertIn(TARGET.base_url + path, page)
+        self.assertEqual(page.count('<li>'), 4)
+        self.assertIn('>android/pixel10-batch</a>', page)
+        self.assertIn('>cocos/android/game-batch</a>', page)
+        self.assertNotIn(' · compare', page)
+
+    def test_single_report_directory_is_archived_with_its_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'single-run'
+            root.mkdir()
+            (root / 'run.json').write_text('{"platform":"ios","run_id":"round-1"}')
+            (root / 'report.html').write_text('<!doctype html><a href="run.json">Metadata</a>')
+            (root / 'sdk-inner.log').write_text('diagnostic evidence')
+            self.invoke(root)
+            key = next(key for key in self.objects if key.endswith('/publication.json'))
+            manifest = json.loads(self.objects[key][0])
+            self.assertEqual(manifest['entry_point'], 'report.html')
+            self.assertEqual(manifest['run'], 'single-run')
+            self.assertEqual(len(manifest['files']), 3)
+
+    def test_remote_verification_requires_correct_bytes_type_and_attachment(self):
+        expected = b'{"metrics": {}}'
+        for body, headers, message in (
+                (b'{}', {'Content-Type': 'application/json', 'Content-Disposition': 'attachment'}, 'differs'),
+                (expected, {'Content-Type': 'text/html', 'Content-Disposition': 'attachment'}, 'application/json'),
+                (expected, {'Content-Type': 'application/json', 'Content-Disposition': 'inline'}, 'attachment')):
+            with self.subTest(message=message):
+                response = io.BytesIO(body)
+                response.headers = headers
+                with patch.object(publisher, 'urlopen', return_value=response), \
+                        self.assertRaisesRegex(RuntimeError, message):
+                    publisher.verify('https://example.invalid/evidence.json',
+                                     expected_sha256=hashlib.sha256(expected).hexdigest(),
+                                     content_type='application/json', attachment=True)
 
 
 if __name__ == '__main__':

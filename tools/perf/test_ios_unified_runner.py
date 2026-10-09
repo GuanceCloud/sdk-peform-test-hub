@@ -66,7 +66,7 @@ class UnifiedRunnerTests(unittest.TestCase):
     def test_unverified_delivery_blocks_new_repeated_execution_before_device_access(self):
         for target in ('device', 'simulator'):
             for mode in ('compare', 'matrix'):
-                if target == 'simulator' and mode == 'compare':
+                if mode == 'compare':
                     continue
                 with self.subTest(target=target, mode=mode), patch.object(unified, 'executor') as execute, \
                         patch('sys.stderr', new_callable=io.StringIO) as errors, self.assertRaises(SystemExit):
@@ -83,6 +83,32 @@ class UnifiedRunnerTests(unittest.TestCase):
         with patch('simulator_matrix.execute_compare') as execute, patch('sys.stderr', new_callable=io.StringIO), self.assertRaises(SystemExit):
             unified.main(['--target', 'simulator', '--mode', 'compare', '--fresh-install'])
         execute.assert_not_called()
+
+    def test_physical_preserved_replay_compare_routes_to_shared_adapter(self):
+        environment={'FT_PERF_HTTP_URL':'http://192.0.2.10:8767/workload',
+                     'FT_PERF_HTTP_WORKLOAD_ID':'local-browsing-4k-16k-images-v4'}
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(unified.os.environ,environment), \
+                patch('device_matrix.execute_compare',return_value=0) as execute:
+            self.assertEqual(unified.main(['--target','device','--device',DEVICE,'--app','/test.app',
+                '--mode','compare','--compare-replay','--tiers','light','--repetitions','3',
+                '--profile',str(ROOT/'ios/configs/native-browsing.json'),'--output',temporary]),0)
+            args,profile=execute.call_args.args
+            self.assertTrue(args.compare_replay)
+            self.assertFalse(args.fresh_install)
+            self.assertEqual(profile['workload']['repetitions'],3)
+        with patch('device_matrix.execute_compare') as execute, patch('sys.stderr',new_callable=io.StringIO), self.assertRaises(SystemExit):
+            unified.main(['--target','device','--device',DEVICE,'--app','/test.app','--mode','compare','--fresh-install'])
+        execute.assert_not_called()
+
+    def test_physical_compare_requires_external_fixture_before_device_operations(self):
+        for environment in ({'FT_PERF_HTTP_URL':'','FT_PERF_HTTP_WORKLOAD_ID':''},
+                            {'FT_PERF_HTTP_URL':'http://127.0.0.1:8767/workload',
+                             'FT_PERF_HTTP_WORKLOAD_ID':'local-fixed-512-v1'}):
+            with patch.dict(unified.os.environ,environment), patch('device_matrix.execute_compare') as execute, \
+                    patch('sys.stderr',new_callable=io.StringIO) as errors, self.assertRaises(SystemExit):
+                unified.main(['--target','device','--device',DEVICE,'--app','/test.app','--mode','compare'])
+            execute.assert_not_called()
+            self.assertIn('device-reachable controlled HTTP fixture',errors.getvalue())
 
     def test_invalid_modes_fail_before_device_access(self):
         for arguments in (['--suite', 'core', '--full-comparison'], ['--plan-only'],

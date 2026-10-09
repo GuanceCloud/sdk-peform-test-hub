@@ -133,29 +133,77 @@ raw calculations remain in bytes.
 
 ## Publishing reports to the OSS viewing site
 
-Use the maintained publisher for a generated, self-contained `matrix_report.html`
-or `report.html`. It reads the recorded SDK/platform version, refuses mixed-version
-matrices and obvious embedded credentials, and prints the exact object and URL
-before any write. Set `FT_PERF_REPORT_OSS_BUCKET`, `FT_PERF_REPORT_OSS_PREFIX`,
-and `FT_PERF_REPORT_BASE_URL` in an ignored `.env.local` copy of the root
+Each report describes the tested SDK combination, not a single SDK package.
+The publisher archives the entire report batch directory, including the final
+HTML, companion JSON, matrix plans, profiles, raw runs, sampling streams and logs.
+It preserves relative paths and original file bytes. Only `.DS_Store` files are
+excluded. Keep the original local evidence; publication does not delete it.
+
+Set `FT_PERF_REPORT_OSS_BUCKET`, `FT_PERF_REPORT_OSS_PREFIX`, and
+`FT_PERF_REPORT_BASE_URL` in an ignored `.env.local` copy of the root
 [environment template](../../.env.example), then source that file explicitly.
 The HTTPS base URL must end in the same path as the OSS prefix. The publisher
 requires a locally configured `ossutil` identity with `ListObjects` and
 `PutObject` access. Credentials are not stored in this repository.
 
 ```sh
-python3 tools/perf/publish_report_oss.py perf-results/android/<run>/matrix_report.html
-python3 tools/perf/publish_report_oss.py perf-results/android/<run>/matrix_report.html --publish
+# Preflight and show the complete archive's final report URL without uploading.
+python3 tools/perf/publish_report_oss.py perf-results/android/<run>
+# Upload the archive and refresh the English viewing homepage.
+python3 tools/perf/publish_report_oss.py perf-results/android/<run> --publish
+# An explicit final HTML selects the same enclosing perf-results batch.
+python3 tools/perf/publish_report_oss.py perf-results/android/<run>/compare/matrix_report.html --publish
 ```
 
-Reports are retained at `<sdk>/<version>/<platform>/<run>/<content-sha>/report.html`
-(or `matrix_report.html`). The publisher rebuilds `index.html` and the exact
-trailing-slash object for the configured mobile viewing homepage.
-It verifies the versioned page and homepage over HTTPS. Repeating an unchanged
-publication skips the immutable report object; an improved report receives a new
-content revision. Inspect the HTML before publishing because report evidence is
-publicly reachable through this domain. Detailed run records and the first
-publication are kept in the local-only `docs/local/report-oss-publishing/` notes.
+Directory inputs select `compare/matrix_report.html` or `matrix_report.html`, or
+`report.html` for a single-run directory. If there are multiple final matrices,
+pass the intended HTML explicitly. For HTML within
+`perf-results/<platform-or-framework>/<run>/`, the entire `<run>` directory is
+archived even when the HTML lives in `compare/` or an individual-run directory.
+Outside that layout, an explicit HTML archives its containing directory.
+
+Paths under the configured OSS prefix retain the platform/framework layout:
+
+- Native: `<platform>/<run>/archive-<hash>/<original-relative-path>`.
+- Cocos: `cocos/<native-platform>/<run>/archive-<hash>/<original-relative-path>`.
+
+For example, the final report for the Pixel 10 batch is at
+`android/pixel10-light-replay-20261009-154318/archive-<hash>/compare/matrix_report.html`.
+Its JSON remains at `compare/matrix_summary.json`; raw evidence retains the
+`compare/runs/` layout. Platform and framework come from recorded metadata;
+historical Cocos exports use their recorded `native_platform`. Directory inputs
+use the directory name as the run name. Explicit HTML uses the enclosing batch
+name, or outside that layout the matrix directory / recorded single-run ID.
+Multiple SDK combinations or versions in a same-target matrix are supported;
+comparison validity remains the report generator's responsibility.
+
+Before any OSS operation, the publisher snapshots the directory into a temporary
+location and scans all UTF-8 artifacts for obvious credentials/private endpoints,
+including decoded JSON/JSONL fields. It rejects symlinks, non-regular files,
+mixed targets and missing/escaping final-page file references. Incomplete raw
+JSON/JSONL evidence is retained without repair. `publication.json` at the archive
+root is reserved for publication metadata. Inspect the entire directory before
+publishing because every retained file becomes reachable through the viewing
+domain; the scan is not a complete privacy review. Binary evidence is retained
+without a text scan. Private-object signing is not implemented: the viewing
+domain must serve HTML, JSON and raw artifacts without individual signed URLs.
+
+The revision hash includes the final entry point and every retained file's path,
+size and SHA-256. Any raw log, profile, SDK version metadata or report change
+creates a new immutable archive. Identical republication skips existing objects
+and fills missing ones. Uploads and HTTPS hash verification run sequentially;
+temporary snapshots are removed when the command exits. HTML and presentation
+assets are served inline; JSON, JSONL, logs and binary downloads use attachment
+headers and matching content types.
+
+Only after every archived file is verified does the publisher write and verify
+`publication.json`, containing the final report entry point and full file/hash
+inventory. The English `SDK Combination Performance Reports` homepage reads
+completed manifests and links directly to each final report, without listing
+all individual-run HTML files. Incomplete archives are not indexed. The publisher
+rebuilds both `index.html` and the exact trailing-slash homepage object. Earlier
+report-only and SDK/version paths remain linked with platform/framework/run
+labels; existing objects are retained without relocation or deletion.
 
 Run from the repository root:
 
@@ -268,6 +316,7 @@ Stop the collector after the uploader settles. Validate its protocol with
 | `--scenario` | Workload selected in single mode |
 | `--suite` | Configuration variants selected in matrix mode, default core |
 | `--tiers light` / `--tiers medium` | Restrict compare to selected workload tiers; also supported by Cocos matrix |
+| `--compare-replay` | Native compare: baseline → SDK Replay off → SDK Replay on per selected tier and repetition |
 | `--profile` | Adapter configuration; SDK-specific settings remain here |
 | `--duration-seconds` | Measured duration per case, excluding warmup/cooldown |
 | `--warmup-seconds` | Warmup per case |
@@ -293,11 +342,29 @@ SDK without Replay and SDK with Replay) and one owned process per case.
 Use `--tiers light` with `--mode compare` for only the light-load matched pair;
 the scheduler still owns case links, queue settlement, and the combined report.
 Cocos retains its Replay-off control and Replay-on case for the selected tier.
-Native iOS simulator `compare` automatically executes four fresh-process cases
-with preserved storage and a fixed loopback HTTP fixture, links matching baselines,
+Native Android and native iOS comparisons on devices and simulators also support `--compare-replay`.
+RUM must remain enabled; all other profile settings remain identical. Each tier
+and repetition gets one SDK-off baseline, one SDK case with Replay disabled and
+one SDK case with Replay enabled. Both SDK cases link to that round's baseline;
+the Replay-on case also links to its immediately preceding Replay-off control.
+`--tiers light --repetitions 3 --compare-replay` schedules nine sequential cases;
+selecting both tiers schedules eighteen. Omitting the option retains the existing
+two-case pair per tier. The option is CLI scheduling metadata, recorded in the
+resolution and matrix; it is unavailable in single/matrix, preflight, fresh-install,
+or framework modes. Case profiles are retained under the comparison output.
+The shared HTML/Word model reports both SDK-versus-baseline differences and the
+validated Replay-on-versus-off difference, with independent per-round links.
+Missing applied configuration, different non-Replay settings or mismatched
+controls invalidate the Replay difference. Preserved storage remains exploratory.
+Native iOS `compare` automatically executes four fresh-process cases by default
+with preserved storage, links matching baselines,
 and writes a combined report. These are exploratory differences; preserved caches
-do not establish strict isolation. Physical `compare` and native iOS `matrix`
-execution remain gated on whole-round SDK delivery. Matrix planning still describes
+do not establish strict isolation. Simulator compare owns a temporary loopback
+fixture; physical compare requires an explicit device-reachable controlled fixture,
+a signed Release app and one selected connected device. Its per-launch checkpoints
+retain collection-only recovery while the shared scheduler owns case links and
+the combined report. Native iOS `matrix` and fresh-install comparisons
+remain gated on whole-round SDK delivery. Matrix planning still describes
 fresh installations per case. iOS single runs retain storage and finish after
 observed queue settlement. Subsequent iOS single runs use fresh processes with
 preserved caches; discarded batches or drain timeouts block continuation. Queue settlement does not authorize fresh-install deletion.
@@ -307,6 +374,21 @@ It does not rewrite historical artifacts or resume a failed comparison manifest.
 Cocos currently supports matrix planning only. `compatibility` and `network` select functional checks, requiring the
 appropriate profile and runtime endpoints. Neither compare nor core means all
 functional checks or all suites.
+
+Native Android `matrix` reuses the preserved-process scheduler for sequential
+configuration suites: `core`, `modules`, `sampling` and `storage`. It supports
+both execution on one explicitly selected existing device/emulator and device-free
+`--plan-only`. Every variant has matched Light/Medium baseline pairs in each
+repetition. Generated profiles and resolved per-case overrides remain with the
+manifest; measurements use the same shared report model as compare. Output
+directories containing `matrix.json` are preserved and rejected for a new run;
+saved-plan execution/resume is not implemented. See the
+[Android suite mappings and commands](../../android/README.md#configuration-matrices).
+Android sampling sweeps Log/Trace only; RUM/Replay sampling remains fixed by its
+host. Storage varies only supported compression, page size, sync sleep and
+datastore switches. Unsupported suites, conflicting sampling CLI overrides and
+browsing matrix profiles fail before device access. Planning is not measurement
+evidence, and preserved storage does not establish strict isolated overhead.
 
 Target must not change the requested test content. Capability differences must
 be validated explicitly, never silently mapped to another mode. Suite catalogs
@@ -330,8 +412,8 @@ active-use proxy and a sustained stress preset, not production event-rate eviden
 
 | Platform/framework | Shared entry point |
 | --- | --- |
-| iOS/native | Single/compatibility/network on both targets; simulator compare with retained storage; physical compare and matrix execution gated on delivery confirmation |
-| Android/native | Single/compatibility; one-device compare and same-process upload-only recovery; matrix/network/fresh-install pending |
+| iOS/native | Single/compatibility/network and retained-storage compare on both targets, including `--compare-replay`; physical compare requires an external controlled fixture; matrix/fresh-install execution gated on delivery confirmation |
+| Android/native | Single/compatibility; one-device compare/matrix, device-free matrix planning and same-process upload-only recovery; network/fresh-install pending |
 | iOS/Cocos | Single/compare on physical devices and existing booted simulators; shared preserved-process scheduling; optional verified iOS gate; matrix planning |
 | Android/Cocos | Single/compare on physical devices and existing emulators; shared preserved-process scheduling; optional verified iOS gate; matrix planning |
 | iOS or Android/Unity, Flutter | Reserved framework names; adapters pending |

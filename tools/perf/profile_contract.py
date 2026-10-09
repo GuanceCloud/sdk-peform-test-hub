@@ -99,8 +99,13 @@ def validate_capability(args):
         raise ValueError('Unsupported suite; choose ' + ', '.join(capability['suites']))
     if args.fresh_install and not capability['fresh_install']:
         raise ValueError('Fresh installation is unavailable: SDK upload preservation is unverified')
-    preserved_compare = (project == 'android' or project == 'ios' and args.target == 'simulator') and args.mode == 'compare' and not args.fresh_install
-    if (project in ('ios', 'android') and args.mode in ('compare', 'matrix') and not args.plan_only and not preserved_compare
+    if getattr(args, 'compare_replay', False) and (
+            registry['sdk'].get('replay') is not True
+            or registry['sdk'].get('independent_module_switches') is not True):
+        raise ValueError('Replay comparison requires independently switchable Replay capability')
+    preserved_execution = (project == 'android' and args.mode in ('compare', 'matrix')
+                           or project == 'ios' and args.mode == 'compare') and not args.fresh_install
+    if (project in ('ios', 'android') and args.mode in ('compare', 'matrix') and not args.plan_only and not preserved_execution
             and not getattr(args, 'resume', None)
             and registry['sdk']['whole_run_delivery_confirmation'] is not True):
         raise ValueError(f'{project} independent repetitions require whole-round SDK delivery confirmation; '
@@ -301,6 +306,8 @@ def resolve_profile(args):
         else 'profile' if 'pending_upload_policy' in supplied else 'shared_default')
     resolved['pending_upload_policy'] = args.pending_upload_policy = policy
     legacy = legacy_from_canonical(resolved)
+    if getattr(args, 'compare_replay', False) and legacy['modules']['rum'] is not True:
+        raise ValueError('Replay comparison requires RUM enabled in the selected profile')
     if project == 'android':
         validate_android_legacy(legacy)
     else:
@@ -331,6 +338,9 @@ def resolve_profile(args):
                     invocation=dict(platform=args.platform, framework=args.framework, target=args.target,
                                     mode=args.mode, scenario=args.scenario or 'sdk_light', suite=args.suite,
                                     replay=getattr(args, 'replay', None)))
+    if getattr(args, 'compare_replay', False):
+        evidence['requested_cli']['compare_replay'] = True
+        evidence['invocation']['compare_replay'] = True
     if sources['pending_upload_policy'] == 'cli':
         evidence['requested_cli']['pending_upload_policy'] = policy
     evidence['requested_cli'].update({key: value for key, value in drain_options.items() if value is not None})

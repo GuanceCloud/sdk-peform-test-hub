@@ -158,6 +158,9 @@ def executor(args):
         if args.target == 'simulator' and args.mode == 'compare':
             from simulator_matrix import execute_compare
             return execute_compare
+        if args.target == 'device' and args.mode == 'compare':
+            from device_matrix import execute_compare
+            return execute_compare
         if args.target == 'device':
             from device_matrix import execute_request
             return execute_request
@@ -223,18 +226,21 @@ def main(argv=None):
             # Recovery reads original checkpoints; never resolve a replacement profile.
             return executor(args)(args, None)
         profile, evidence = resolve_profile(args)
+        if args.target == 'device' and args.mode == 'compare':
+            from device_matrix import validate_comparison_fixture
+            validate_comparison_fixture(profile, os.environ)
         for key, value in args.upload_drain.items():
             if key != 'version':
                 os.environ['FT_PERF_UPLOAD_' + key.upper()] = str(value)
         if args.wait_seconds is not None and args.mode in ('single', 'compare', 'matrix'):
             from upload_boundary import collection_budget
-            cases = 1 if args.mode == 'single' else profile['workload']['repetitions'] * 2
+            cases = 1 if args.mode in ('single', 'compare') else profile['workload']['repetitions'] * 2
             if args.wait_seconds < collection_budget(profile['workload'], cases, args.upload_drain):
                 p.error('--wait-seconds is shorter than the configured upload drain and export budget')
         if not args.plan_only:
             from profile_contract import validate_native_connection
             validate_native_connection(profile, os.environ)
-        if args.target == 'device' and args.mode in ('compare', 'matrix') and profile['workload']['duration_seconds'] < 60:
+        if args.target == 'device' and args.mode == 'matrix' and profile['workload']['duration_seconds'] < 60:
             p.error('Physical matrix measurements require at least 60 seconds')
         args.output = (args.output or ROOT / 'perf-results/ios' / str(uuid.uuid4())).resolve()
         write_resolution(args.output / 'invocations' / str(uuid.uuid4()), evidence)

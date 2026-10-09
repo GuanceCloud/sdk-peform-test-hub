@@ -75,6 +75,7 @@ verification together. Do not duplicate defaults.
 | `--mode` | `mode` | single / compare / matrix / compatibility / network | single; matrix when only suite is supplied |
 | `--suite` | `suite` | Case collection; matrix only | core in matrix mode |
 | `--tiers` | `tiers` | Light and/or medium workload tiers in compare; also Cocos matrix | both in compare |
+| `--compare-replay` | `invocation.compare_replay` | CLI-only native compare schedule: baseline, Replay off, Replay on per tier/repetition; override only Replay in retained per-case profiles | false |
 | `--scenario` | `scenario` | baseline / sdk_light / sdk_medium in single mode | sdk_light |
 | `--duration-seconds` | `workload.duration_seconds` | Seconds in the measured phase | 60 |
 | `--warmup-seconds` | `workload.warmup_seconds` | Warmup seconds | 10 |

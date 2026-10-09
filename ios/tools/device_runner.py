@@ -6,6 +6,9 @@ DEVICECTL_CHILD_ environment variables, never command arguments or saved logs.
 A timeout leaves the app alone; --resume collects the same launch without reruns.
 """
 import hashlib
+import copy
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -25,6 +28,7 @@ sys.path.insert(0,str(ROOT/'tools/perf'))
 RUN_ID=re.compile(r'\d{13}-(?:comparison-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
 RUNTIME_KEYS=('FT_PERF_DATAKIT_URL','FT_PERF_DATAWAY_URL','FT_PERF_CLIENT_TOKEN','FT_PERF_RUM_APP_ID',
               'FT_PERF_HTTP_URL','FT_PERF_HTTP_WORKLOAD_ID','FT_PERF_MATRIX_CASE_ID','FT_PERF_BASELINE_RUN_ID',
+              'FT_PERF_REPLAY_CONTROL_RUN_ID',
               'FT_PERF_UPLOAD_SOFT_SECONDS','FT_PERF_UPLOAD_STEP_SECONDS','FT_PERF_UPLOAD_HARD_SECONDS',
               'FT_PERF_UPLOAD_SAMPLE_SECONDS','FT_PERF_UPLOAD_EMPTY_SAMPLES','FT_PERF_PROCESS_BOUNDARY')
 TERMINAL=('completed','failed','stopped','interrupted','upload_pending')
@@ -64,16 +68,48 @@ class CoreDevice:
                          '--domain-identifier',BUNDLE,'--source',str(source),'--destination',str(destination))
 
 
-def select_device(result,identifier):
+def _inventory_device(result,identifier):
     devices=result.get('devices')
     if not isinstance(devices,list):raise DeviceError('Unsupported device inventory schema')
-    matches=[v for v in devices if v.get('identifier')==identifier]
+    matches=[v for v in devices if isinstance(v,dict) and v.get('identifier')==identifier]
     if len(matches)!=1:raise DeviceError('The specified paired device was not found')
-    device=matches[0]
+    device=dict(matches[0])
+    properties=device.get('properties') or {}
+    if not isinstance(properties,dict):raise DeviceError('Unsupported device properties schema')
+    # Recent devicectl versions deprecate the legacy fields. Normalize the new
+    # properties for existing consumers, including the USB/RVI identity check.
+    for category,legacy in (('hardware','hardwareProperties'),('connection','connectionProperties')):
+        old=device.get(legacy) or {};current=properties.get(category) or {}
+        if not isinstance(old,dict) or not isinstance(current,dict):
+            raise DeviceError('Unsupported device properties schema')
+        device[legacy]={**old,**current}
+    if 'state' in (properties.get('connection') or {}):
+        device['connectionProperties']['tunnelState']=properties['connection']['state']
     if device.get('hardwareProperties',{}).get('platform')!='iOS':raise DeviceError('The selected device is not iOS')
+    return device
+
+
+def select_device(result,identifier):
+    device=_inventory_device(result,identifier)
     if device.get('connectionProperties',{}).get('tunnelState')!='connected':
         raise DeviceError('The paired iOS device is unavailable; connect, unlock and trust it before running')
     return device
+
+
+def require_device(core,identifier):
+    """Resolve an existing paired iPhone and establish its connection if needed."""
+    inventory=core.call('list','devices')
+    device=_inventory_device(inventory,identifier)
+    connection=device['connectionProperties']
+    if connection.get('tunnelState')!='connected' and connection.get('pairingState')=='paired':
+        # Inventory is a snapshot, not a connection attempt. The read-only
+        # details command can connect to built-in services on a paired device.
+        # CoreDevice.call bounds this single attempt; pairing alone never passes.
+        try:device=core.call('device','info','details','--device',identifier)
+        except DeviceError as error:
+            raise DeviceError('The paired iOS device could not establish a CoreDevice connection; '
+                              'unlock it and check its USB connection and Developer Mode') from error
+    return select_device({'devices':[device]},identifier)
 
 
 def check_app(app):
@@ -183,8 +219,15 @@ def collect(core,manifest,path,wait_seconds,poll_seconds=3,network=None):
         directory=temporary/'download'
         directory.mkdir()
         core.transfer('from',device,'Library/Application Support/ft-perf/'+last_status['run_id'],directory)
-        destination=path.parent/'runs'/last_status['run_id']
+        output=path.parent/'runs'
+        if manifest.get('comparison_run_output'):
+            output=Path(manifest['comparison_run_output']).resolve()
+            if path.parent.parent.name!='launches' or output!=path.parent.parent.parent.resolve()/'runs':
+                raise DeviceError('Comparison exports must remain in their original campaign runs directory')
+        destination=output/last_status['run_id']
         run,summary=import_run(directory,destination,last_status['run_id'],identifier)
+        manifest['run_dir']=str(destination)
+        save(path,manifest)
         if summary['status']!=last_status['status']:
             raise DeviceError('Downloaded summary and launch status disagree; artifacts were retained')
         if network is not None:
@@ -203,13 +246,14 @@ def collect(core,manifest,path,wait_seconds,poll_seconds=3,network=None):
             if result.returncode:raise DeviceError('Artifacts saved, but report generation failed')
         if run.get('platform')!='ios' or run.get('device',{}).get('simulator') is not False or run.get('build_type')!='release':
             raise DeviceError('Artifacts saved, but they do not establish a physical Release run')
-        manifest.update(phase='finished',native_status=summary['status'],run_dir=str(destination),report=str(report),acceptance_status='pending')
+        manifest.update(phase='finished',native_status=summary['status'],run_dir=str(destination),report=str(report),acceptance_status='pending',
+                        workload_status=summary.get('workload_status',summary['status']),upload_completion=summary.get('upload_completion'))
         save(path,manifest);return manifest
 
 
 def start(core,args,manifest,path,profile,runtime_environment=None,network=None):
     device=args.device
-    select_device(core.call('list','devices'),device);check_app(args.app)
+    require_device(core,device);check_app(args.app)
     process_boundary = None
     if not args.fresh_install and not (args.compatibility or args.network_probe):
         result=core.call('device','info','apps','--device',device,'--bundle-id',BUNDLE)
@@ -223,6 +267,9 @@ def start(core,args,manifest,path,profile,runtime_environment=None,network=None)
             from upload_boundary import prepare_history
             try:process_boundary = prepare_history(args, history)
             except RuntimeError as error:raise DeviceError(str(error)) from error
+        else:
+            from pending_uploads import apply_policy
+            process_boundary=apply_policy(args,[],lambda _:None)
     if args.fresh_install:
         result=core.call('device','info','apps','--device',device,'--bundle-id',BUNDLE)
         apps=result.get('apps')
@@ -263,14 +310,44 @@ def prepare_network(core,args,manifest,path):
     if capture not in ('rvi','off'):raise DeviceError('FT_PERF_IOS_NETWORK_CAPTURE must be rvi or off')
     if manifest['mode']!='performance' or capture=='off':return None
     from rvi_network import RviNetworkCollector,device_identity
-    device=select_device(core.call('list','devices'),args.device)
+    device=require_device(core,args.device)
     network=RviNetworkCollector(path.parent/'network-capture',device_identity(device),manifest['launch_id'],BUNDLE)
     manifest['network_capture_directory']=str(network.directory);save(path,manifest)
     network.start()
     return network
 
 
+@contextmanager
+def device_lock(identifier):
+    # Share the existing physical matrix lock so competing launchers cannot
+    # replace the same app process midway through a campaign.
+    lock_root=ROOT/'perf-results/ios-device-matrix-locks'
+    lock_root.mkdir(parents=True,exist_ok=True)
+    key=hashlib.sha256(json.dumps(identifier,sort_keys=True).encode()).hexdigest()
+    with (lock_root/(key+'.lock')).open('a') as stream:
+        try:fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError as error:raise DeviceError('Another test is using this iPhone') from error
+        try:yield
+        finally:fcntl.flock(stream,fcntl.LOCK_UN)
+
+
 def execute(args, profile=None):
+    if args.resume or args.preflight:
+        return _execute(args,profile)
+    with device_lock(args.device):
+        return _execute(args,profile)
+
+
+def run_case(args, profile, source_environment=None):
+    """Shared scheduler transport; retain one checkpoint per physical launch."""
+    if args.fresh_install or args.resume or args.preflight:
+        raise DeviceError('Preserved comparison cannot reinstall or resume another launch')
+    child=copy.copy(args)
+    child.output=args.output.resolve().parent/'launches'
+    return _execute(child,profile,source_environment=source_environment,comparison_output=args.output.resolve())
+
+
+def _execute(args, profile=None, source_environment=None, comparison_output=None):
     """Launch or recover using arguments validated by the shared entry."""
     core=CoreDevice();path=None;manifest=None;network=None
     try:
@@ -280,7 +357,7 @@ def execute(args, profile=None):
             result=collect(core,manifest,path,args.wait_seconds or 120)
         else:
             if args.preflight:
-                select_device(core.call('list','devices'),args.device)
+                require_device(core,args.device)
                 if args.app:check_app(args.app.resolve())
                 print(json.dumps({'status':'ready','device_id':args.device,'app_checked':args.app is not None,'acceptance_status':'pending'}));return 0
             args.app=args.app.resolve()
@@ -289,17 +366,33 @@ def execute(args, profile=None):
                       'scenario':args.scenario,'mode':'compatibility' if args.compatibility else 'network_probe' if args.network_probe else 'performance',
                       'fresh_install':args.fresh_install,'profile_sha256':hashlib.sha256(json.dumps(profile,sort_keys=True).encode()).hexdigest(),
                       'acceptance_status':'pending'};save(path,manifest)
+            if comparison_output is not None:
+                manifest['comparison_run_output']=str(comparison_output)
+                manifest['matrix_case_id']=(source_environment or {}).get('FT_PERF_MATRIX_CASE_ID')
+                save(path,manifest)
+                if getattr(args,'resolution',None):
+                    from profile_contract import write_resolution
+                    write_resolution(directory/'invocation',args.resolution)
             network=prepare_network(core,args,manifest,path)
-            start(core,args,manifest,path,profile,network=network)
+            start(core,args,manifest,path,profile,runtime_environment=source_environment,network=network)
             wait=args.wait_seconds or (75 if args.compatibility or args.network_probe else collection_budget(profile['workload'], policy=getattr(args, 'upload_drain', None)))
             result=collect(core,manifest,path,wait,network=network)
-        print(json.dumps({'status':result['native_status'],'run_dir':result['run_dir'],'report':result['report'],'launch_manifest':str(path),'acceptance_status':'pending'},indent=2))
+        print(json.dumps({'status':result['native_status'],'run_dir':result['run_dir'],'report':result['report'],
+                          'launch_manifest':str(path),'acceptance_status':'pending',
+                          'workload_status':result.get('workload_status'), 'upload_completion':result.get('upload_completion'),
+                          'sdk_storage_retained':not getattr(args,'fresh_install',False)},indent=2))
         return 0 if result['native_status']=='completed' else 1
     except (RuntimeError,OSError,ValueError,KeyError,subprocess.SubprocessError,KeyboardInterrupt) as error:
         message=str(error) if isinstance(error,RuntimeError) else 'Device workflow interrupted or invalid input; inspect configuration and resume the saved launch if one was attempted'
         if manifest is not None:
             manifest['last_error']=message;save(path,manifest)
-        print(json.dumps({'status':'needs_attention','reason':message,'launch_manifest':str(path) if path else None}),file=sys.stderr)
+        if comparison_output is not None and isinstance(error,KeyboardInterrupt):
+            raise
+        result={'status':'needs_attention','reason':message,'launch_manifest':str(path) if path else None}
+        if comparison_output is not None and manifest is not None and manifest.get('run_dir'):
+            result['run_dir']=manifest['run_dir']
+        print(json.dumps(result),
+              file=sys.stdout if comparison_output is not None else sys.stderr)
         return 1
     finally:
         if network is not None:network.stop()

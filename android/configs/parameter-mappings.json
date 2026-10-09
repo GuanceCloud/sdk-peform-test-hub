@@ -17,6 +17,25 @@
     {"cli": "--trace-sample-rate", "profile": "sampling.trace_percent", "host": "sdk_config.trace_sample_rate", "conversion": "percent_integer", "default": 100}
   ],
   "extensions_namespace": "extensions.android",
+  "comparison_scheduling": {
+    "--compare-replay": "CLI-only native compare flag; overrides only modules.replay in generated per-case profiles; records baseline_run_id and replay_control_run_id"
+  },
+  "matrix_scheduling": {
+    "entry_point": "tools/perf/run.py --platform android --framework native --mode matrix",
+    "suite_adapter": "tools/perf/android_runner.py:suite_profiles",
+    "planner_and_executor": "tools/perf/preserved_compare.py",
+    "case_order": "variant, repetition, light/medium tier, baseline/SDK",
+    "isolation": "settled_preserved_process_v1; one existing device, sequential fresh processes, retained SDK storage",
+    "plan_only": "No device, APK or runtime endpoint required; writes matrix.json and generated profiles; no report",
+    "suites": {
+      "core": "Resolved profile unchanged",
+      "modules": "log; rum-trace; log-rum-trace; full including Replay",
+      "sampling": "sdk_config.log_sample_rate and trace_sample_rate at 0/10/50/100%; RUM/Replay retain host-fixed sampling",
+      "storage": "compress off/on; page_size 5/10/50; sync_sleep_time_ms 0/100/500; enable_file_datastore off/on"
+    },
+    "source_policy": "Suite-listed fields override the resolved profile and are recorded as suite_variant; other CLI/profile fields remain unchanged; conflicting sampling CLI overrides are rejected",
+    "limitations": "No privacy/manual-flush/cache-limit suite, browsing matrix, fresh-install, saved-plan execution or resume; Android matrix device acceptance pending"
+  },
   "workload_kind_mapping": {
     "profile": "extensions.android.scenario_workload.kind",
     "intent": "workload_kind",
