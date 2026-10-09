@@ -37,6 +37,15 @@ reads the adapter entries before installation or launch.
 | Delivery confirmation | Shared native queue probe and bounded drain; whole-round acknowledgement absent | Reuses the corresponding native queue probe/drain plus FTDiagnostics | Native self-monitoring and queue settlement do not establish whole-run server ingestion |
 | iOS simulator Cocos transport | Not applicable | Implemented through existing native simulator transport | Existing iPhone 17 ARM64 simulator validated with the default 18-case campaign; 12 SDK cases exported Diagnostics and reached queue empty, six baseline boundaries were not required; local receipt does not confirm backend ingestion |
 
+Native iOS operational examples use the repository-root `tools/perf/run.py` entry
+with `--platform ios --framework native`. Simulator compare is executable with
+retained storage; new physical compare and both targets' matrix execution remain
+blocked by the missing whole-round delivery barrier. Matrix planning is local.
+Physical `--preflight` checks device/signing only, and `--resume` collects original
+single/historical matrix checkpoints without replacement profiles or new cases.
+Same-process upload observation uses `--mode recover-uploads` while the original
+uploader is alive. See the [current iOS workflows](../../ios/README.md#supported-workflows).
+
 Native iOS compare uses rate-matched baseline/light and baseline/medium cases.
 Cocos compare adds Replay-off/on controls at each rate: two rates × three
 configurations (SDK-off baseline, SDK with Replay off, SDK with Replay on) ×
@@ -134,13 +143,14 @@ HTTP body bytes exclude workload HTTP, headers and TLS/TCP overhead; completion
 attribution and cached/in-flight work are recorded limitations. Diagnostics
 backlog counters are last observations and do not replace the native queue probe.
 
-Collector overhead is part of the measured process. Android starts diagnostics
-for its SDK-off baseline as well as SDK-on runs; iOS does not start diagnostics
-for its SDK-off baseline and writes an explicit `not_required` export. This
-platform-specific baseline instrumentation difference prevents treating the
-observed deltas as pure SDK cost or comparing absolute Android/iOS collector
-cost. Native and Cocos on each OS use that OS's same policy. Do not fill an
-unobserved baseline SDK counter with zero.
+Collector overhead is part of the measured process. Current native Android and
+native iOS start diagnostics for SDK-off baselines and SDK-on runs, without
+initializing the baseline's business SDK. Fixed collector costs may partly cancel;
+activity-dependent costs remain. Historical iOS/Cocos baseline exports marked
+`not_required` retain their original activation policy. Read each run's recorded
+collector version/activation rather than applying the current native policy to
+older or framework evidence. Do not fill unobserved SDK counters with zero or
+interpret cross-OS absolute observations as equivalent collector cost.
 
 CPU preserves its active-core denominator; native iOS footprint/RSS and Android
 PSS remain distinct. CADisplayLink callbacks and Cocos component-update callbacks are

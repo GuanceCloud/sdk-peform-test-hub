@@ -14,7 +14,7 @@ import sys
 
 from report_presentation import chart_unit, throughput_availability, REPLAY_CAPTURE_NOTE, UPLOAD_ACCEPTANCE_NOTE, sdk_versions_text
 from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows, CPU_PEAK_COLUMNS, cpu_peak_rows
-from generate_matrix_report import THRESHOLDS, chart_case_label, collect_inputs, replay_state, summarize, traffic_repetition_groups
+from generate_matrix_report import THRESHOLDS, chart_case_label, collect_inputs, replay_state, summarize, traffic_repetition_groups, workload_target
 from generate_report import METRICS, load_run, numeric, read_json, redact
 from report_presentation import (ASSESSMENT_COLUMNS, DEFAULT_ACCEPTANCE_NOTE, assessment_details, assessment_validity_rows,
                                  assessment_rule_rows, status_value, report_reason_text, stress_chart_data, verdict_diagnostics, status_source_text)
@@ -44,6 +44,16 @@ def number(value):
 
 
 METRIC_LABELS = {
+    **{f'budget_{key}_{field}': (f'{key} {field}', f'{label} {"计划" if field == "planned" else "完成"}', 'count', 1)
+       for key, label in [('steps', '业务步骤'), ('logs', '日志输入'), ('actions', 'Action 输入'), ('views', '页面进入'),
+                          ('scrolls', '滚动'), ('http', 'HTTP 请求'), ('images', '网络图片显示'), ('errors', 'Error 输入')]
+       for field in ('planned', 'completed')},
+    'business_action_count': ('Business actions', '业务 Action', 'count', 1),
+    'synthetic_action_count': ('Synthetic actions', '合成 Action', 'count', 1),
+    'synthetic_error_count': ('Synthetic errors', '合成 Error 输入', 'count', 1),
+    'network_image_displayed_count': ('Network images displayed', '网络图片显示', 'count', 1),
+    'schedule_late_count': ('Expired slots skipped', '过期调度跳过', 'count', 1),
+    'schedule_delay_max_ms': ('Maximum scheduling delay', '最大调度延迟', 'ms', 1),
     'memory_java_heap_used_bytes': ('Java heap used', 'Java 堆已用内存', 'MiB', 1048576),
     'memory_native_heap_allocated_bytes': ('Native heap allocated', 'Native 堆已分配内存', 'MiB', 1048576),
     'memory_private_dirty_kb': ('Private dirty memory', '私有脏页内存', 'MiB', 1024),
@@ -230,7 +240,7 @@ def build_analysis(paths, links=None, planned=None, thresholds=None, acceptance_
             result['external_proxy_traffic'].append(proxy)
         for name in ('run.json', 'summary.json', 'sdk_applied_config.json', 'stress.jsonl', 'compatibility.jsonl',
                      'resource_samples.jsonl', 'resource_summary.json', 'frame_samples.jsonl',
-                     'replay_samples.jsonl', 'sdk_diagnostics.json', 'sdk_proxy_traffic.json',
+                     'replay_samples.jsonl', 'network-images.jsonl', 'sdk_diagnostics.json', 'sdk_proxy_traffic.json',
                      'upload-recovery.jsonl', 'upload-recovery-drain.jsonl',
                      *(data.get('normalization_sources', ()) if data else ())):
             source = path / name
@@ -331,6 +341,7 @@ def add_stress_charts(doc, groups, lang):
     from PIL import Image, ImageDraw, ImageFont
     from docx.shared import Cm, Pt
     font_paths = (['/Library/Fonts/Arial Unicode.ttf',
+                   '/System/Library/Fonts/Supplemental/Arial Unicode.ttf',
                    '/System/Library/Fonts/Hiragino Sans GB.ttc',
                    '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
                    '/usr/share/fonts/truetype/wqy/wqy-microhei.ttc'] if lang == 'zh' else
@@ -343,7 +354,7 @@ def add_stress_charts(doc, groups, lang):
         selected = groups[start:start+6]
         labels, metrics, targets = [], [], []
         for i, group in enumerate(selected, start+1):
-            c = group['conditions']; target = (c.get('config') or {}).get('rate_per_second')
+            c = group['conditions']; target = workload_target(c)
             labels.append(chart_case_label(i, c))
             metrics.append({key:value.get('median') for key,value in group['metrics'].items()})
             targets.append(target)
@@ -504,7 +515,7 @@ def render_docx(analysis, output, lang='en'):
         overview = []
         for i, group in enumerate(groups, 1):
             c = group['conditions']; work = c.get('config') or {}
-            overview.append([chart_case_label(i, c), work.get('rate_per_second'),
+            overview.append([chart_case_label(i, c), workload_target(c),
                              group['valid_repetitions'], group['independent_baselines'], evidence_label(group['status'], lang)])
         add_table(doc, [tr(lang, 'Group and scenario', '组与场景'), 'samples/s', tr(lang, 'Runs', '运行数'),
                         tr(lang, 'Baselines', '独立基线'), tr(lang, 'Scope', '证据范围')], overview, [6, 2, 1.6, 2, 5.8])
@@ -527,7 +538,7 @@ def render_docx(analysis, output, lang='en'):
                         if identifier in analysis.get('source_case_ids', {})]
             config_rows.append([
                 chart_case_label(index, condition), condition.get('platform'),
-                work.get('rate_per_second'), work.get('duration_seconds'),
+                workload_target(condition), work.get('duration_seconds'),
                 work.get('warmup_seconds'), work.get('thread_count'),
                 replay_state(condition), ', '.join(case_ids) or None,
             ])
@@ -616,7 +627,7 @@ def render_docx(analysis, output, lang='en'):
                            if item.get('run_id') in group['run_ids'] and item.get('matrix_case_id')]
         if source_case_ids:
             doc.add_paragraph(tr(lang, 'Source case IDs: ', '原始用例 ID：') + ', '.join(source_case_ids))
-        doc.add_paragraph(tr(lang, 'Workload: ', '负载配置：') + f'{text(work.get("rate_per_second"))} samples/s · {text(work.get("duration_seconds"))} s · ' +
+        doc.add_paragraph(tr(lang, 'Workload: ', '负载配置：') + f'{text(workload_target(c))} samples/s · {text(work.get("duration_seconds"))} s · ' +
                           tr(lang, f'{text(work.get("thread_count"))} producer threads', f'{text(work.get("thread_count"))} 个生产线程') +
                           tr(lang, ' · warmup ', ' · 预热 ') + text(work.get('warmup_seconds')) + ' s' +
                           tr(lang, ' · Replay ', ' · Replay ') + replay_state(c))
@@ -768,6 +779,17 @@ def render_docx(analysis, output, lang='en'):
                                      '可用中位数未触发配置的检查阈值；这不能证明无开销，也不代表性能测试通过。'))
         doc.add_paragraph(tr(lang, 'SDK internal logs and server ingestion are not verified by this report. Only completed workloads with usable measurements contribute to comparisons.',
                                  '本报告未核验 SDK 内部日志和服务端入库。仅已完成负载且测量可用的运行参与对比。'))
+        if 'budget_steps_planned' in group['metrics']:
+            doc.add_heading(case_label + ' · ' + tr(lang, 'Browsing workload budgets', '浏览场景负载预算'), 2)
+            doc.add_paragraph(tr(lang,
+                'Light counts meaningful scripted steps, excluding idle time. Medium replaces mixed requests with browsing requests to preserve its total target. Achievement uses the lowest budget completion ratio and duration-adjusted completed steps. Image display does not prove Replay asset upload.',
+                'Light 仅统计有业务内容的脚本步骤，不计空闲 tick。Medium 的浏览请求替换混合请求，保持总目标速率。负载达成取各预算完成比例与计入尾部时间的步骤速率比例中的最低值。图片显示不能证明 Replay 图片上传。'))
+            keys = [f'budget_{key}_{field}' for key in ('steps', 'logs', 'actions', 'views', 'scrolls', 'http', 'images')
+                    for field in ('planned', 'completed')]
+            if 'budget_errors_planned' in group['metrics']:
+                keys += ['budget_errors_planned', 'budget_errors_completed']
+            keys += ['business_action_count', 'synthetic_action_count', 'network_image_displayed_count', 'schedule_late_count', 'schedule_delay_max_ms']
+            add_table(doc, headers, [metric_row(key, group['metrics'].get(key, {}), lang) for key in keys], [6.1, 2, 2.7, 5.3, 1.3])
         capture('correctness')
     traffic_items = analysis.get('sdk_traffic', analysis.get('android_sdk_traffic', []))
     for item in traffic_items:

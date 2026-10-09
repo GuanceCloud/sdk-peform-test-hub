@@ -17,6 +17,14 @@
     {"cli": "--trace-sample-rate", "profile": "sampling.trace_percent", "host": "sdk_config.trace_sample_rate", "conversion": "percent_integer", "default": 100}
   ],
   "extensions_namespace": "extensions.android",
+  "workload_kind_mapping": {
+    "profile": "extensions.android.scenario_workload.kind",
+    "intent": "workload_kind",
+    "host": "PerfConfig.workloadKind",
+    "values": ["legacy", "browsing_v4", "browsing_v5"],
+    "browsing_light_rate": "fixed script; explicit light-rate overrides rejected; legacy 1 selects the tier only",
+    "browsing_medium_rate": "total mixed samples/second; browsing inputs replace mixed slots"
+  },
   "applied_evidence": "resolved-config.json records requested values; run.json records host-observed settings but not SDK readback",
   "sampling_policy": "The host converts public integer percentages to SDK fractions; Log and Trace populations differ"
 }

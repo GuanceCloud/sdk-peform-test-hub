@@ -21,38 +21,47 @@ The target app supports two test categories:
 2. Low-end device stress testing: observes bottlenecks in Log and RUM data
    production, caching, sync scheduling, and network recovery.
 
-## Recommended Module
+## Host Module And Test Entry Point
 
-Add an independent Android application module:
+The standalone Android host is an independent application module:
 
 - Module name: `:perf-test-app`
 - Package name: `com.ft.perftest`
-- Dependencies: prefer source modules from this repository, such as `:ft-sdk`,
-  `:ft-native`, `:ft-session-replay`, `:ft-session-replay-material`, and
-  `:ft-session-replay-compose`
+- Gradle project: `android/ft-perf-test-app`
+- Dependencies: Maven artifacts pinned in that project's root `ext.sdkVersions`;
+  the checked-in TBS JAR supplies its compatibility dependency
 - Do not reuse the existing sample app Activity or Service as the runtime entry
   point, although stress-test ideas may be migrated when useful.
 - Do not embed real tokens, private Dataway or Datakit addresses, real RUM app
   IDs, or user-private data.
 
-`settings.gradle` should include:
+The Gradle project includes:
 
 ```groovy
 include ':perf-test-app'
 ```
 
+Current automated tests use the repository-root `tools/perf/run.py` entry point
+with `--platform android --framework native`. It owns configuration resolution,
+target validation, case scheduling, upload observation, collection and reports.
+The host receives resolved per-case requests from its Android adapter. Use the
+[operation guide](performance-test-app-operation-guide.md) for executable workflows.
+The dimensions below are product targets; they do not imply that every scenario
+or adapter mode is implemented.
+
 ## Core Principles
 
-- The app records test semantics and SDK internal state. Precise resource
-  consumption should be collected by external ADB tooling when possible.
+- The app records test semantics and versioned resource/SDK observations. Shared
+  normalization owns metric calculations, baseline eligibility and reporting.
+  Collector provenance and coverage must remain explicit.
 - Every run generates a `run_id`; all logs, metrics, and reports are archived
   around that ID.
 - Results must be written as structured files, not only logcat.
 - Stress cases must be configurable, reproducible, stoppable, and exportable.
 - The default APK should be installable by other users without source code or a
   local build environment.
-- Lab-grade testing can add external collection scripts, while user self-tests
-  should still have a lightweight in-app summary.
+- Additional collectors require implemented shared-runner integration and recorded
+  provenance; they must not introduce a separate test or report calculation path.
 
 ## Run Artifacts
 
@@ -70,8 +79,8 @@ Recommended files:
 - `stress.jsonl`: stress scenario events and samples
 - `resource_samples.jsonl`: periodic in-app CPU, memory, disk, network, thread,
   and file descriptor samples
-- `resource_summary.json`: resource summary, scenario breakdown, and
-  baseline-relative overhead estimate
+- `resource_summary.json`: resource summary and scenario breakdown; the shared
+  report model validates baseline links and calculates paired differences
 - `sdk-inner.log`: SDK internal log
 - `summary.json`: run summary
 - `report.html`: optional lightweight HTML report
@@ -189,7 +198,6 @@ Coverage:
 Key output:
 
 - `generated_count`
-- `accepted_count`
 - `cached_count`
 - `uploaded_count`
 - `discarded_count`
@@ -258,7 +266,7 @@ Key output:
 Purpose: measure device resource changes before and after SDK enablement and
 across stress scenarios.
 
-In-app collection should remain lightweight; ADB/Perfetto should provide precise
+In-app collection should remain bounded; integrated collectors must provide scoped
 measurements.
 
 Coverage:
@@ -316,10 +324,10 @@ retrieve and analyze.
 Coverage:
 
 - Runnable default configuration without real tokens
-- In-app Dataway/Datakit/RUM app ID configuration
-- ADB-parameterized test start
-- JSON configuration import/export
-- Result directory or ZIP export
+- Exported runtime Dataway/Datakit/RUM configuration from an ignored environment file
+- Shared-runner test start with explicit target/device identity
+- JSON workload profiles with recorded requested/resolved/applied configuration
+- Automatic exact-run collection and recorded report paths
 - Run history list
 - Complete operation flow without relying on system back navigation
 - Preserve generated results after interruption
@@ -399,16 +407,20 @@ Recommended per-case result:
 
 ## Low-End Device Stress MVP
 
-Initial stress scenarios:
+Currently selectable single scenarios through the shared entry point:
 
 - `baseline`: run only host test actions without SDK calls
 - `sdk_light`: low-rate mixed Log + RUM + Resource writes
 - `sdk_medium`: medium-rate mixed writes to observe cache and sync stability
-- `sdk_heavy`: high-rate Log, Action, and Resource writes
-- `offline_cache`: disable upload or use an invalid upload address to observe cache accumulation and discard
-- `network_recovery`: recover upload after offline accumulation to observe catch-up behavior
-- `storage_compare`: compare DB cache and FileDataStore
-- `sync_tuning`: compare `pageSize`, `syncSleepTime`, and compression settings
+
+`--mode compare` schedules same-rate baseline/SDK pairs in fresh processes with
+retained storage. The usage/stress SQLite profile selects 3/s and 50/s over three
+repetitions. The browsing profile selects its own versioned script and constraints.
+Storage and compression differences require explicit profiles and matching
+evidence. High-load, offline/network-recovery and tuning dimensions remain targets
+until their adapters/case contracts are implemented; they are not extra accepted
+`--scenario` values. Same-process `--mode recover-uploads` observes an existing
+uploader without a measured workload.
 
 Initial focus areas:
 
@@ -436,53 +448,49 @@ Recommended stress event:
 
 ## In-App Collection Boundary
 
-Keep default in-app collection low-interference:
+Keep observations bounded and tied to the run's measured phases:
 
 - Test start/end events
 - Target and actual generated counts per scenario
 - SDK API call exceptions
 - SDK internal key logs
-- Lightweight summary every 1 to 5 seconds
+- Versioned process resource and foreground frame-callback samples
 - Current cache count or file size when the SDK exposes it or it can be read cheaply
 
-Do not collect CPU, memory, or FPS at high frequency in the app by default.
-Precise resource results should come from external collection scripts.
+Resource summaries and shared reports must declare sample intervals, scope,
+collector source and missing coverage. Frame callbacks do not establish actual
+presented or Replay-recorded frames. Preserve raw samples beside phase records.
 
-## External ADB Collection
+## Shared Execution And Collection
 
-Use:
+Use the shared entry point described in the Android README and operation guide:
 
 ```text
-tools/perf/
+tools/perf/run.py --platform android --framework native
 ```
 
-Initial scripts:
-
-- `collect_android_metrics.sh`: collect `top`, `meminfo`, `gfxinfo`, and `logcat`
-  by `run_id`
-- `pull_perf_run.sh`: pull `/ft-perf/<run_id>/` from the device
-- `generate_perf_report.py`: merge app structured logs and ADB samples into the
-  final report
-
-Useful external commands:
-
-```bash
-adb shell top -b -d 1 -p <pid>
-adb shell dumpsys meminfo com.ft.perftest
-adb shell dumpsys gfxinfo com.ft.perftest framestats
-adb logcat
-```
-
-Use Perfetto or simpleperf only when deeper analysis is needed.
+The Android adapter owns ADB launch/export integration. Comparisons execute
+serially on one explicitly selected existing device, record run/baseline links
+in `matrix.json`, collect exact raw directories, and generate shared HTML.
+Additional HTML and Word views use the same recorded matrix through
+`tools/perf/generate_matrix_report.py` and `tools/perf/generate_word_report.py`.
+Keep inputs, manifests, raw evidence and report companions together under ignored
+`perf-results/`. The current workflow does not require manual launch, pulling,
+ZIP export or a separately started metrics script.
 
 ## Configuration Sources
 
-The app should support configuration sources in this priority order:
+Automated tests resolve configuration in this priority order:
 
-1. ADB launch arguments
-2. In-app configuration page
-3. Scanned or imported JSON configuration
-4. Local defaults
+1. Explicit common CLI arguments
+2. Explicit maintained or local profile values
+3. Shared/project defaults
+
+Connection settings use exported `FT_PERF_*` runtime variables from an explicitly
+sourced ignored copy of the root `.env.example`. Saved UI preferences apply only
+to UI-launched runs and must not affect shared-runner requests. Record requested,
+resolved and applied configuration with evidence. Unknown or unsupported requests
+fail before device operations.
 
 Required options:
 
@@ -497,7 +505,7 @@ Required options:
 - Log and Trace sampling rates
 - Compression
 - Stress scenario, duration, rate, and thread count
-- Allow destructive tests such as Crash and ANR
+- Keep destructive Crash/ANR triggers disabled in shared-runner launches
 
 Default configuration must not contain real secrets.
 
@@ -506,8 +514,8 @@ Default configuration must not contain real secrets.
 Keep the first UI tool-oriented:
 
 - Home screen shows device info, SDK versions, and current configuration summary
-- One action to run all tests
-- Separate actions for compatibility and stress tests
+- Visible state for the single case selected by the shared runner
+- Host-side scheduling of comparison and compatibility runs through the shared entry
 - Realtime status, current scenario, progress, and error count
 - Summary after completion with result directory export or ZIP sharing
 - Complete in-app navigation and flow control without relying on system virtual
@@ -549,7 +557,8 @@ The first acceptable version includes:
 - Full compatibility run with `compatibility.jsonl`
 - At least `baseline`, `sdk_light`, and `sdk_medium` stress scenarios
 - `run.json`, `stress.jsonl`, and `summary.json`
-- ADB result pulling
+- Shared-runner target validation, exact result collection and report generation
+- Matched comparison links and retained per-case raw evidence
 - Offline stress testing without real tokens
 - Safe behavior when upload configuration is empty or invalid, with cache/failure records
 - Complete core flows through in-app buttons, without relying on system back or
@@ -565,9 +574,3 @@ The first version does not:
 - Collect high-frequency in-app CPU/FPS samples by default
 - Require fully automatic reconciliation between report data and SDK backend data
 - Introduce large third-party performance monitoring dependencies
-
-## Suggested Next-Session Prompt
-
-```text
-Implement the :perf-test-app MVP in the current Android SDK repository based on docs/android/performance-test-app-target.md. Create a standalone application module and leave the existing sample app unchanged. For the first version, generate run.json, compatibility.jsonl, stress.jsonl, and summary.json, and implement the baseline/sdk_light/sdk_medium stress scenarios.
-```

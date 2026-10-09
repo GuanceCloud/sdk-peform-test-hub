@@ -386,13 +386,19 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback, i
         row[@"label"]=[NSString stringWithFormat:@"%@ · %@ · %@ sample/s",row[@"scenario"],row[@"tier"] ?: @"",row[@"rate"] ?: @"N/A"];
         row[@"memory_metric"]=@"Physical footprint";
         NSMutableDictionary *throughputEvent=[NSMutableDictionary new];
-        for (NSString *key in @[@"sample_completed_count",@"value",@"sample_count",@"duration_ms"])
+        for (NSString *key in @[@"sample_completed_count",@"value",@"sample_count",@"duration_ms",
+                               @"load_basis",@"workload_budgets",@"planned_duration_ms",@"sample_target_count",@"workload_revision"])
             if (lastStress[key]) throughputEvent[key]=lastStress[key];
         NSError *throughputError=nil;
         NSDictionary *throughput=[PerfReportCore workloadThroughput:@{row[@"case_id"]:@{
             @"event":throughputEvent, @"target_rate_per_second":row[@"rate"] ?: NSNull.null}}
             error:&throughputError][row[@"case_id"]];
         row[@"actual_rate"]=throughput[@"actual_rate_per_second"] ?: NSNull.null;
+        row[@"target_rate"]=throughput[@"target_rate_per_second"] ?: row[@"rate"] ?: NSNull.null;
+        if ([lastStress[@"load_basis"] isEqual:@"scripted_budget_v1"]) {
+            row[@"workload_budgets"]=lastStress[@"workload_budgets"] ?: @{};
+            row[@"label"]=[NSString stringWithFormat:@"%@ · %@ · %@ step/s",row[@"scenario"],row[@"tier"] ?: @"",row[@"target_rate"]];
+        }
         row[@"throughput_ratio"]=throughput[@"throughput_ratio"] ?: NSNull.null;
         row[@"throughput_count_source"]=throughput[@"count_source"] ?: NSNull.null;
         row[@"throughput_rate_availability_reason"]=throughput[@"rate_availability_reason"] ?: NSNull.null;
@@ -522,7 +528,7 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback, i
         @"disk_sdk_event_cache_bytes",@"disk_sdk_event_cache_bytes_max",@"disk_sdk_database_bytes",@"disk_sdk_database_bytes_max",
         @"threads",@"threads_peak",@"fds",@"fds_peak",@"fps",@"frame_time_p95_ms",@"frame_time_p99_ms",
         @"slow_frame_ratio",@"frame_interval_count",@"frame_count",@"frame_coverage_ms",
-        @"actual_rate",@"throughput_ratio",@"samples",@"coverage_ms",
+        @"target_rate",@"actual_rate",@"throughput_ratio",@"samples",@"coverage_ms",
         @"delta_cpu_pct",@"delta_footprint_bytes",@"delta_fps",@"log_count",@"rum_action_count",@"rum_resource_count",@"rum_error_count",
         @"http_success_count",@"http_failure_count",@"http_response_body_bytes",@"uploaded_count",@"sample_target_count",@"sample_attempted_count",@"sample_completed_count",@"sample_failed_count",@"sample_not_started_count",@"sample_backpressure_count",@"sample_inflight_count",@"sample_inflight_peak",@"max_inflight_samples",@"issued_rate_per_second",@"production_duration_ms"] mutableCopy];
     [metricKeys addObjectsFromArray:@[@"cpu_single_pct",@"cpu_total_pct",@"cpu_total_pct_peak",@"footprint_peak_bytes",@"thread_peak",@"fd_peak",@"network_rate_avg",@"network_rate_peak",@"api_p95_ns",@"api_p99_ns",@"delta_cpu_total_pct",@"delta_thread_peak",@"delta_fd_peak"]];
@@ -532,7 +538,7 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback, i
     for (NSString *key in bucketOrder) {
         NSArray *members=buckets[key]; NSDictionary *first=members.firstObject;
         NSMutableDictionary *group=[@{@"scenario":first[@"scenario"],@"tier":first[@"tier"] ?: @"",
-            @"label":first[@"label"],@"rate":first[@"rate"] ?: NSNull.null,@"completed_runs":@(members.count),@"memory_metric":@"Physical footprint"} mutableCopy];
+            @"label":first[@"label"],@"rate":first[@"target_rate"] ?: first[@"rate"] ?: NSNull.null,@"completed_runs":@(members.count),@"memory_metric":@"Physical footprint"} mutableCopy];
         NSMutableDictionary *series=[NSMutableDictionary new];
         for (NSString *metric in metricKeys) {
             NSMutableArray *values=[NSMutableArray new];
@@ -618,7 +624,7 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback, i
     body=comparisonsSection;
     [body appendString:@"<h3>Comparison summary</h3><p class='muted'>Repeated medians with min–max and valid run count. Same-process paired differences remain exploratory.</p>"];
     [body appendString:PerfReportTable(groups,@[@[@"label",@"Scenario / load"],@[@"completed_runs",@"Runs",@1],
-        @[@"rate",@"Target sample/s",@1],@[@"actual_rate",@"Actual sample/s",@1],@[@"throughput_ratio",@"Actual / target %",@.01],
+        @[@"target_rate",@"Target step/s",@1],@[@"actual_rate",@"Actual step/s",@1],@[@"throughput_ratio",@"Completion %",@.01],
         @[@"cpu_pct",@"CPU mean % / all cores",@1],@[@"cpu_peak",@"CPU peak % / all cores",@1],
         @[@"memory_metric",@"Memory metric"],@[@"footprint_bytes",@"Memory mean MiB",@1048576],@[@"footprint_peak",@"Memory peak MiB",@1048576],
         @[@"threads",@"Threads mean",@1],@[@"threads_peak",@"Threads peak",@1],@[@"fds",@"FD mean",@1],@[@"fds_peak",@"FD peak",@1]])];
@@ -626,6 +632,23 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback, i
     [body appendString:@"<h3>Per-run throughput provenance</h3><p class='muted'>Completed sample count is the numerator when recorded. Older runs use attempted workload counts with that limitation shown below.</p>"];
     [body appendString:PerfReportTable(rows,@[@[@"case_id",@"Case"],@[@"throughput_count_source",@"Count source"],
         @[@"throughput_rate_availability_reason",@"Rate availability"],@[@"throughput_ratio_availability_reason",@"Ratio availability"]])];
+    NSMutableArray *budgetRows=[NSMutableArray new];
+    NSArray *budgetKeys=@[@"steps",@"logs",@"actions",@"views",@"scrolls",@"http",@"images"];
+    for (NSDictionary *entry in rows) if (entry[@"workload_budgets"][@"errors"]) { budgetKeys=[budgetKeys arrayByAddingObject:@"errors"]; break; }
+    for (NSDictionary *row in rows) if (row[@"workload_budgets"]) {
+        NSMutableDictionary *budget=[@{@"case_id":row[@"case_id"]} mutableCopy];
+        for (NSString *key in budgetKeys) {
+            NSDictionary *fact=row[@"workload_budgets"][key];
+            budget[key]=fact[@"completed"] && fact[@"planned"] ? [NSString stringWithFormat:@"%@ / %@",fact[@"completed"],fact[@"planned"]] : @"N/A";
+        }
+        [budgetRows addObject:budget];
+    }
+    if (budgetRows.count) {
+        [body appendString:@"<h3>Scripted inputs: completed / planned</h3><p class='muted'>Completion is bounded by every input budget, including decoded and displayed images.</p>"];
+        NSMutableArray *columns=[@[@[@"case_id",@"Case"]] mutableCopy];
+        for (NSString *key in budgetKeys) [columns addObject:@[key,key.capitalizedString]];
+        [body appendString:PerfReportTable(budgetRows,columns)];
+    }
     [body appendString:@"<h3>Workload and timing</h3><p class='muted'>Compare only matching scopes and quantile methods; missing timings are N/A.</p>"];
     NSMutableArray *timingColumns=[@[@[@"label",@"Scenario / load"]] mutableCopy];
     NSArray *timings=@[@[@"sample_duration",@"Sample"],@[@"sdk_api_duration",@"SDK call groups"],@[@"http_duration",@"HTTP"]];
@@ -638,7 +661,7 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback, i
     [body appendString:@"<p>Issued rate uses the production window; completed rate includes in-flight completion. Not started includes capacity rejection, scheduler delay and early stop.</p>"];
     [body appendString:PerfReportTable(groups,@[@[@"label",@"Scenario / load"],@[@"sample_target_count",@"Planned",@1],@[@"sample_attempted_count",@"Issued",@1],@[@"sample_completed_count",@"Completed",@1],@[@"sample_failed_count",@"Failed",@1],@[@"sample_not_started_count",@"Not started",@1],@[@"sample_backpressure_count",@"Capacity rejected",@1],@[@"sample_inflight_count",@"In flight",@1],@[@"sample_inflight_peak",@"Peak in flight",@1],@[@"max_inflight_samples",@"In-flight limit",@1],@[@"issued_rate_per_second",@"Issued sample/s",@1],@[@"production_duration_ms",@"Production ms",@1]])];
     [body appendString:@"<div class='chart-grid'>"];
-    [body appendString:PerfReportBars(@"Stress Throughput: Target vs Actual",groups,@[@[@"rate",@"Target sample/s",@1],@[@"actual_rate",@"Actual sample/s",@1]],@"/s")];
+    [body appendString:PerfReportBars(@"Stress Throughput: Target vs Actual",groups,@[@[@"target_rate",@"Target step/s",@1],@[@"actual_rate",@"Actual step/s",@1]],@"/s")];
     [body appendString:PerfReportBars(@"Stress Completion Ratio",groups,@[@[@"throughput_ratio",@"Actual / target %",@.01]],@"%")];
     NSArray *titles=@[@"Sample Tail Duration (including HTTP)",@"SDK Call Group Tail Duration",@"HTTP Tail Duration"];
     for (NSUInteger i=0;i<timings.count;i++) {

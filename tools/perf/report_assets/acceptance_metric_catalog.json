@@ -26,7 +26,16 @@
       "unit": "ratio",
       "scope": "measured_workload_completion",
       "method": "median_of_independent_rounds",
-      "platforms": ["android", "ios", "cocos"]
+      "platforms": ["android", "ios", "cocos"],
+      "variants": {
+        "scripted_budget_v1": {
+          "version": "scripted-budget-1",
+          "unit": "ratio",
+          "scope": "measured_script_steps_and_operation_budgets",
+          "method": "median_of_independent_min_budget_and_duration_ratios",
+          "platforms": ["android"]
+        }
+      }
     },
     "cpu_process_pct_total": {
       "version": "1",

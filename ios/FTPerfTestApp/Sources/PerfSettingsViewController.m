@@ -50,7 +50,8 @@
           @{@"title":@"Client Token", @"path":@"connection.token", @"kind":@"private"},
           @{@"title":@"RUM App ID", @"path":@"connection.rum", @"kind":@"private"},
           @{@"title":@"HTTP workload URL", @"path":@"connection.http", @"kind":@"private"}],
-        @[@{@"title":@"Duration · seconds", @"path":@"workload.duration_seconds", @"hint":@"1–1800"},
+        @[@{@"title":@"Input plan", @"path":@"scenario_workload.kind", @"kind":@"choice", @"names":@[@"Legacy mixed samples",@"Browsing v4 · no errors",@"Scripted browsing · 1% mixed errors"], @"values":@[@"legacy",@"browsing_v4",@"browsing_v5"]},
+          @{@"title":@"Duration · seconds", @"path":@"workload.duration_seconds", @"hint":@"1–1800"},
           @{@"title":@"Light load · samples/s", @"path":@"workload.light_rate_per_second", @"hint":@"1–500"},
           @{@"title":@"Medium load · samples/s", @"path":@"workload.medium_rate_per_second", @"hint":@"1–500"},
           @{@"title":@"Producer threads", @"path":@"workload.thread_count", @"hint":@"1–8"},
@@ -107,7 +108,7 @@
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return @[@"Connection",@"Workload",@"SDK modules",@"Sync and upload",@"Sampling rates",@"Replay privacy",@"Advanced"][section]; }
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     return @[@"Use Datakit or Dataway; leave both empty for offline mode. Connection values stay in memory. The HTTP URL generates workload requests.",
-             @"Full comparison runs all three modes and generates one report. Repetitions and cooldown also apply to CLI matrices. Device acceptance requires at least 60 seconds per run.",
+             @"Scripted browsing matches Android v5: Light has 30 requests/min; Medium adds mixed samples at its total rate. Use a controlled v4 HTTP fixture, complete 60-second cycles, and warmup 0 or 60 seconds. Run comparisons from the computer.",
              @"Baseline keeps the SDK off. Enabling Replay also enables its required RUM module.",
              @"Controls the iOS SDK upload settings. Verify delivery at the collection endpoint.",
              @"Enter whole percentages from 0 to 100. Additional sampling options are available in JSON.",
@@ -117,18 +118,22 @@
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     NSDictionary *row = self.sections[indexPath.section][indexPath.row]; NSString *path = row[@"path"], *kind = row[@"kind"];
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-    cell.textLabel.text = row[@"title"]; cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody]; cell.textLabel.adjustsFontForContentSizeCategory = YES;
+    cell.textLabel.text = [path isEqual:@"workload.light_rate_per_second"] && [@[@"browsing_v4",@"browsing_v5"] containsObject:self.draft[@"scenario_workload"][@"kind"]] ? @"Light plan · 30 steps/min (fixed)" : row[@"title"]; cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody]; cell.textLabel.adjustsFontForContentSizeCategory = YES;
     cell.textLabel.numberOfLines = 0; cell.selectionStyle = UITableViewCellSelectionStyleNone;
     UIControl *control = path ? self.controls[path] : nil;
     if ([control isKindOfClass:UISwitch.class]) cell.accessoryView = control;
     else if (control) {
         // Put connection values on their own line so URLs do not squeeze labels.
         cell.textLabel.text = nil;
-        UILabel *label = [UILabel new]; label.text = row[@"title"];
+        UILabel *label = [UILabel new];
+        BOOL fixedLight = [path isEqual:@"workload.light_rate_per_second"] && [@[@"browsing_v4",@"browsing_v5"] containsObject:self.draft[@"scenario_workload"][@"kind"]];
+        label.text = fixedLight ? @"Light plan · 30 steps/min (fixed)" : row[@"title"];
+        control.enabled = !fixedLight;
         label.font = [[UIFontMetrics metricsForTextStyle:UIFontTextStyleSubheadline] scaledFontForFont:[UIFont systemFontOfSize:15 weight:UIFontWeightMedium]];
         label.adjustsFontForContentSizeCategory = YES; label.numberOfLines = 0; label.textColor = UIColor.secondaryLabelColor;
-        UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[label, control]]; stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 5; stack.translatesAutoresizingMaskIntoConstraints = NO;
-        [cell.contentView addSubview:stack]; [NSLayoutConstraint activateConstraints:@[[stack.leadingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.leadingAnchor], [stack.trailingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.trailingAnchor], [stack.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:10], [stack.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-10], [control.heightAnchor constraintGreaterThanOrEqualToConstant:30]]];
+        UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:fixedLight ? @[label] : @[label, control]]; stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 5; stack.translatesAutoresizingMaskIntoConstraints = NO;
+        [cell.contentView addSubview:stack]; [NSLayoutConstraint activateConstraints:@[[stack.leadingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.leadingAnchor], [stack.trailingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.trailingAnchor], [stack.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:10], [stack.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-10]]];
+        if(!fixedLight) [control.heightAnchor constraintGreaterThanOrEqualToConstant:30].active=YES;
         ((UITextField *)control).textAlignment = NSTextAlignmentLeft;
     } else {
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator; cell.selectionStyle = UITableViewCellSelectionStyleDefault;
@@ -176,6 +181,7 @@
         UIControl *control = self.controls[path]; NSNumber *number;
         if ([control isKindOfClass:UISwitch.class]) number = @(((UISwitch *)control).on);
         else {
+            if(!control) continue;
             NSString *text = [((UITextField *)control).text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
             NSScanner *scanner = [NSScanner scannerWithString:text]; long long integer;
             if (![scanner scanLongLong:&integer] || !scanner.isAtEnd) { [self showError:[NSString stringWithFormat:@"%@: enter a whole number (%@).", row[@"title"], row[@"hint"]]]; return nil; }
@@ -222,7 +228,21 @@
     } else if ([kind isEqual:@"choice"]) {
         UIAlertController *sheet = [UIAlertController alertControllerWithTitle:row[@"title"] message:nil preferredStyle:UIAlertControllerStyleActionSheet];
         [row[@"names"] enumerateObjectsUsingBlock:^(NSString *name, NSUInteger i, BOOL *stop) {
-            [sheet addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) { [self.draft setValue:row[@"values"][i] forKeyPath:row[@"path"]]; [self.tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone]; }]];
+            [sheet addAction:[UIAlertAction actionWithTitle:name style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                if([row[@"path"] isEqual:@"scenario_workload.kind"]) {
+                    PerfConfig *form=[self validatedForm]; if(!form) return;
+                    self.config=form; [self resetDraft:form.profile];
+                }
+                [self.draft setValue:row[@"values"][i] forKeyPath:row[@"path"]];
+                if([row[@"path"] isEqual:@"scenario_workload.kind"]) {
+                    BOOL browsing=[@[@"browsing_v4",@"browsing_v5"] containsObject:row[@"values"][i]];
+                    self.draft[@"workload"][@"duration_seconds"]=browsing ? @180 : @60;
+                    self.draft[@"workload"][@"warmup_seconds"]=browsing ? @60 : @10;
+                    self.draft[@"workload"][@"light_rate_per_second"]=browsing ? @1 : @20;
+                    self.draft[@"workload"][@"medium_rate_per_second"]=browsing ? @50 : @80;
+                    self.draft[@"sdk_config"][@"FTSessionReplayConfig"][@"imagePrivacy"]=browsing ? @"FTImagePrivacyLevelMaskNone" : @"FTImagePrivacyLevelMaskAll";
+                    [self resetDraft:self.draft]; [self.tableView reloadData];
+                } else [self.tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone]; }]];
         }];
         [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]]; sheet.popoverPresentationController.sourceView = [tableView cellForRowAtIndexPath:indexPath]; [self presentViewController:sheet animated:YES completion:nil];
     }

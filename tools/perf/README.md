@@ -1,5 +1,30 @@
 # Shared performance runner
 
+The versioned [Android browsing profile](../../android/configs/native-browsing.json)
+and [iOS browsing profile](../../ios/configs/native-browsing.json) select the same
+scripted Light and 50 mixed samples/s Medium with identical business/UI cadence.
+Medium v5 replaces 1% of synthetic Actions with Errors at the default rate:
+2,970 Actions + 30 Errors/minute; Log/HTTP counts and sample rate are unchanged.
+Error input budgets contribute to workload achievement, independently of test
+execution failures. Historical v4 profiles retain their original input mix.
+Use the [Android workload guide](../../android/README.md#scripted-browsing-and-mixed-input-workloads)
+for budgets, baseline selection and fixed-size, distinct-pixel network images.
+The [iOS workload guide](../../ios/README.md#scripted-browsing-and-mixed-inputs)
+documents simulator fixture automation and manual/physical-device configuration.
+The workload kind maps through `extensions.android.scenario_workload.kind` or
+`extensions.ios.scenario_workload.kind`; the hosts record distinct implementation
+IDs with the common input plan ID `native-browsing-v5`. SDK event counts and
+performance overhead remain platform-specific.
+These images use the existing controlled workload fixture, not a new SDK intake
+endpoint or credential. Rate overrides unsupported by a script fail before device
+operations. Shared `scripted_budget_v1` assessment uses planned steps/duration and
+the minimum per-operation completion ratio; historical constant-rate assessment
+is unchanged. HTML/Word consume the same normalized budget/image evidence.
+For manual runs, `http_fixture.py --kind browsing_v4 --host <reachable-address>
+--port 8767 --output <ignored-run-dir>/http-workload.jsonl` serves the same
+4 KiB/16 KiB input contract. It accepts workload GETs only, caps connection
+workers at 16 and closes them on Ctrl-C. It is separate from the SDK intake URL.
+
 ## Selecting the report entry point
 
 Use maintained shared generators for current reports; treat saved HTML/DOCX as
@@ -1028,7 +1053,9 @@ HTTP body bytes per run and channel in the shared eight-section layout, while
 keeping the whole-round SDK upload total unavailable until completion and full
 transport coverage can be verified. Pass `--lang en` or `--lang zh` when
 generating this specialized report; the numeric JSON is language independent.
-See the [iOS external capture instructions](../../ios/README.md#external-mitmproxy-traffic-observation-for-real-uploads).
+Start and collect current iOS tests through the
+[unified runner workflow](../../ios/README.md#supported-workflows). Imported proxy
+captures remain optional companion evidence.
 
 ### SDK upload settlement and recovery
 

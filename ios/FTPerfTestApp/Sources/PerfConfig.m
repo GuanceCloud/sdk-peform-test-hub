@@ -24,6 +24,12 @@ static void Number(id value, double low, double high, BOOL integer, NSString *na
     @try {
         Check([dictionary isKindOfClass:NSDictionary.class], @"Configuration must be a JSON object");
         NSDictionary *defaults = [self defaultProfile];
+        // Older saved/v1 profiles retain their legacy workload explicitly.
+        if (!dictionary[@"scenario_workload"]) {
+            NSMutableDictionary *compatible = [dictionary mutableCopy];
+            compatible[@"scenario_workload"] = @{@"kind":@"legacy"}; dictionary = compatible;
+        }
+        Check([@[@{@"kind":@"legacy"}, @{@"kind":@"browsing_v4"}, @{@"kind":@"browsing_v5"}] containsObject:dictionary[@"scenario_workload"]], @"Unsupported workload kind");
         Check([dictionary[@"platform"] isEqual:@"ios"], @"Expected iOS profile");
         Check([dictionary[@"schema_version"] isEqual:@1], @"Unsupported profile schema");
         Check([NSSet setWithArray:dictionary.allKeys].count == [NSSet setWithArray:defaults.allKeys].count &&
@@ -37,6 +43,10 @@ static void Number(id value, double low, double high, BOOL integer, NSString *na
         Number(work[@"warmup_seconds"], 0, 60, YES, @"warmup_seconds");
         Number(work[@"cooldown_seconds"], 0, 120, YES, @"cooldown_seconds");
         Number(work[@"repetitions"], 1, 20, YES, @"repetitions");
+        if ([@[@"browsing_v4",@"browsing_v5"] containsObject:dictionary[@"scenario_workload"][@"kind"]]) {
+            Check([work[@"light_rate_per_second"] integerValue] == 1 && [work[@"medium_rate_per_second"] integerValue] >= 2, @"Browsing light reserves rate=1; medium must be at least 2");
+            Check([work[@"duration_seconds"] integerValue] % 60 == 0 && [@[@0,@60] containsObject:work[@"warmup_seconds"]], @"Browsing requires complete cycles and warmup 0 or 60");
+        }
         Check([work[@"allow_destructive"] isEqual:@NO], @"Destructive scenarios are not implemented");
         Check([work[@"scenarios"] isEqual:defaults[@"workload"][@"scenarios"]], @"Use baseline, sdk_light, sdk_medium");
         NSDictionary *modules = dictionary[@"modules"];
@@ -104,6 +114,7 @@ static void Number(id value, double low, double high, BOOL integer, NSString *na
         return nil;
     }
 }
+- (BOOL)browsing { return [@[@"browsing_v4",@"browsing_v5"] containsObject:self.profile[@"scenario_workload"][@"kind"]]; }
 - (BOOL)validateConnection:(NSError **)error {
     NSString *reason = nil;
     if (self.datakitURL.length && self.datawayURL.length) reason = @"Choose Datakit or Dataway, not both";

@@ -4,7 +4,8 @@ from measurement_contract import finite, duration_metrics, duration_statistics
 
 GAME_FIELDS = ('game_move_count', 'game_fire_count', 'game_hit_count', 'game_round_start_count', 'game_round_complete_count')
 
-EVENT_FIELDS = GAME_FIELDS + ('log_count', 'rum_action_count', 'rum_resource_count', 'rum_error_count',
+EVENT_FIELDS = GAME_FIELDS + ('business_action_count', 'synthetic_action_count', 'synthetic_error_count', 'network_image_displayed_count', 'schedule_late_count', 'schedule_delay_max_ms',
+                'log_count', 'rum_action_count', 'rum_resource_count', 'rum_error_count',
                 'http_success_count', 'http_failure_count', 'http_response_body_bytes',
                 'uploaded_count',
                 'sample_target_count', 'sample_attempted_count', 'sample_completed_count', 'sample_failed_count', 'sample_not_started_count', 'sample_backpressure_count', 'sample_inflight_count', 'sample_inflight_peak', 'max_inflight_samples', 'issued_rate_per_second', 'completed_rate_per_second', 'production_duration_ms', 'inflight_tail_duration_ms')
@@ -55,6 +56,10 @@ def extra_metrics(event, resources, rows, platform, minimum_coverage=0):
     count = event.get('value') if finite(event.get('value')) else event.get('sample_count')
     result['sample_count'] = count if finite(count) else None
     result.update(duration_metrics(event, platform))
+    for name, budget in (event.get('workload_budgets') or {}).items():
+        for field in ('planned', 'completed'):
+            value = budget.get(field) if isinstance(budget, dict) else None
+            if finite(value): result[f'budget_{name}_{field}'] = value
     result.update(observation_summary(rows))
     return result
 
@@ -133,7 +138,26 @@ def events_table(rows):
         ('log_count', 'Log', 1),
         ('rum_action_count', 'RUM action', 1), ('rum_resource_count', 'RUM resource', 1), ('rum_error_count', 'RUM error', 1)]
         + ([(key, label, 1) for key, label in zip(GAME_FIELDS, ['Game moves', 'Game shots', 'Game hits', 'Rounds started', 'Rounds completed'])]
-           if any(any(row.get(k) is not None for k in GAME_FIELDS) for row in rows) else []))
+           if any(any(row.get(k) is not None for k in GAME_FIELDS) for row in rows) else [])) + browsing_budget_table(rows)
+
+
+def browsing_budget_table(rows):
+    if not any(row.get('budget_steps_planned') is not None for row in rows):
+        return ''
+    budgets = [{'label': row['label'], 'operation': key,
+                'planned': row.get(f'budget_{key}_planned'), 'completed': row.get(f'budget_{key}_completed')}
+               for row in rows if row.get('budget_steps_planned') is not None
+               for key in ('steps', 'logs', 'actions', 'views', 'scrolls', 'http', 'images', 'errors')
+               if key != 'errors' or row.get('budget_errors_planned') is not None]
+    return ('<h4>Browsing workload budgets</h4><p class="muted">Business and synthetic inputs are separate from SDK uploads. '
+            'Light counts meaningful scripted steps, excluding idle time. Medium counts mixed samples across all producers; '
+            'its browsing requests replace mixed requests. Load achievement uses the lowest completion ratio across budgets '
+            'and duration-adjusted completed steps. Network image display does not prove Replay asset upload.</p>'
+            + grid(budgets, [('label', 'Scenario / load'), ('operation', 'Operation'), ('planned', 'Planned', 1), ('completed', 'Completed', 1)])
+            + grid(rows, [('label', 'Scenario / load'),
+                ('business_action_count', 'Business actions', 1), ('synthetic_action_count', 'Synthetic actions', 1),
+                ('network_image_displayed_count', 'Network images displayed', 1), ('schedule_late_count', 'Late slots skipped', 1),
+                ('schedule_delay_max_ms', 'Maximum scheduling delay ms', 1)]))
 
 
 

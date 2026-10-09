@@ -10,10 +10,65 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
 import zlib
+import struct
+import hashlib
 from pathlib import Path
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
+
+
+class BrowsingHTTPServer(ThreadingHTTPServer):
+    """Bound fixture connection workers and join them when the campaign ends."""
+    daemon_threads = False
+
+    def __init__(self, *args, **kwargs):
+        self.slots = threading.BoundedSemaphore(16)
+        super().__init__(*args, **kwargs)
+
+    def get_request(self):
+        request, address = super().get_request()
+        request.settimeout(5)
+        return request, address
+
+    def process_request(self, request, address):
+        self.slots.acquire()
+        try: super().process_request(request, address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try: super().process_request_thread(request, address)
+        finally: self.slots.release()
+
+
+def browsing_image(identity='fixture', phase='measured', cycle=0, variant=0, revision=2):
+    """Paired unique 128x64 pixels; v2 is an exact 16 KiB indexed PNG."""
+    if revision not in (1, 2):
+        raise ValueError('Unsupported browsing image revision')
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
+    seed = f'{identity}:{phase}:{cycle}:{variant}'.encode()
+    pixels = bytearray()
+    channels = 3 if revision == 1 else 1
+    for block in range(128 * 64 * channels // 32):
+        pixels.extend(hashlib.sha256(seed + struct.pack('>I', block)).digest())
+    rows = bytearray()
+    for y in range(64):
+        rows.append(0)
+        rows.extend(pixels[y * 128 * channels:(y + 1) * 128 * channels])
+    prefix = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 128, 64, 8, 2 if revision == 1 else 3, 0, 0, 0))
+    if revision == 2:
+        palette = bytes(channel for index in range(256)
+                        for channel in (index, index * 73 % 256, index * 151 % 256))
+        prefix += chunk(b'PLTE', palette)
+    prefix += chunk(b'IDAT', zlib.compress(bytes(rows)))
+    tail = chunk(b'IEND', b'')
+    padding = (32768 if revision == 1 else 16384) - len(prefix) - len(tail) - 12
+    if padding < 0:
+        raise ValueError('Browsing image exceeds its fixed body budget')
+    return prefix + chunk(b'npAD', b'x' * padding) + tail
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -21,6 +76,7 @@ class Fixture(BaseHTTPRequestHandler):
     lock = threading.Lock()
     output = None
     body = b'x' * 512
+    browsing = False
 
     def log_message(self, format, *args):
         pass
@@ -31,10 +87,11 @@ class Fixture(BaseHTTPRequestHandler):
             with self.output.open('a') as stream:
                 stream.write(json.dumps(row, sort_keys=True)+'\n')
 
-    def reply(self, status, body):
+    def reply(self, status, body, content_type=None):
         self.send_response(status)
         self.send_header('Content-Length', str(len(body)))
-        self.send_header('Content-Type', 'application/json' if self.command == 'POST' else 'application/octet-stream')
+        self.send_header('Content-Type', content_type or ('application/json' if self.command == 'POST' else 'application/octet-stream'))
+        self.send_header('Cache-Control', 'no-store')
         self.end_headers()
         self.wfile.write(body)
 
@@ -42,9 +99,25 @@ class Fixture(BaseHTTPRequestHandler):
         if urlsplit(self.path).path != '/workload':
             self.reply(404, b'not found')
             return
-        self.record({'kind': 'workload', 'response_bytes': len(self.body),
+        query = parse_qs(urlsplit(self.path).query)
+        image = query.get('image', [None])[0]
+        if image is not None and (not self.browsing or image not in ('0', '1')):
+            self.reply(400, b'unsupported image fixture')
+            return
+        body = self.body
+        if image is not None:
+            identity = query.get('identity', [''])[0]
+            phase = query.get('phase', [''])[0]
+            cycle = query.get('cycle', [''])[0]
+            if (not re.fullmatch(r'[A-Za-z0-9._-]{1,160}', identity)
+                    or phase not in ('warmup', 'measured') or not re.fullmatch(r'[0-9]{1,4}', cycle)):
+                self.reply(400, b'invalid image identity')
+                return
+            body = browsing_image(identity, phase, int(cycle), int(image), self.image_revision)
+        self.record({'kind': 'workload', 'response_bytes': len(body), 'network_image': image is not None,
+                     **({'content_sha256': hashlib.sha256(body).hexdigest()} if image is not None else {}),
                      'trace_header_present': any(key.lower() in ('x-datadog-trace-id', 'traceparent', 'x-b3-traceid') for key in self.headers)})
-        self.reply(200, self.body)
+        self.reply(200, body, 'image/png' if image is not None else None)
 
     max_body_bytes = 16 * 1024 * 1024
 
@@ -147,7 +220,7 @@ class Fixture(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def workload_fixture(output):
+def workload_fixture(output, kind='legacy', *, host='127.0.0.1', port=0):
     """Serve fixed workload bytes only; never replace the user's SDK endpoint."""
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -156,12 +229,22 @@ def workload_fixture(output):
             self.close_connection = True
             self.reply(405, b'workload only')
     WorkloadFixture.output = output
-    server = ThreadingHTTPServer(('127.0.0.1', 0), WorkloadFixture)
+    if kind not in ('legacy', 'browsing_v1', 'browsing_v2', 'browsing_v3', 'browsing_v4'):
+        raise ValueError('Unsupported workload fixture')
+    if kind in ('browsing_v1', 'browsing_v2', 'browsing_v3', 'browsing_v4'):
+        WorkloadFixture.body = b'x' * (4096 if kind in ('browsing_v3', 'browsing_v4') else 32768)
+        WorkloadFixture.browsing = True
+        WorkloadFixture.image_revision = 1 if kind == 'browsing_v1' else 2
+    server_type = BrowsingHTTPServer if WorkloadFixture.browsing else ThreadingHTTPServer
+    server = server_type((host, port), WorkloadFixture)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield {'FT_PERF_HTTP_URL': f'http://127.0.0.1:{server.server_port}/workload',
-               'FT_PERF_HTTP_WORKLOAD_ID': 'local-fixed-512-v1'}
+        yield {'FT_PERF_HTTP_URL': f'http://{host}:{server.server_port}/workload',
+               'FT_PERF_HTTP_WORKLOAD_ID': {'browsing_v1': 'local-browsing-32k-images-v1',
+                                            'browsing_v2': 'local-browsing-32k-16k-images-v2',
+                                            'browsing_v3': 'local-browsing-4k-16k-images-v3',
+                                            'browsing_v4': 'local-browsing-4k-16k-images-v4'}.get(kind, 'local-fixed-512-v1')}
     finally:
         server.shutdown()
         server.server_close()
@@ -171,12 +254,28 @@ def workload_fixture(output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8767)
+    parser.add_argument('--host', default='127.0.0.1')
+    parser.add_argument('--kind', choices=('legacy', 'browsing_v4'), default='legacy')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    if args.kind == 'browsing_v4':
+        try:
+            with workload_fixture(args.output, args.kind, host=args.host, port=args.port) as environment:
+                print(json.dumps(environment), flush=True)
+                threading.Event().wait()
+        except KeyboardInterrupt:
+            pass
+        return
     Fixture.output = args.output
-    print(f'HTTP fixture listening on 127.0.0.1:{args.port}; 512-byte /workload', flush=True)
-    ThreadingHTTPServer(('127.0.0.1', args.port), Fixture).serve_forever()
+    print(f'HTTP fixture listening on {args.host}:{args.port}; 512-byte /workload', flush=True)
+    server = ThreadingHTTPServer((args.host, args.port), Fixture)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
 
 
 if __name__ == '__main__':

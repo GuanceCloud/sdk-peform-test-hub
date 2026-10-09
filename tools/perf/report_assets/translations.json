@@ -815,5 +815,14 @@
   "Observed callback FPS": "实测回调 FPS",
   "Last observed window": "最后观察窗口",
   "Time since first measured frame sample (s)": "各轮首个测量帧样本后的时间（秒）",
-  "Cocos update callbacks and scene operations supplement the native collectors. Callback FPS is not GPU or display presentation FPS. Replay comparisons use the recorded same-load no-Replay control; they are configuration differences unless independent switching is verified.": "Cocos 更新回调和场景操作补充原生采集指标。回调 FPS 不等于 GPU 或屏幕呈现帧率。Replay 对比使用记录的同负载关闭 Replay 对照；未验证独立开关时属于配置差异。"
+  "Cocos update callbacks and scene operations supplement the native collectors. Callback FPS is not GPU or display presentation FPS. Replay comparisons use the recorded same-load no-Replay control; they are configuration differences unless independent switching is verified.": "Cocos 更新回调和场景操作补充原生采集指标。回调 FPS 不等于 GPU 或屏幕呈现帧率。Replay 对比使用记录的同负载关闭 Replay 对照；未验证独立开关时属于配置差异。",
+  "Browsing workload budgets": "浏览场景负载预算",
+  "Operation": "操作",
+  "Business actions": "业务 Action",
+  "Synthetic actions": "合成 Action",
+  "Network images displayed": "网络图片显示",
+  "Late slots skipped": "过期调度跳过",
+  "Maximum scheduling delay ms": "最大调度延迟 ms",
+  "Scripted achievement is the lowest operation-budget completion and duration-adjusted step ratio. Image display does not prove Replay upload.": "脚本负载达成取各项预算完成比例与计入尾部时间的步骤速率比例中的最低值。图片显示不能证明 Replay 上传。",
+  "Business and synthetic inputs are separate from SDK uploads. Light counts meaningful scripted steps, excluding idle time. Medium counts mixed samples across all producers; its browsing requests replace mixed requests. Load achievement uses the lowest completion ratio across budgets and duration-adjusted completed steps. Network image display does not prove Replay asset upload.": "业务与合成输入和 SDK 上传分别统计。Light 仅统计有业务内容的脚本步骤，不计空闲时间。Medium 按所有生产线程合计统计混合输入，浏览请求替换混合请求。负载达成取各项预算完成比例与计入尾部时间的步骤速率比例中的最低值。网络图片显示不能证明 Replay 图片上传。"
 }

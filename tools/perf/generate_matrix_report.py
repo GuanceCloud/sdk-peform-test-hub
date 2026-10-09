@@ -28,11 +28,11 @@ from sdk_traffic import traffic_record, render_matrix_report as sdk_traffic_matr
 from measurement_contract import (GENERATOR_VERSION, contract, duration_statistics,
                                   duration_metrics, report_identity, status_dimensions, workload_validity_reasons)
 
-from report_details import extra_metrics, event_cache_evidence, grid, disk_table, network_table
+from report_details import extra_metrics, event_cache_evidence, grid, disk_table, network_table, browsing_budget_table
 from report_sections import SECTIONS, assemble_sections
 from report_review_context import attach_review_context, review_html
 from portable_report_core import repeated_metrics, paired_deltas, report_status, report_assessment, selected_acceptance_input, workload_throughput
-from default_acceptance import resolve_default_acceptance, select_acceptance_policy
+from default_acceptance import resolve_default_acceptance, select_acceptance_policy, metric_definition
 from sdk_inner_log import SIGNAL_KEYS, count_log_signals
 from compatibility_evidence import collect_compatibility, compatibility_html
 
@@ -224,9 +224,10 @@ def run_statistics(data):
                                              if field.startswith('peak_') or field == 'raw_interval_max'}
                                          for key in ('cpu_process_pct_total', 'cpu_process_pct_single_core')},
             'resource_phases': summarize_resource_phases(data['resource_samples']),
-            'throughput_provenance': {key: throughput[key] for key in
+            'throughput_provenance': {key: throughput.get(key) for key in
                                       ('count_source', 'rate_availability_reason',
-                                       'ratio_availability_reason')},
+                                       'ratio_availability_reason', 'target_rate_per_second',
+                                       'load_basis', 'budget_ratios', 'budget_availability_reason')},
             'frame_sources': frames['sources'],
             'resource_coverage_ms': {key: value['coverage_ms'] for key, value in resources.items()},
             'metric_coverage_ms': metric_coverage}
@@ -334,7 +335,7 @@ def acceptance_evidence(profile, summaries, run_rows, records):
             metric_id = rule.get('metric_id') if isinstance(rule, dict) else None
             if not isinstance(metric_id, str):
                 continue
-            definition = catalog.get(metric_id)
+            definition = metric_definition(metric_id, group['conditions'])
             contract_versions = [contract(records[row['run_id']]['data']['run']).get('version') for row in members]
             if not definition or platform not in definition['platforms'] or not contract_versions or any(version != 1 for version in contract_versions):
                 definition = {}
@@ -460,6 +461,7 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
         row = {'run_id': identifier, 'group_id': group_id, 'metrics': stats['metrics'],
                'sdk_event_cache_evidence': stats['sdk_event_cache_evidence'],
                'uploaded_events': data.get('uploaded_events', {}),
+               'network_images': data.get('network-images', []),
                'throughput_provenance': stats['throughput_provenance'],
                'resource_coverage_ms': stats['resource_coverage_ms'],
                'resource_phases': stats['resource_phases'],
@@ -584,10 +586,20 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
     return attach_review_context(result, review_context)
 
 
+def workload_target(condition):
+    definition = condition.get('workload_definition') or {}
+    count, duration = definition.get('planned_sample_count'), definition.get('planned_duration_ms')
+    if definition.get('implementation_id') in ('android-native-browsing-v1', 'android-native-browsing-v2', 'android-native-browsing-v3', 'android-native-browsing-v4', 'ios-native-browsing-v4', 'android-native-browsing-v5', 'ios-native-browsing-v5'):
+        return count * 1000 / duration if numeric(count) and numeric(duration) and duration > 0 else None
+    return (condition.get('config') or {}).get('rate_per_second')
+
+
 def condition_label(condition):
     config = condition.get('config') or {}
     engine = condition.get('requested_engine') or {}
-    label = f"{condition.get('platform')} / {condition.get('scenario')} / {config.get('rate_per_second', '?')} samples/s"
+    label = f"{condition.get('platform')} / {condition.get('scenario')} / {workload_target(condition)} samples/s"
+    if (condition.get('workload_definition') or {}).get('implementation_id') in ('android-native-browsing-v1', 'android-native-browsing-v2', 'android-native-browsing-v3', 'android-native-browsing-v4', 'ios-native-browsing-v4', 'android-native-browsing-v5', 'ios-native-browsing-v5'):
+        label += ' / scripted browsing' if condition['workload_definition'].get('tier') == 'light' else ' / mixed inputs with matched browsing'
     if condition.get('platform') == 'cocos':
         replay = (condition.get('sdk_config') or {}).get('replay') or {}
         state = 'on' if condition.get('replay_enabled') is True and condition.get('scenario') != 'baseline' else 'off' if condition.get('replay_enabled') is False or condition.get('scenario') == 'baseline' else 'unrecorded'
@@ -938,7 +950,7 @@ def _render(summary, paths=(), lang="en"):
                     if identifier in evidence and evidence[identifier]['run'].get('matrix_case_id')]
         overview.append({'id': chart_case_label(index, condition), 'condition': condition_label(condition),
                          'source_case_ids': ', '.join(case_ids) or None,
-                         'rate': config.get('rate_per_second'), 'threads': config.get('thread_count'),
+                         'rate': workload_target(condition), 'threads': config.get('thread_count'),
                          'measured_seconds': config.get('duration_seconds'),
                          'warmup_seconds': config.get('warmup_seconds'),
                          'replay': replay_state(condition), 'runs': group['valid_repetitions'],
@@ -984,7 +996,7 @@ def _render(summary, paths=(), lang="en"):
     overview_rows = [{**group['metrics'], 'label': chart_case_label(index, group['conditions']),
                       'uploaded_events': [row.get('uploaded_events', {}) for row in summary['runs']
                                           if row['group_id'] == group['group_id']],
-                      'target': (group['conditions'].get('config') or {}).get('rate_per_second'),
+                      'target': workload_target(group['conditions']),
                       'runs': group['valid_repetitions']} for index, group in enumerate(summary['groups'], 1)]
     traffic_labels = {}
     for index, group in enumerate(summary['groups'], 1):
@@ -1040,7 +1052,7 @@ def _render(summary, paths=(), lang="en"):
     for labels, selected, heading in comparison_panels:
         metrics = [{key: value.get('median') for key, value in group['metrics'].items()} if group else {}
                    for group in selected]
-        targets = [(group['conditions'].get('config') or {}).get('rate_per_second') if group else None
+        targets = [workload_target(group['conditions']) if group else None
                    for group in selected]
         scenarios = [group['conditions'].get('scenario') if group else label.split(' ', 1)[-1]
                      for label, group in zip(labels, selected)]
@@ -1115,6 +1127,7 @@ def _render(summary, paths=(), lang="en"):
                                    [('case', 'Case'), ('run_id', 'Source run')]),
                              frame_comparison_timelines(runs)]
     sections = groups['correctness']
+    sections.append(browsing_budget_table(overview_rows))
     for item in completed_traffic:
         notes = evidence_presentation({'upload_settlement': item.get('upload_settlement')}, lang)['notes']
         if notes:

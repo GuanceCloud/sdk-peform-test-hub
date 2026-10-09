@@ -150,13 +150,14 @@ bytes at completion and retain omitted records, incomplete-session flags and
 unknown counters. Do not use last-observed diagnostic backlog counters as a
 fresh queue-empty decision.
 
-The baseline instrumentation policy is OS-specific and applies to native and
-Cocos hosts alike: Android enables Diagnostics even for SDK-off; iOS skips
-Diagnostics for SDK-off and exports `status=not_required`. All SDK business
-modules remain uninitialized in a valid baseline. The iOS SDK-on delta includes
-extra diagnostics collection overhead, while Android baseline has that collector
-active. Record this distinction before interpreting costs; neither cross-OS
-absolute comparisons nor an unqualified pure-SDK cost claim follow from it.
+Current native Android and native iOS enable Diagnostics for SDK-off baselines
+and SDK-on runs. All SDK business modules remain uninitialized in a valid
+baseline. Fixed collection costs may partly cancel in matched native pairs,
+while activity-dependent costs remain. Historical native/framework exports with
+`status=not_required` retain their recorded policy; inspect actual activation and
+collector identity for each run rather than relabeling earlier evidence. Neither
+cross-OS absolute observations nor an unqualified pure-SDK cost claim follows
+from matching an activation flag.
 
 Stop a test path after five consecutive identical error signatures and preserve
 its attempts/logs. Existing operations may stop on the first failure; this bound

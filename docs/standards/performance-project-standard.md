@@ -105,6 +105,22 @@ must not silently change duration, rate, or repetitions. Frameworks supporting o
 one producer must explicitly select 1 in their profiles and reject a request for 2.
 Do not reinterpret threads as tasks or per-thread rates, or silently reduce them.
 
+Versioned scripted workloads may explicitly declare rate inputs unsupported.
+The Android and iOS native `browsing_v4`/`browsing_v5` profiles reserve the legacy light value
+`1` only for tier selection; it does not mean one completed business step per second. Reject
+explicit `--light-rate` overrides before device operations. Its measured plan
+contains 30 meaningful steps per 60-second cycle, each with one HTTP request;
+two requests load images in place of ordinary response bodies. Idle ticks are not samples.
+Record the plan count, duration, budget and actual completion. Medium retains
+the common total mixed-samples/second meaning, defaulting to 50 in that profile.
+Medium v5 replaces synthetic Actions with safe Error inputs at up to 1% of
+mixed slots (30 Errors/minute at 50 samples/s); business Actions remain intact.
+Record an Error budget, including zero for Light. Error inputs are distinct from
+execution failures. SDK wire bytes are not guaranteed equal across event types.
+Keep historical v4 definitions unchanged and reject mismatched baseline revisions.
+Reports derive scripted target rates from the versioned plan, never the reserved
+legacy light value. Baselines select the same script and tier as their SDK run.
+
 ### 3.2 Precedence and Mapping
 
 - Common field precedence: explicit CLI > explicit profile > shared defaults.
@@ -456,6 +472,13 @@ Automatic assessment is limited to two independent questions:
   configured target must reach at least 95%. Use completed counts, never issued
   or legacy attempted-count fallback. Report pass, fail or inconclusive from the
   independent repeat range; a range crossing the bound needs more evidence.
+  For `scripted_budget_v1`, also require planned/completed counts for business
+  steps, logs, actions, views, scrolling, HTTP and displayed network images.
+  Derive the target from planned steps / planned duration; assess the minimum
+  of duration-adjusted completed-step achievement and each nonempty budget's
+  completion ratio. Missing or inconsistent budgets are inconclusive. Reading
+  time does not create successful samples. Use the same shared calculation in
+  HTML and Word; these semantics do not change historical rate workloads.
 - **Report evidence validity:** require completed usable workloads, recorded
   execution provenance, matching targets, the declared upload settlement policy,
   independent analytical baseline pairs where comparisons are reported, and

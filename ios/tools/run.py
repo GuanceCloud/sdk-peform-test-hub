@@ -244,6 +244,19 @@ def main(argv=None):
         if args.target == 'simulator':
             args.device = args.device or 'booted'
             args.app = args.app or DEFAULT_SIMULATOR_APP
+        if (profile.get('scenario_workload', {}).get('kind') in ('browsing_v4', 'browsing_v5')
+                and args.mode == 'single' and not args.plan_only):
+            if args.target == 'simulator':
+                from http_fixture import workload_fixture
+                from simulator_runner import validate_app, resolve_device, device_lock, run_case
+                validate_app(args.app); args.device = resolve_device(args.device)
+                args.output.mkdir(parents=True, exist_ok=True)
+                with device_lock(args.device):
+                    with workload_fixture(args.output / 'http-workload.jsonl', 'browsing_v4') as fixture:
+                        return run_case(args, profile, source_environment={**os.environ, **fixture})
+            if (not os.environ.get('FT_PERF_HTTP_URL') or
+                    os.environ.get('FT_PERF_HTTP_WORKLOAD_ID') != 'local-browsing-4k-16k-images-v4'):
+                raise ValueError('Physical browsing requires an explicit reachable v4 fixture endpoint and workload identity')
         return executor(args)(args, profile)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
         p.error(str(error))

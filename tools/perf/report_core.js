@@ -522,7 +522,35 @@ var FTPerfReportCore = (function () {
         ? count * 1000 / duration : null;
       if (!finite(rate)) rate = null;
       var target = item.target_rate_per_second;
+      var budgetRatios = {}, budgetReason = null;
+      if (event.load_basis === 'scripted_budget_v1') {
+        var budgets = event.workload_budgets;
+        var keys = ['steps', 'logs', 'actions', 'views', 'scrolls', 'http', 'images'];
+        var errorMix = /^(android|ios)-native-browsing-v5$/.test(event.workload_revision);
+        if (errorMix) keys.push('errors');
+        if (!budgets || typeof budgets !== 'object' || Array.isArray(budgets) ||
+            !finite(event.planned_duration_ms) || event.planned_duration_ms <= 0 ||
+            source !== 'sample_completed_count') {
+          budgetReason = 'Scripted workload budget or completed count unavailable';
+        } else {
+          keys.forEach(function (key) {
+            var fact = budgets[key];
+            if (!fact || !Number.isInteger(fact.planned) || fact.planned < (key === 'errors' ? 0 : 1) ||
+                !Number.isInteger(fact.completed) || fact.completed < 0 || fact.completed > fact.planned) {
+              budgetReason = 'Invalid or missing scripted workload budget: ' + key;
+            } else budgetRatios[key] = fact.planned > 0 ? fact.completed / fact.planned : 1;
+          });
+          if (!budgets.steps || budgets.steps.planned !== event.sample_target_count ||
+              budgets.steps.completed !== count || budgets.steps.planned <= 0)
+            budgetReason = 'Scripted step budget disagrees with scheduler counts';
+          target = !budgetReason ? budgets.steps.planned * 1000 / event.planned_duration_ms : null;
+        }
+      }
       var ratio = rate !== null && finite(target) && target > 0 ? rate / target : null;
+      if (event.load_basis === 'scripted_budget_v1') {
+        if (budgetReason) ratio = null;
+        else if (ratio !== null) Object.keys(budgetRatios).forEach(function (key) { ratio = Math.min(ratio, budgetRatios[key]); });
+      }
       if (!finite(ratio)) ratio = null;
       result[caseID] = {
         actual_rate_per_second: rate,
@@ -531,9 +559,15 @@ var FTPerfReportCore = (function () {
         rate_availability_reason: rate !== null ? null :
           (count === null ? 'Completed or legacy attempted sample count unavailable' :
             'Measured workload duration unavailable'),
-        ratio_availability_reason: ratio !== null ? null :
-          (rate === null ? 'Actual workload rate unavailable' : 'Target workload rate unavailable')
+        ratio_availability_reason: budgetReason || (ratio !== null ? null :
+          (rate === null ? 'Actual workload rate unavailable' : 'Target workload rate unavailable'))
       };
+      if (event.load_basis === 'scripted_budget_v1') {
+        result[caseID].target_rate_per_second = target;
+        result[caseID].load_basis = event.load_basis;
+        result[caseID].budget_ratios = budgetRatios;
+        result[caseID].budget_availability_reason = budgetReason;
+      }
     });
     return result;
   }

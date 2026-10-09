@@ -5,6 +5,7 @@
 @property(nonatomic, readonly) NSDictionary *workload;
 @property(nonatomic, readonly) NSDictionary *modules;
 @property(nonatomic, readonly) NSDictionary *sdk;
+@property(nonatomic, readonly) BOOL browsing;
 @property(nonatomic, copy) NSString *datakitURL;
 @property(nonatomic, copy) NSString *datawayURL;
 @property(nonatomic, copy) NSString *clientToken;

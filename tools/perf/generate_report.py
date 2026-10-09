@@ -123,7 +123,8 @@ def redact(value):
             # Measured body byte counts and presence booleans are useful evidence.
             measured = key in METRICS or any(key == metric + suffix for metric in METRICS
                                            for suffix in ('_avg', '_max', '_coverage_ms', '_sample_count', '_delta', '_relative_pct', '_avg_delta', '_max_delta'))
-            result[key] = '[redacted]' if private and not measured and not key.endswith(('_present', '_bytes')) else redact(item)
+            image_uniqueness = key == 'unique_body' and type(item) is bool
+            result[key] = '[redacted]' if private and not measured and not image_uniqueness and not key.endswith(('_present', '_bytes')) else redact(item)
         return result
     if isinstance(value, list):
         return [redact(item) for item in value]
@@ -192,7 +193,7 @@ def load_run(path):
             device['simulator_source_artifact'] = '../../launch.json'
             normalization_sources.append('../../launch.json')
     artifact_rows = {name: read_lines(path / (name + '.jsonl')) for name in
-                     ('stress', 'resource_samples', 'frame_samples', 'replay_samples', 'compatibility')}
+                     ('stress', 'resource_samples', 'frame_samples', 'replay_samples', 'compatibility', 'network-images')}
     for name, rows in artifact_rows.items():
         if any(row.get('run_id') != run['run_id'] for row in rows):
             raise ValueError(f'{name}: rows from another run are not comparable')

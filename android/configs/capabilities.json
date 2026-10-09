@@ -20,7 +20,15 @@
         "min": 1,
         "max": 8
       },
-      "comparison_isolation": "settled_preserved_process_v1"
+      "comparison_isolation": "settled_preserved_process_v1",
+      "workloads": ["legacy", "browsing_v4", "browsing_v5"],
+      "browsing_workload": {
+        "execution_modes": ["single", "compare"],
+        "light_rate_override": false,
+        "medium_rate_scope": "total_mixed_samples_across_producers",
+        "network_images": "paired_unique_pixels_fixed_16k_png",
+        "physical_device_evidence": "pending"
+      }
     }
   },
   "sdk": {

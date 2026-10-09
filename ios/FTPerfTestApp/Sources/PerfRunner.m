@@ -5,6 +5,7 @@
 #import "PerfLoadScheduler.h"
 #import "PerfSystemMetrics.h"
 #import "PerfSDKDiagnostics.h"
+#import "PerfBrowsingWorkload.h"
 #import <sys/utsname.h>
 #import <TargetConditionals.h>
 #import <CommonCrypto/CommonDigest.h>
@@ -33,6 +34,27 @@ static id PerfBuildIdentity(void) {
     NSMutableString *identity = [NSMutableString stringWithString:@"sha256:"];
     for (NSUInteger i = 0; i < sizeof(digest); i++) [identity appendFormat:@"%02x", digest[i]];
     return identity;
+}
+
+static NSString *PerfSHA256(NSData *data) {
+    if(!data) return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(data.bytes,(CC_LONG)data.length,digest);
+    NSMutableString *hash=[NSMutableString new];
+    for(NSUInteger i=0;i<sizeof(digest);i++) [hash appendFormat:@"%02x",digest[i]];
+    return hash;
+}
+static NSString *PerfImagePixels(UIImage *image) {
+    CGImageRef cg=image.CGImage;
+    if(!cg || CGImageGetWidth(cg)!=128 || CGImageGetHeight(cg)!=64) return nil;
+    NSMutableData *rgba=[NSMutableData dataWithLength:128*64*4];
+    CGColorSpaceRef color=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef context=CGBitmapContextCreate(rgba.mutableBytes,128,64,8,128*4,color,kCGImageAlphaPremultipliedLast|kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(color); if(!context) return nil;
+    CGContextDrawImage(context,CGRectMake(0,0,128,64),cg); CGContextRelease(context);
+    NSMutableData *argb=[NSMutableData dataWithLength:rgba.length];
+    const uint8_t *in=rgba.bytes; uint8_t *out=argb.mutableBytes;
+    for(NSUInteger i=0;i<rgba.length;i+=4) { out[i]=in[i+3]; out[i+1]=in[i]; out[i+2]=in[i+1]; out[i+3]=in[i+2]; }
+    return PerfSHA256(argb);
 }
 
 @interface PerfRunner ()
@@ -67,6 +89,10 @@ static id PerfBuildIdentity(void) {
 @property NSTimer *recoveryTimer;
 @property NSString *recoveryAttempt;
 @property BOOL recoveringUploads;
+@property BOOL browsingMedium;
+@property PerfBrowsingWorkload *browsingPlan;
+@property NSUInteger inputLogs, inputActions, inputErrors, businessActions, views, scrolls, images;
+@property NSMutableSet *imageBodyHashes, *imagePixelHashes;
 @end
 @implementation PerfRunner
 - (void)notify:(NSString *)message { dispatch_async(dispatch_get_main_queue(), ^{ if (self.progress) self.progress(message); }); }
@@ -85,6 +111,10 @@ static id PerfBuildIdentity(void) {
     if (![@[@"baseline", @"sdk_light", @"sdk_medium"] containsObject:scenario]) { [self notify:@"Invalid scenario"]; return; }
     NSError *connectionError;
     if (![config validateConnection:&connectionError]) { [self notify:connectionError.localizedDescription]; return; }
+    if(config.browsing && [scenario isEqual:@"baseline"] && baselineRate!=1 && baselineRate!=[config.workload[@"medium_rate_per_second"] integerValue]) {
+        [self notify:@"Browsing baseline must select Light (1) or the configured Medium rate"]; return;
+    }
+    if(config.browsing && !self.browsingStep) { [self notify:@"Browsing requires a visible native workload scene"]; return; }
     // A shutdown cannot undo SDK hooks or prove all asynchronous work ended.
     // The host verifies the previous upload boundary before replacing a process.
     // Preserved storage supports exploratory runs, never clean-cache claims.
@@ -112,6 +142,9 @@ static id PerfBuildIdentity(void) {
     struct utsname system; uname(&system);
     NSInteger rate = [scenario isEqual:@"sdk_medium"] ? [config.workload[@"medium_rate_per_second"] integerValue] : [config.workload[@"light_rate_per_second"] integerValue];
     if ([scenario isEqual:@"baseline"] && baselineRate > 0) rate = baselineRate;
+    self.browsingMedium=[scenario isEqual:@"sdk_medium"] || ([scenario isEqual:@"baseline"] && rate==[config.workload[@"medium_rate_per_second"] integerValue]);
+    self.imageBodyHashes=[NSMutableSet new]; self.imagePixelHashes=[NSMutableSet new];
+    if(config.browsing) self.browsingPlan=[[PerfBrowsingWorkload alloc] initWithSeconds:[config.workload[@"duration_seconds"] unsignedIntegerValue] medium:self.browsingMedium rate:[config.workload[@"medium_rate_per_second"] unsignedIntegerValue] errors:[config.profile[@"scenario_workload"][@"kind"] isEqual:@"browsing_v5"]];
     UIDevice.currentDevice.batteryMonitoringEnabled = YES;
 #if DEBUG
     NSString *buildType = @"debug";
@@ -131,6 +164,19 @@ static id PerfBuildIdentity(void) {
         @"resource_operation":@"manual_start_finish_urlsession_when_sdk_on",
         @"error_operation":@"manual_rum_error_after_http_completion_when_index_multiple_of_50",
         @"phase_policy":@"separate_warmup_and_measured"};
+    if(config.browsing) {
+        workloadDefinition=@{@"schema_version":@1,@"implementation_id":self.browsingPlan.identity,@"input_plan_id":self.browsingPlan.mixedErrors ? @"native-browsing-v5" : @"native-browsing-v4",
+            @"tier":self.browsingMedium ? @"medium" : @"light",@"sample_unit":@"planned_business_step",
+            @"target_rate_scope":self.browsingMedium ? @"total_mixed_samples_across_producers" : @"fixed_script_budget",
+            @"scheduler":PerfBrowsingWorkload.scheduler,@"producer_threads":config.workload[@"thread_count"],@"max_inflight_samples":@256,
+            @"planned_sample_count":@(self.browsingPlan.count),@"planned_duration_ms":@([config.workload[@"duration_seconds"] doubleValue]*1000),
+            @"http_fixture_id":workloadID ?: @"unverified",@"http_method":@"GET",@"http_request_body_bytes":@0,@"http_timeout_ms":@5000,
+            @"http_response_body_bytes":@4096,@"image_response_body_bytes":@16384,@"log_payload_bytes":@256,
+            @"image_width":@128,@"image_height":@64,@"image_identity":@"paired_run_phase_cycle_page",@"sdk_error_index_modulus":self.browsingPlan.mixedErrors && self.browsingMedium ? @100 : NSNull.null,
+            @"log_operation":@"manual_256_byte_message_when_sdk_on",@"action_operation":@"business_and_synthetic_when_sdk_on",
+            @"resource_operation":@"manual_urlsession_when_sdk_on",@"error_operation":self.browsingPlan.mixedErrors ? @"replace_synthetic_action_every_100_samples_preserve_business_actions" : @"no_synthetic_errors",
+            @"phase_policy":@"separate_warmup_and_measured"};
+    }
     self.metadata = [@{@"schema_version":@3, @"run_id":runID, @"platform":@"ios", @"native_platform":@"ios", @"scenario":scenario,
         @"start_time_ms":PerfWallTime(), @"package":NSBundle.mainBundle.bundleIdentifier, @"sdk_version":PerfSDKDiagnostics.SDKVersion,
         @"session_replay_version":PerfSDKDiagnostics.SDKVersion, @"diagnostics_version":PerfSDKDiagnostics.SDKVersion, @"requested_config":config.redacted,
@@ -162,6 +208,11 @@ static id PerfBuildIdentity(void) {
         @"throughput_window":@"measured_including_inflight_completion",
         @"warmup_seconds":config.workload[@"warmup_seconds"], @"drain_seconds":@120, @"drain_policy":@"queue_empty",
         @"workload_revision":@"ios-native-async-v2", @"max_inflight_samples":@256, @"http_fixture":workloadID ?: @"unverified"};
+    if(config.browsing) {
+        NSMutableDictionary *contract=[self.metadata[@"measurement_contract"] mutableCopy];
+        contract[@"scheduler"]=PerfBrowsingWorkload.scheduler; contract[@"workload_revision"]=self.browsingPlan.identity;
+        contract[@"sample_unit"]=@"planned_business_step"; self.metadata[@"measurement_contract"]=contract;
+    }
     self.metadata[@"isolation_evidence"] = @{@"version":@1, @"process_id":@(NSProcessInfo.processInfo.processIdentifier),
         @"launch_id":NSProcessInfo.processInfo.environment[@"FT_PERF_LAUNCH_ID"] ?: NSNull.null,
         @"sdk_initialized_before_run":@NO, @"sdk_database_bytes_before_init":databaseBytes,
@@ -195,7 +246,7 @@ static id PerfBuildIdentity(void) {
             self.hasStartedSDK = YES; [self.adapter start:config];
             self.metadata[@"effective_config"] = self.adapter.effective;
             [self compat:@"sdk.init" status:@"passed" reason:@"Public initialization returned; ingestion not inferred"];
-            if ([config.modules[@"rum"] boolValue]) [self.adapter startView:scenario runID:runID];
+            if (!config.browsing && [config.modules[@"rum"] boolValue]) [self.adapter startView:scenario runID:runID];
         } else { self.metadata[@"effective_config"] = @{@"sdk_initialized":@NO}; [self compat:@"sdk.init" status:@"skipped" reason:@"Clean SDK-off baseline"]; }
     } @catch (NSException *exception) {
         [self compat:@"sdk.init" status:@"failed" reason:exception.name];
@@ -259,6 +310,7 @@ static id PerfBuildIdentity(void) {
 }
 - (void)resetCounters {
     @synchronized (self) { self.generated = self.errors = self.logs = self.actions = self.resources = self.rumErrors = self.httpSuccess = self.httpFailures = self.httpBytes = self.traceHeaderRequests = 0;
+        self.inputLogs=self.inputActions=self.inputErrors=self.businessActions=self.views=self.scrolls=self.images=0;
         self.completedSamples = self.failedSamples = 0; self.sampleDuration = [PerfDurationStats new]; self.sdkDuration = [PerfDurationStats new]; self.httpDuration = [PerfDurationStats new]; }
 }
 - (NSDictionary *)event:(NSString *)phase rate:(NSInteger)rate elapsed:(double)elapsed {
@@ -291,11 +343,35 @@ static id PerfBuildIdentity(void) {
             event[@"sdk_traffic_window"] = @{@"start":self.trafficPhaseStart, @"end":self.diagnostics.snapshot};
         }
         event[@"api_quantile_method"] = @"log histogram upper edge, <=5% bin width; excludes HTTP wait";
+        if(self.config.browsing) {
+            event[@"load_basis"]=@"scripted_budget_v1"; event[@"workload_revision"]=self.browsingPlan.identity;
+            event[@"planned_duration_ms"]=@(self.browsingPlan.seconds*1000);
+            event[@"target_rate_per_second"]=@((double)self.browsingPlan.count/self.browsingPlan.seconds);
+            event[@"business_action_count"]=@(self.businessActions);
+            event[@"synthetic_action_count"]=@(self.browsingMedium ? self.inputActions-self.businessActions : 0);
+            event[@"network_image_displayed_count"]=@(self.images);
+            event[@"synthetic_error_count"]=@(self.inputErrors);
+            event[@"workload_budgets"]=@{@"steps":@{@"planned":@(self.browsingPlan.count),@"completed":@(self.completedSamples)},
+                @"logs":@{@"planned":@([self.browsingPlan planned:PerfBrowsingLog]),@"completed":@(self.inputLogs)},
+                @"actions":@{@"planned":@([self.browsingPlan planned:PerfBrowsingAction]),@"completed":@(self.inputActions)},
+                @"views":@{@"planned":@([self.browsingPlan planned:PerfBrowsingView]),@"completed":@(self.views)},
+                @"scrolls":@{@"planned":@([self.browsingPlan planned:PerfBrowsingScroll]),@"completed":@(self.scrolls)},
+                @"http":@{@"planned":@([self.browsingPlan planned:PerfBrowsingHTTP]),@"completed":@(self.httpSuccess)},
+                @"images":@{@"planned":@([self.browsingPlan planned:PerfBrowsingImage]),@"completed":@(self.images)}};
+            if(self.browsingPlan.mixedErrors) {
+                NSMutableDictionary *budgets=[event[@"workload_budgets"] mutableCopy];
+                budgets[@"errors"]=@{@"planned":@([self.browsingPlan planned:PerfBrowsingError]),@"completed":@(self.inputErrors)};
+                event[@"workload_budgets"]=budgets;
+            }
+            [event addEntriesFromDictionary:[self.sampleDuration fields:@"sample_duration" scope:@"business_step_including_ui_and_http"]];
+            [event addEntriesFromDictionary:[self.httpDuration fields:@"http_duration" scope:@"request_body_decode_and_image_display"]];
+        }
         return event;
     }
 }
 - (void)producePhase:(NSString *)phase seconds:(double)seconds rate:(NSInteger)rate sdk:(BOOL)sdk {
     if (seconds <= 0 || self.stopRequested) return;
+    if(self.config.browsing) { [self produceBrowsingPhase:phase seconds:seconds sdk:sdk]; return; }
     [self notify:[NSString stringWithFormat:@"%@ · %@ · %ld sample/s", self.scenario, phase, (long)rate]];
     double start = PerfNow();
     self.trafficPhaseStart = self.diagnostics.snapshot;
@@ -319,6 +395,117 @@ static id PerfBuildIdentity(void) {
         @"phase":@"warmup_complete", @"measurement_phase":@"warmup", @"time_ms":PerfWallTime(),
         @"sdk_traffic_window":@{@"start":self.trafficPhaseStart, @"end":self.diagnostics.snapshot}}];
 }
+- (BOOL)applyBrowsing:(PerfBrowsingStep *)step image:(UIImage *)image {
+    __block BOOL success=NO;
+    dispatch_sync(dispatch_get_main_queue(),^{ if(self.browsingStep) success=self.browsingStep(step,image); });
+    return success;
+}
+- (void)produceBrowsingPhase:(NSString *)phase seconds:(double)seconds sdk:(BOOL)sdk {
+    self.browsingPlan=[[PerfBrowsingWorkload alloc] initWithSeconds:(NSUInteger)seconds medium:self.browsingMedium rate:[self.config.workload[@"medium_rate_per_second"] unsignedIntegerValue] errors:[self.config.profile[@"scenario_workload"][@"kind"] isEqual:@"browsing_v5"]];
+    self.phase=phase; self.metrics.phase=phase; self.trafficPhaseStart=self.diagnostics.snapshot;
+    double start=PerfNow(); BOOL measured=[phase isEqual:@"measured"];
+    [self notify:[NSString stringWithFormat:@"%@ · %@ · scripted browsing",self.scenario,phase]];
+    self.loadScheduler=[[PerfLoadScheduler alloc] initWithLimit:256];
+    if(measured) [self.store append:@"stress.jsonl" object:[self event:@"start" rate:self.browsingPlan.rate elapsed:0]];
+    [self.loadScheduler runSeconds:seconds schedule:self.browsingPlan threads:[self.config.workload[@"thread_count"] unsignedIntegerValue]
+        cancelled:^BOOL { return self.stopRequested; }
+        work:^(NSUInteger index,NSUInteger producer,void (^done)(BOOL)) {
+            double sampleStarted=PerfNow();
+            void (^complete)(BOOL)=^(BOOL success) { [self.sampleDuration addNanoseconds:(PerfNow()-sampleStarted)*1e9]; done(success); };
+            @try { [self produceBrowsingSample:index producer:producer phase:phase sdk:sdk completion:complete]; }
+            @catch(NSException *exception) { @synchronized(self) { self.errors++; } complete(NO); }
+        } tick:^{ if(measured) [self.store append:@"stress.jsonl" object:[self event:@"sample" rate:self.browsingPlan.rate elapsed:PerfNow()-start]]; }];
+    NSMutableDictionary *event=[[self event:measured ? @"complete" : @"warmup_complete" rate:self.browsingPlan.rate elapsed:PerfNow()-start] mutableCopy];
+    event[@"measurement_phase"]=phase;
+    event[@"sdk_traffic_window"]=@{@"start":self.trafficPhaseStart,@"end":self.diagnostics.snapshot};
+    [self.store append:@"stress.jsonl" object:event];
+}
+- (void)produceBrowsingSample:(NSUInteger)index producer:(NSUInteger)producer phase:(NSString *)phase sdk:(BOOL)sdk completion:(void (^)(BOOL))complete {
+    PerfBrowsingStep *step=[self.browsingPlan step:index-1];
+    NSDictionary *tags=@{@"run_id":self.store.runID,@"workload":self.browsingPlan.identity,@"producer":@(producer),@"index":@(index),@"phase":phase};
+    if(step.ui) {
+        if(![self applyBrowsing:step image:nil]) { @synchronized(self) { self.errors++; } complete(NO); return; }
+        @synchronized(self) { if(step.businessAction) self.businessActions++; if([step has:PerfBrowsingScroll]) self.scrolls++; }
+        if([step has:PerfBrowsingView]) {
+            if(sdk && [self.config.modules[@"rum"] boolValue]) [self recordAPI:^{ [self.adapter startView:[@"Browsing." stringByAppendingString:step.page] runID:self.store.runID]; }];
+            @synchronized(self) { self.views++; }
+        }
+    }
+    if([step has:PerfBrowsingLog]) {
+        NSString *message=[PerfBrowsingWorkload logMessage:index];
+        if(sdk && [self.config.modules[@"log"] boolValue]) {
+            [self recordAPI:^{ [self.adapter logMessage:message tags:tags]; }]; @synchronized(self) { self.logs++; }
+        }
+        @synchronized(self) { self.inputLogs++; }
+    }
+    if([step has:PerfBrowsingAction]) {
+        if(sdk && [self.config.modules[@"rum"] boolValue]) {
+            [self recordAPI:^{ [self.adapter action:step.businessAction ? @"BrowsingClick" : @"SyntheticMixedInput" type:step.businessAction ? @"click" : @"stress" tags:tags]; }];
+            @synchronized(self) { self.actions++; }
+        }
+        @synchronized(self) { self.inputActions++; }
+    }
+    if([step has:PerfBrowsingError]) {
+        if(sdk && [self.config.modules[@"rum"] boolValue]) {
+            [self recordAPI:^{ [self.adapter error:tags]; }]; @synchronized(self) { self.rumErrors++; }
+        }
+        @synchronized(self) { self.inputErrors++; }
+    }
+    NSURLComponents *url=[NSURLComponents componentsWithString:self.config.requestURL];
+    if([step has:PerfBrowsingImage]) {
+        NSString *identity=self.comparisonBaselineID ?: NSProcessInfo.processInfo.environment[@"FT_PERF_BASELINE_RUN_ID"];
+        if(!identity.length) identity=self.store.runID;
+        NSMutableArray *query=[(url.queryItems ?: @[]) mutableCopy];
+        [query addObjectsFromArray:@[[NSURLQueryItem queryItemWithName:@"image" value:[step.page isEqual:@"detail"] ? @"1" : @"0"],
+            [NSURLQueryItem queryItemWithName:@"identity" value:identity],[NSURLQueryItem queryItemWithName:@"phase" value:phase],
+            [NSURLQueryItem queryItemWithName:@"cycle" value:[@(step.cycle) stringValue]]]]; url.queryItems=query;
+    }
+    NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:url.URL cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:5];
+    [request setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
+    [request setValue:@"true" forHTTPHeaderField:@"x-ft-perf"];
+    [request setValue:[NSString stringWithFormat:@"%@-%lu",phase,(unsigned long)index] forHTTPHeaderField:@"x-ft-perf-request-id"];
+    NSString *key=NSUUID.UUID.UUIDString;
+    if(sdk && [self.config.modules[@"rum"] boolValue]) [self recordAPI:^{ [self.adapter startResource:key]; }];
+    if(sdk && [self.config.modules[@"trace"] boolValue]) {
+        __block NSDictionary *headers; [self recordAPI:^{ headers=[self.adapter traceHeaders:url.URL key:key]; }];
+        for(NSString *name in headers) [request setValue:headers[name] forHTTPHeaderField:name];
+        if(headers.count) @synchronized(self) { self.traceHeaderRequests++; }
+    }
+    double httpStarted=PerfNow(), wallStarted=NSDate.date.timeIntervalSince1970;
+    NSURLSessionDataTask *task=[self.session dataTaskWithRequest:request completionHandler:^(NSData *data,NSURLResponse *response,NSError *requestError) {
+        BOOL success=NO;
+        @try {
+            [self.httpMetrics recordCompletionForPhase:phase];
+            NSInteger status=[response isKindOfClass:NSHTTPURLResponse.class] ? [(NSHTTPURLResponse *)response statusCode] : 0;
+            success=!requestError && status==200 && data.length==([step has:PerfBrowsingImage] ? 16384 : 4096);
+            @synchronized(self) { self.httpBytes+=data.length; }
+            if(success && [step has:PerfBrowsingImage]) {
+                NSString *bodyHash=PerfSHA256(data); UIImage *image=[UIImage imageWithData:data]; NSString *pixelHash=PerfImagePixels(image);
+                BOOL uniqueBody,uniquePixels;
+                @synchronized(self) {
+                    uniqueBody=![self.imageBodyHashes containsObject:bodyHash];
+                    uniquePixels=pixelHash && ![self.imagePixelHashes containsObject:pixelHash];
+                    [self.imageBodyHashes addObject:bodyHash]; if(pixelHash) [self.imagePixelHashes addObject:pixelHash];
+                }
+                success=pixelHash && uniqueBody && uniquePixels && [self applyBrowsing:step image:image];
+                if(success) @synchronized(self) { self.images++; }
+                [self.store append:@"network-images.jsonl" object:@{@"run_id":self.store.runID,@"phase":phase,@"cycle":@(step.cycle),@"page":step.page,
+                    @"body_bytes":@(data.length),@"content_sha256":bodyHash,@"argb_pixels_sha256":pixelHash ?: NSNull.null,
+                    @"unique_body":@(uniqueBody),@"unique_pixels":@(uniquePixels),@"decoded":@(pixelHash!=nil),@"displayed":@(success)}];
+            }
+            if(sdk && [self.config.modules[@"rum"] boolValue]) {
+                [self recordAPI:^{ [self.adapter finishResource:key request:request response:response data:data error:requestError start:wallStarted end:NSDate.date.timeIntervalSince1970]; }];
+                @synchronized(self) { self.resources++; }
+            }
+        } @catch(NSException *exception) { @synchronized(self) { self.errors++; } success=NO; }
+        @finally {
+            @synchronized(self) { if(success) self.httpSuccess++; else self.httpFailures++; }
+            [self.httpDuration addNanoseconds:(PerfNow()-httpStarted)*1e9]; complete(success);
+        }
+    }];
+    task.taskDescription=phase; [task resume]; if(self.stopRequested) [task cancel];
+}
+
 - (void)produceSample:(NSUInteger)index producer:(NSInteger)producer sdk:(BOOL)sdk completion:(void (^)(BOOL))complete {
     NSDictionary *tags = @{@"run_id":self.store.runID, @"producer":@(producer), @"index":@(index), @"perf_phase":self.phase};
     if ([self.config.modules[@"log"] boolValue]) {
