@@ -115,6 +115,20 @@ raw calculations remain in bytes.
 
 ## Publishing reports to the OSS viewing site
 
+Name comparison batch directories consistently across platforms:
+`perf-results/<platform-or-framework>/<target>-<tier>-<replay-mode>-<YYYYMMDD-HHMMSS>/`.
+Use `device` or `simulator` for target; `light`, `medium` or `both` for tier;
+and `replay` for a Replay comparison, or `no-replay` for a comparison without
+Replay. The timestamp records local batch creation time. Do not substitute a
+device model for target or append a process ID. Keep device identity in recorded
+metadata. Choose a new timestamp if the directory already exists; never reuse
+a prior batch for a new run. Pass the selected directory explicitly through
+`--output "<batch>/compare"`; directory naming does not change CLI defaults.
+Renamed local batches retain an old-path alias when existing manifests contain
+absolute paths. Preserve raw bytes, internal case/run IDs and archive revisions.
+Already-published archive URLs remain historical paths; naming changes do not
+relocate or delete them.
+
 Each report describes the tested SDK combination, not a single SDK package.
 The publisher archives the entire report batch directory, including the final
 HTML, companion JSON, matrix plans, profiles, raw runs, sampling streams and logs.
@@ -150,7 +164,7 @@ Paths under the configured OSS prefix retain the platform/framework layout:
 - Cocos: `cocos/<native-platform>/<run>/archive-<hash>/<original-relative-path>`.
 
 For example, the final report for the Pixel 10 batch is at
-`android/pixel10-light-replay-20261009-154318/archive-<hash>/compare/matrix_report.html`.
+`android/device-light-replay-20261009-154318/archive-<hash>/compare/matrix_report.html`.
 Its JSON remains at `compare/matrix_summary.json`; raw evidence retains the
 `compare/runs/` layout. Platform and framework come from recorded metadata;
 historical Cocos exports use their recorded `native_platform`. Directory inputs

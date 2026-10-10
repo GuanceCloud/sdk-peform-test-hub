@@ -254,7 +254,7 @@ it does not create signing credentials or establish device acceptance.
 Run one matched Light pair through the shared entry:
 
 ```sh
-RUN_DIR="perf-results/ios/quick-light-$(date +%Y%m%d-%H%M%S)"
+RUN_DIR="perf-results/ios/simulator-light-no-replay-$(date +%Y%m%d-%H%M%S)"
 python3 tools/perf/run.py --platform ios --framework native \
   --target simulator --device "$SIMULATOR_UDID" --app "$SIMULATOR_APP" \
   --mode compare --tiers light --repetitions 1 \
@@ -275,7 +275,7 @@ Use the same native iOS profile and a new output directory for the verified
 lower-input Light workflow:
 
 ```sh
-RUN_DIR="perf-results/ios/compare-light-$(date +%Y%m%d-%H%M%S)"
+RUN_DIR="perf-results/ios/simulator-light-no-replay-$(date +%Y%m%d-%H%M%S)"
 python3 tools/perf/run.py --platform ios --framework native \
   --target simulator --device "$SIMULATOR_UDID" --app "$SIMULATOR_APP" \
   --mode compare --tiers light --repetitions 3 \

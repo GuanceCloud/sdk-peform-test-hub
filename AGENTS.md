@@ -102,6 +102,13 @@ empty directories or relocate working entry points solely to match a diagram.
 - Preserve existing tool output layouts, run IDs and resume paths. Existing
   nested `perf-results/` and `perf-metrics/` directories remain supported and
   ignored. Never overwrite or delete raw evidence just to tidy the repository.
+- Name new comparison batches `<target>-<tier>-<replay-mode>-<YYYYMMDD-HHMMSS>`
+  under `perf-results/<platform-or-framework>/`: target is `device` or
+  `simulator`, tier is `light`, `medium` or `both`, and replay mode is `replay`
+  or `no-replay`. Use local batch creation time; do not use device-model prefixes
+  or process-ID suffixes. Pass the batch path explicitly to the runner. Preserve
+  old-path aliases when renaming local batches with absolute manifest paths;
+  do not rewrite raw evidence or move existing published archives.
 - Keep native build output in the existing ignored build locations. Track the
   inputs needed to regenerate it; generated Xcode projects/workspaces, packages,
   dependency installations and caches are not project source.
