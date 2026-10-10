@@ -186,6 +186,11 @@ all individual-run HTML files. Incomplete archives are not indexed. The publishe
 rebuilds both `index.html` and the exact trailing-slash homepage object. Earlier
 report-only and SDK/version paths remain linked with platform/framework/run
 labels; existing objects are retained without relocation or deletion.
+The homepage separates Android and iOS into clearly labeled sections, shows
+native/framework badges and batch creation times, and sorts each platform's runs
+newest first. Archive hashes remain in report URLs but are omitted from visible
+entry labels. Rebuilding the index follows the current OSS object paths, including
+manually renamed report-only directories.
 
 Run from the repository root:
 

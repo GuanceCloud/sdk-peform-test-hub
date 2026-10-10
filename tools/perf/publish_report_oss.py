@@ -312,13 +312,10 @@ def load_publications(keys, target):
 
 
 def homepage(keys, target, publications=()):
-    items = []
+    entries = []
     for manifest in publications:
-        scope = (manifest['platform'] if manifest['framework'] == 'native'
-                 else manifest['framework'] + '/' + manifest['platform'])
-        label = f'{scope}/{manifest["run"]} · {manifest["revision"]}'
         href = object_url(target, publication_prefix(target, manifest) + manifest['entry_point'])
-        items.append(f'<li><a href="{html.escape(href, quote=True)}">{html.escape(label)}</a></li>')
+        entries.append((manifest['platform'], manifest['framework'], manifest['run'], href))
     for key in keys:
         if not key.startswith(target.prefix):
             continue
@@ -327,36 +324,87 @@ def homepage(keys, target, publications=()):
             continue
         if any(part.startswith('archive-') for part in parts[:-1]):
             continue  # Archive entries require a completed publication manifest.
-        if len(parts) == 3 and parts[0] in {'android', 'ios'}:
-            platform, run, filename = parts
-            label = f'{platform}/{run}'
-        elif len(parts) == 4 and parts[0] in {'android', 'ios'}:
-            platform, run, revision, filename = parts
-            label = f'{platform}/{run}' if revision == 'compare' else f'{platform}/{run} · {revision}'
-        elif len(parts) == 4 and parts[0] == 'cocos' and parts[1] in {'android', 'ios'}:
-            framework, platform, run, filename = parts
-            label = f'{framework}/{platform}/{run}'
-        elif len(parts) == 5 and parts[0] == 'cocos' and parts[1] in {'android', 'ios'}:
-            framework, platform, run, revision, filename = parts
-            label = (f'{framework}/{platform}/{run}' if revision == 'compare'
-                     else f'{framework}/{platform}/{run} · {revision}')
+        if len(parts) in {3, 4} and parts[0] in {'android', 'ios'}:
+            platform, run = parts[:2]
+            framework = 'native'
+        elif len(parts) in {4, 5} and parts[0] == 'cocos' and parts[1] in {'android', 'ios'}:
+            framework, platform, run = parts[:3]
         elif len(parts) == 6 and parts[0] in {'ft-sdk', 'GuanceSDK', 'cloudcare-cocos-sdk'}:
             # Retain links to previously published SDK/version paths.
             sdk, version, platform, run, revision, filename = parts
-            scope = f'cocos/{platform}' if sdk == 'cloudcare-cocos-sdk' else platform
-            label = f'{scope}/{run} · {revision}'
+            framework = 'cocos' if sdk == 'cloudcare-cocos-sdk' else 'native'
+            if platform not in {'android', 'ios'}:
+                continue
         else:
             continue
-        href = target.base_url + '/'.join(quote(part) for part in parts)
-        items.append(f'<li><a href="{html.escape(href, quote=True)}">{html.escape(label)}</a></li>')
+        entries.append((platform, framework, run, object_url(target, key)))
+
+    def order(entry):
+        # Batch creation time remains readable even for historical name formats.
+        match = re.search(r'(\d{8})-(\d{6})(?:-|$)', entry[2])
+        return (''.join(match.groups()) if match else '', entry[2], entry[3])
+
+    navigation, sections = [], []
+    for platform, title in (('android', 'Android'), ('ios', 'iOS')):
+        reports = sorted((entry for entry in entries if entry[0] == platform), key=order, reverse=True)
+        if not reports:
+            continue
+        navigation.append(f'<a href="#platform-{platform}">{title}<span>{len(reports)}</span></a>')
+        rows = []
+        for _, framework, run, href in reports:
+            scope = platform if framework == 'native' else framework + '/' + platform
+            label = html.escape(f'{scope}/{run}')
+            framework_label = 'Native' if framework == 'native' else 'Cocos'
+            match = re.search(r'(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-|$)', run)
+            timestamp = ''
+            if match:
+                year, month, day, hour, minute, second = match.groups()
+                timestamp = (f'<time datetime="{year}-{month}-{day}T{hour}:{minute}:{second}">'
+                             f'{year}-{month}-{day} · {hour}:{minute}:{second}</time>')
+            rows.append('<li><div class="report-main">'
+                        f'<a class="report-link" href="{html.escape(href, quote=True)}">{label}</a>'
+                        f'<div class="report-meta"><span class="framework">{framework_label}</span>'
+                        f'{timestamp}</div></div><span class="open-mark" aria-hidden="true">↗</span></li>')
+        noun = 'report' if len(reports) == 1 else 'reports'
+        sections.append(f'<section class="platform {platform}" id="platform-{platform}" '
+                        f'aria-labelledby="heading-{platform}"><header>'
+                        f'<h2 id="heading-{platform}">{title}</h2><span>{len(reports)} {noun}</span>'
+                        '</header><ul>' + ''.join(rows) + '</ul></section>')
+    content = ''.join(sections) or '<p class="empty">No published reports yet.</p>'
+    styles = """
+        *{box-sizing:border-box}body{margin:0;background:#f5f7fb;color:#17243b;
+        font:16px/1.6 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+        main{max-width:1080px;margin:56px auto;padding:0 28px 48px}
+        h1{font-size:clamp(28px,4vw,42px);line-height:1.2;letter-spacing:-.035em;margin:0 0 18px}
+        .intro{color:#52627a;margin:0;max-width:760px}nav{display:flex;flex-wrap:wrap;gap:12px;
+        margin:28px 0 32px}nav a{display:flex;align-items:center;gap:12px;background:white;
+        padding:7px 16px;border:1px solid #dbe3ee;border-radius:999px;color:#253d60;
+        text-decoration:none;font-weight:600}nav span{font-size:13px;color:#52627a}
+        .platform{background:#fff;border:1px solid #dbe3ee;border-top:4px solid #2563eb;
+        border-radius:14px;margin:0 0 28px;overflow:hidden;scroll-margin-top:24px}
+        .platform.ios{border-top-color:#7c3aed}.platform header{display:flex;align-items:center;
+        justify-content:space-between;gap:16px;padding:20px 24px;background:#f8faff;
+        border-bottom:1px solid #e6ecf4}.ios header{background:#fbf9ff}
+        h2{font-size:24px;line-height:1.3;margin:0}.platform header>span{color:#64748b;font-size:14px}
+        ul{list-style:none;padding:0;margin:0}li{display:flex;align-items:center;gap:20px;
+        padding:20px 24px}li+li{border-top:1px solid #e6ecf4}li:hover{background:#fafcff}
+        .report-main{min-width:0;flex:1}.report-link{color:#1d4ed8;font-weight:600;
+        text-decoration:none;overflow-wrap:anywhere}.report-link:hover{text-decoration:underline}
+        a:focus-visible{outline:3px solid #2563eb;outline-offset:4px}
+        .report-meta{display:flex;align-items:center;flex-wrap:wrap;gap:14px;margin-top:8px;
+        color:#64748b;font-size:13px}.framework{border-radius:5px;background:#edf2f8;
+        padding:1px 8px;color:#435570}.open-mark{color:#94a3b8;font-size:22px}
+        .empty{padding:24px;background:#fff;border:1px solid #dbe3ee;border-radius:14px}
+        @media(max-width:600px){main{margin:28px auto;padding:0 16px 28px}
+        .platform header,li{padding:16px}.report-link{font-size:14px}.open-mark{display:none}}
+    """
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            '<title>SDK Combination Performance Reports</title><style>body{font:16px/1.6 system-ui,sans-serif;'
-            'max-width:760px;margin:32px auto;padding:0 20px;color:#202124}'
-            'a{color:#1565c0}li{margin:12px 0;overflow-wrap:anywhere}</style></head>'
-            '<body><h1>SDK Combination Performance Reports</h1>'
-            '<p>Performance tests of SDK combinations, organized by platform, framework, and run.</p>'
-            '<ul>' + ''.join(items) + '</ul></body></html>')
+            '<title>SDK Combination Performance Reports</title><style>' + styles + '</style></head>'
+            '<body><main><h1>SDK Combination Performance Reports</h1>'
+            '<p class="intro">Performance tests of SDK combinations, organized by platform, framework, and run.</p>'
+            '<nav aria-label="Report platforms">' + ''.join(navigation) + '</nav>' + content
+            + '</main></body></html>')
 
 
 def put_file(target, key, path, *, overwrite=False, content_type='text/html; charset=utf-8',
