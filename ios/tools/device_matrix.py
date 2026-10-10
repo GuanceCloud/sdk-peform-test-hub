@@ -56,12 +56,14 @@ def execute_compare(args, profile):
     """The same preserved three-variant schedule, through the physical transport."""
     from preserved_compare import execute_compare as execute_shared
     fixture=validate_comparison_fixture(profile,os.environ)
-    with device.device_lock(args.device):
+    with device.device_lock(args.device), device.network_authorization(args) as authorization:
         device.require_device(device.CoreDevice(),args.device)
         device.check_app(args.app.resolve())
         fingerprint=app_digest(args.app.resolve())
 
         def run_case(child, case_profile, source_environment):
+            if authorization is not None:
+                authorization.check()
             if app_digest(child.app.resolve())!=fingerprint:
                 raise device.DeviceError('Signed app changed during this comparison; storage retained')
             return device.run_case(child,case_profile,source_environment=source_environment)
@@ -316,7 +318,7 @@ def execute_request(args, profile=None):
             # Same-device matrices cannot run concurrently, even from different folders.
             lock_path=ROOT/'perf-results/ios-device-matrix-locks'/f'{digest(identifier)}.lock'
             lock_path.parent.mkdir(parents=True,exist_ok=True)
-            with lock(lock_path):
+            with lock(lock_path), device.network_authorization(args):
                 execute(device.CoreDevice(),path,matrix,profiles,args.app.resolve() if args.app else None,
                         identifier,args.wait_seconds,allow_new_launch=confirmed_delivery)
         print(json.dumps({'matrix':str(path),'status':'collected','acceptance_status':'pending'}));return 0

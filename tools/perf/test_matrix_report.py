@@ -7,7 +7,7 @@ import unittest
 from test_svg_charts import large_panels
 from unittest.mock import patch
 
-from generate_matrix_report import ios_network_comparison, ios_network_observations, ios_overhead_charts, ios_resource_observations, ios_scenario_charts, ios_scenario_panels, render, replay_state, replay_statistics, stress_evidence_table, summarize
+from generate_matrix_report import ios_comparison_panels, ios_network_comparison, ios_network_observations, ios_overhead_charts, ios_resource_observations, ios_scenario_charts, ios_scenario_panels, render, replay_state, replay_statistics, stress_evidence_table, summarize
 from ios_report_presentation import scenario_rows
 from test_measurement_contract import CONTRACT
 
@@ -376,6 +376,61 @@ class MatrixReportTests(unittest.TestCase):
         self.assertIn('C2 sdk_light', rendered)
         self.assertNotIn('>sdk_medium</text>', rendered)
         self.assertNotIn('baseline → sdk_light → sdk_medium', rendered.split('<script', 1)[0])
+
+    def test_ios_replay_compare_keeps_variants_in_resource_workload_and_timeline_charts(self):
+        paths = []
+        for name, replay, cpu in [('base', False, 10), ('off', False, 15), ('on', True, 20)]:
+            def edit(run):
+                run.update(platform='ios')
+                run['config']['enable_session_replay'] = replay
+                run['requested_config']['replay_enabled'] = replay
+                run['effective_config'] = {'modules': {'replay': replay}}
+                run['matrix_case_id'] = f'light-{name}-r1'
+            paths.append(self.run_fixture(name, cpu=cpu, baseline='base' if name != 'base' else None,
+                                          changes=edit))
+        summary = summarize(paths)
+        self.assertEqual(len(summary['groups']), 3)
+        self.assertTrue(all(row['pair']['eligible'] for row in summary['runs'][1:]))
+        original = copy.deepcopy(summary)
+        panels = ios_comparison_panels(summary)
+        self.assertEqual(len(panels), 1)
+        self.assertEqual(panels[0][0], ['C1 baseline', 'C2 sdk_light', 'C3 sdk_light'])
+        rendered = render(summary, paths)
+        visible = rendered.split('<script', 1)[0]
+        for title in ('Process CPU by denominator', 'Physical footprint',
+                      'Stress Throughput: Target vs Actual'):
+            chart = re.search(r'<div class="chart-card[^>]*data-bar-groups="(\d+)"[^>]*>\s*<h4>'
+                              + re.escape(title) + r'</h4>(.*?)<div class="legend">', visible, re.S)
+            self.assertIsNotNone(chart, title)
+            self.assertEqual(chart.group(1), '3')
+            for label in panels[0][0]:
+                self.assertIn(f'data-case="{label}"', large_panels(chart.group(2)))
+            self.assertEqual(visible.count(f'<h4>{title}</h4>'), 1)
+        timelines = visible.split('id="timelines"', 1)[1].split('id="disk"', 1)[0]
+        for name in ('base', 'off', 'on'):
+            self.assertIn(f'<td>{name}</td>', timelines)
+        self.assertEqual(timelines.count('<h3>C1 baseline / C2 sdk_light / C3 sdk_light</h3>'), 1)
+        self.assertEqual(summary, original)
+
+    def test_ios_comparison_panels_keep_unrelated_baselines_and_ineligible_links_separate(self):
+        def ios(run):
+            run['platform'] = 'ios'
+        def other_device(run):
+            ios(run)
+            run['device']['model'] = 'other-device'
+        paths = [self.run_fixture('base-a', changes=ios),
+                 self.run_fixture('sdk-a', baseline='base-a', changes=ios),
+                 self.run_fixture('base-b', changes=other_device),
+                 self.run_fixture('sdk-b', baseline='base-b', changes=other_device),
+                 self.run_fixture('wrong-device', baseline='base-a', changes=other_device)]
+        summary = summarize(paths)
+        self.assertFalse(summary['runs'][-1]['pair']['eligible'])
+        panels = ios_comparison_panels(summary)
+        self.assertEqual([labels for labels, _ in panels],
+                         [['C1 baseline', 'C3 sdk_light'], ['C2 baseline', 'C4 sdk_light']])
+        # The invalid link contributes no new grouping or baseline difference;
+        # its observation remains in its original configuration's group.
+        self.assertIn('wrong-device', panels[1][1][1]['run_ids'])
 
     def test_ios_scenario_charts_do_not_pool_devices_or_invent_missing_peaks(self):
         paths = []

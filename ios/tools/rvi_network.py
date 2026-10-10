@@ -1,5 +1,6 @@
 """Bounded, payload-free physical-device IP packet collection using RVI/PKTAP."""
 import hashlib
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 
@@ -62,6 +64,62 @@ def device_identity(device):
     return udid
 
 
+class SudoAuthorization:
+    """Refresh caller-terminal authorization only while an RVI workflow runs."""
+    def __init__(self, interval_seconds=60):
+        if interval_seconds <= 0:
+            raise ValueError('Authorization refresh interval must be positive')
+        self.interval_seconds = interval_seconds
+        self.stopped = threading.Event()
+        self.thread = None
+        self.error = None
+
+    def _refresh(self):
+        try:
+            result = subprocess.run(['sudo', '-n', '-v'], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            if result.returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError):
+            pass
+        self.error = ('RVI sudo authorization could not be refreshed. Run sudo -v in the same '
+                      'terminal before testing; the runner never prompts for a password.')
+        return False
+
+    def _maintain(self):
+        while not self.stopped.wait(self.interval_seconds):
+            if not self._refresh():
+                print(self.error, file=sys.stderr, flush=True)
+                return
+
+    def check(self):
+        if self.error:
+            raise RuntimeError(self.error)
+
+    def __enter__(self):
+        if os.geteuid() != 0:
+            self._refresh()
+            self.check()
+            self.thread = threading.Thread(target=self._maintain, name='rvi-sudo-authorization')
+            self.thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.stopped.set()
+        if self.thread:
+            self.thread.join()
+        return False
+
+
+def network_authorization(args):
+    """Offline plans, recollection and non-capture workflows need no sudo helper."""
+    if (any(getattr(args, field, False) for field in
+            ('plan_only', 'resume', 'preflight', 'compatibility', 'network_probe'))
+            or os.environ.get('FT_PERF_IOS_NETWORK_CAPTURE', 'rvi') != 'rvi'):
+        return nullcontext()
+    return SudoAuthorization()
+
+
 class RviNetworkCollector:
     def __init__(self, directory, udid, launch_id, bundle):
         self.directory = Path(directory)
@@ -82,7 +140,7 @@ class RviNetworkCollector:
         if prefix:
             auth = subprocess.run(prefix + ['true'], capture_output=True, timeout=5)
             if auth.returncode:
-                raise RuntimeError('RVI capture needs BPF permission. Run sudo -v, then the test command in the same terminal; no phone proxy/certificate is needed.')
+                raise RuntimeError('RVI sudo authorization is unavailable or expired (sudo -n true failed). Run sudo -v in the same terminal and refresh cached authorization during long comparisons; no phone proxy/certificate is needed.')
         self.directory.mkdir(parents=True, exist_ok=False)
         inventory = subprocess.run([rvi, '-l'], capture_output=True, text=True, timeout=10)
         existing = next((re.search(r'\brvi\d+\b', line).group(0)

@@ -110,7 +110,58 @@ For physical CLI single and compare runs, explicitly export `FT_PERF_HTTP_URL` w
 `/workload` URL and `FT_PERF_HTTP_WORKLOAD_ID=local-browsing-4k-16k-images-v4`.
 An uncontrolled public URL cannot satisfy the fixed input contract. Physical
 compare uses the same retained-storage scheduler as simulator compare.
+If the Mac changes Wi-Fi or its LAN address, restart the fixture and update
+`FT_PERF_HTTP_URL` before starting a new comparison. Device/signing preflight does
+not check the phone's HTTP reachability. The current browsing fixture closes
+connections after each response to release its bounded workers; use a new matched
+baseline after a fixture update rather than resuming failed cases.
 The prior dated legacy simulator evidence does not validate this new workload.
+
+The browsing fixture defaults to 16 connection workers; `--workers 256` can be
+used for a bounded server-capacity comparison (supported range: 1-256). Workers
+are created on demand rather than preallocated at the limit. This is
+independent of the app's producer thread count. Use the same fixture setting for
+all cases of a new comparison, and retain each fixture log separately.
+The fixture explicitly requests a
+256-connection listen backlog. `server_listen_backlog` is the requested setting;
+the operating system can cap it below that value through `kern.ipc.somaxconn`.
+The backlog buffers transient connection bursts;
+it does not raise processing concurrency or guarantee the client's five-second
+deadline. Workload records include active/peak workers and admission wait time.
+`fixture_capacity` events identify exhausted worker slots and subsequent admission;
+`fixture_response_failure` events identify disconnected or timed-out response
+writes. These are host transport diagnostics, not SDK delivery receipts. Restart
+an already-running fixture to load changes, and keep its old output as evidence.
+An independent monitor also records capacity every second while the HTTP accept
+loop is blocked. `server_accept_waiting_for_worker=true` means it is waiting for
+a worker slot; the listen queue's actual occupancy is not measured. Peaks in each
+record cover the fixture lifetime, so align live samples/events with run times.
+Follow the existing log from another terminal without opening a second server:
+
+```sh
+python3 tools/perf/http_fixture.py --monitor --monitor-seconds 300 \
+  --output perf-results/ios/<fixture-directory>/http-workload.jsonl
+```
+
+The final summary covers newly observed one-second samples. A short saturation
+can fall between samples; use `worker_limit_reached` events as well. The displayed
+last recorded sample is historical and does not count as a live observation.
+Receipts and response-write outcomes also record validated synthetic request IDs
+already sent by the native host, without saving arbitrary header values or URLs.
+Match `measured-<index>` to `workload-failures.jsonl` within the case timestamps.
+`fixture_response_complete` includes the write duration, but confirms only the
+server socket write; it does not confirm client body receipt. IDs repeat in later
+cases, so they must not be joined across the entire fixture log without run bounds.
+
+Browsing runs with workload failures export `workload-failures.jsonl` beside
+`stress.jsonl`. Each v1 record identifies the run, phase, sample index and failure
+kind. HTTP failures include the system error domain/code, HTTP status, actual and
+expected body sizes, and monotonic request duration. UI or image-processing failures
+retain their own kinds. No request URLs, headers, payloads or error descriptions
+are saved. The file is created only on failure; historical builds have no such
+details. A comparison stops on an invalid measured case and prints its measured
+failure counts and the details path when available. Rebuild the selected app to
+enable these diagnostics; they do not change the workload or validity gate.
 
 ## Supported Workflows
 
@@ -493,6 +544,20 @@ missing fixture identity and Mac loopback URLs before device operations. Legacy
 `FT_PERF_HTTP_WORKLOAD_ID=local-fixed-512-v1`. Physical compare does not create a
 loopback server automatically. `--wait-seconds`, when supplied, is the collection
 budget for each case, not the entire comparison.
+
+Each RVI case checks cached authorization with `sudo -n true` before attaching
+the capture interface. Authenticate once with `sudo -v` in the caller's terminal.
+The physical runner validates that cached authorization and refreshes it with
+`sudo -n -v` every 60 seconds throughout the workflow, including upload drain,
+report collection and comparison cooldown. It stops and joins the refresh helper
+on completion, failure or interruption. The helper never prompts for passwords,
+stores credentials or changes sudo policy. Missing initial authorization blocks
+the workflow; refresh failure is reported and blocks the next comparison case.
+Plans, preflight, recollection and runs with capture disabled start no helper.
+An authorization check failure occurs
+before capture/device launch and does not establish a BPF device-access failure.
+Preserved comparisons have no checkpoint continuation: retain the failed batch
+and choose a new output directory for a complete comparison.
 
 Three Light repetitions schedule nine sequential cases: baseline, Replay off,
 Replay on in each round. Omitting `--compare-replay` retains the two-case schedule;

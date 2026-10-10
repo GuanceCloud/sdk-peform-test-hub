@@ -58,6 +58,30 @@ int main(void) { @autoreleasepool {
     CHECK([snapshot[@"missing_tasks"] unsignedIntegerValue]==1);
     CHECK([snapshot[@"rx_body_bytes"] longLongValue]==100 && [snapshot[@"rx"] longLongValue]==130);
     CHECK([[collector snapshotForPhase:@"warmup"][@"rx_body_bytes"] longLongValue]==0);
+    NSURL *privateURL=[NSURL URLWithString:@"http://private.invalid/workload?token=private-token"];
+    NSHTTPURLResponse *ok=[[NSHTTPURLResponse alloc] initWithURL:privateURL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{@"secret-header":@"private-token"}];
+    CHECK([PerfHTTPMetrics failureForResponse:ok bodyBytes:4096 expectedBodyBytes:4096 error:nil]==nil);
+    NSDictionary *failure=[PerfHTTPMetrics failureForResponse:ok bodyBytes:512 expectedBodyBytes:4096 error:nil];
+    CHECK([failure[@"kind"] isEqual:@"body_length"] && [failure[@"response_body_bytes"] integerValue]==512);
+    NSHTTPURLResponse *rejected=[[NSHTTPURLResponse alloc] initWithURL:privateURL statusCode:503 HTTPVersion:@"HTTP/1.1" headerFields:nil];
+    failure=[PerfHTTPMetrics failureForResponse:rejected bodyBytes:0 expectedBodyBytes:4096 error:nil];
+    CHECK([failure[@"kind"] isEqual:@"http_status"] && [failure[@"http_status"] integerValue]==503);
+    failure=[PerfHTTPMetrics failureForResponse:nil bodyBytes:0 expectedBodyBytes:4096 error:nil];
+    CHECK([failure[@"kind"] isEqual:@"missing_http_response"] && failure[@"http_status"]==NSNull.null);
+    NSArray *codes=@[@(NSURLErrorTimedOut),@(NSURLErrorNetworkConnectionLost),@(NSURLErrorCannotConnectToHost),@(NSURLErrorNotConnectedToInternet),@(NSURLErrorCancelled)];
+    NSArray *kinds=@[@"timeout",@"connection_lost",@"cannot_connect",@"not_connected",@"cancelled"];
+    for(NSUInteger i=0;i<codes.count;i++) {
+        NSError *error=[NSError errorWithDomain:NSURLErrorDomain code:[codes[i] integerValue] userInfo:@{NSLocalizedDescriptionKey:@"private-token",NSURLErrorFailingURLErrorKey:privateURL}];
+        failure=[PerfHTTPMetrics failureForResponse:nil bodyBytes:0 expectedBodyBytes:16384 error:error];
+        CHECK([failure[@"kind"] isEqual:kinds[i]] && [failure[@"error_code"] isEqual:codes[i]]);
+        CHECK([failure[@"error_domain"] isEqual:NSURLErrorDomain]);
+        NSData *json=[NSJSONSerialization dataWithJSONObject:failure options:0 error:nil];
+        NSString *text=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+        CHECK(json!=nil && ![text containsString:@"private"] && ![text containsString:@"workload?"]);
+    }
+    NSError *custom=[NSError errorWithDomain:@"private-token" code:123 userInfo:nil];
+    failure=[PerfHTTPMetrics failureForResponse:ok bodyBytes:4096 expectedBodyBytes:4096 error:custom];
+    CHECK([failure[@"kind"] isEqual:@"transport_error"] && [failure[@"error_domain"] isEqual:@"other"]);
     return 0;
 } }
 ''')

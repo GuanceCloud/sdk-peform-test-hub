@@ -12,6 +12,25 @@ def large_panels(markup):
 
 
 class BarLayoutTests(unittest.TestCase):
+    def test_replay_comparison_stays_in_one_plot_at_every_width(self):
+        labels = ['C1 baseline', 'C2 sdk_light', 'C3 sdk_light']
+        output = build_grouped_bar_chart('Bandwidth', labels, [
+            {'label': 'Mean', 'color': '#0891b2', 'values': [3037.49, 3571.11, 5552.98]},
+            {'label': 'Peak', 'color': '#be123c', 'values': [20007, 18122, 23249]}],
+            lambda value: f'{value / 1000:.2f} KB/s', show_missing=True, wide=True)
+        for layout in ('large', 'medium', 'compact', 'small'):
+            block = output.split(f'bar-panels-{layout}">', 1)[1].split('</div>\n</div>', 1)[0]
+            svgs = re.findall(r'<svg.*?</svg>', block, re.S)
+            self.assertEqual(len(svgs), 1, layout)
+            svg = ET.fromstring(svgs[0])
+            self.assertEqual([rect.attrib['data-case'] for rect in svg.findall('rect')],
+                             [label for label in labels for _ in range(2)])
+            self.assertEqual(len([text for text in svg.findall('text')
+                                  if text.attrib.get('class') == 'bar-caption']), 6)
+            if layout == 'small':
+                self.assertIn('>C3</text>', svgs[0])
+                self.assertIn('>sdk_light</text>', svgs[0])
+
     def test_sparse_cards_can_share_a_row_but_dense_comparisons_need_full_width(self):
         def chart(groups, channels=2, formatter=lambda value: f'{value:.2f}'):
             return build_grouped_bar_chart('Comparison', [f'C{i} sdk_light' for i in range(groups)],

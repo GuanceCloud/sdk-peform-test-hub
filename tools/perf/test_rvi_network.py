@@ -3,17 +3,91 @@ import copy
 import json
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
+import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'ios/tools'))
-from rvi_network import parse_packet, export_capture, device_identity, RviNetworkCollector
+from rvi_network import (parse_packet, export_capture, device_identity, RviNetworkCollector,
+                         SudoAuthorization, network_authorization)
 from rvi_network_evidence import load_rvi_network,rvi_network_window
 from sdk_traffic import load_sdk_traffic,matrix_traffic_presentation
 
 
 class RviTests(unittest.TestCase):
+    def test_refresh_keeps_cached_authorization_across_ten_simulated_minutes_and_stops(self):
+        # A new capture would fail after five minutes without refresh. Advance
+        # logical time per refresh so this regression needs no real long run.
+        clock = {'now': -60, 'expires': 300}
+        refreshed = threading.Event()
+        def sudo(command, **kwargs):
+            self.assertEqual(kwargs['stdin'], subprocess.DEVNULL)
+            self.assertEqual(kwargs['timeout'], 5)
+            self.assertIn('-n', command)
+            if command == ['sudo', '-n', '-v']:
+                clock['now'] += 60
+                valid = clock['now'] < clock['expires']
+                if valid:
+                    clock['expires'] = clock['now'] + 300
+                if clock['now'] >= 600:
+                    refreshed.set()
+                return SimpleNamespace(returncode=0 if valid else 1)
+            return SimpleNamespace(returncode=0 if clock['now'] < clock['expires'] else 1)
+        with patch('rvi_network.os.geteuid', return_value=501), patch('rvi_network.subprocess.run', side_effect=sudo) as call:
+            authorization = SudoAuthorization(interval_seconds=.01)
+            with authorization:
+                self.assertTrue(refreshed.wait(2), 'Authorization did not survive ten simulated minutes')
+                authorization.check()
+                self.assertEqual(sudo(['sudo', '-n', 'true'], stdin=subprocess.DEVNULL, timeout=5).returncode, 0)
+            self.assertFalse(authorization.thread.is_alive())
+            self.assertTrue(authorization.stopped.is_set())
+            self.assertGreaterEqual(call.call_count, 11)
+
+    def test_missing_initial_authorization_does_not_start_refresh_thread(self):
+        with patch('rvi_network.os.geteuid', return_value=501), patch('rvi_network.subprocess.run', return_value=SimpleNamespace(returncode=1)) as call, patch('rvi_network.threading.Thread') as thread:
+            with self.assertRaisesRegex(RuntimeError, 'sudo -v'):
+                with SudoAuthorization():
+                    self.fail('Workflow must not start without cached authorization')
+            thread.assert_not_called()
+            self.assertEqual(call.call_args.args[0], ['sudo', '-n', '-v'])
+
+    def test_refresh_failure_is_reported_and_helper_exits_on_exception(self):
+        import io
+        with patch('rvi_network.os.geteuid', return_value=501), patch('rvi_network.subprocess.run', side_effect=[SimpleNamespace(returncode=0), SimpleNamespace(returncode=1)]), patch('sys.stderr', new_callable=io.StringIO) as stderr:
+            authorization = SudoAuthorization(interval_seconds=.01)
+            with self.assertRaisesRegex(RuntimeError, 'could not be refreshed'):
+                with authorization:
+                    authorization.thread.join(timeout=1)
+                    authorization.check()
+            self.assertFalse(authorization.thread.is_alive())
+            self.assertIn('never prompts for a password', stderr.getvalue())
+
+    def test_non_capture_workflows_and_root_do_not_refresh_authorization(self):
+        with patch('rvi_network.subprocess.run') as call:
+            for field in ('plan_only', 'resume', 'preflight', 'compatibility', 'network_probe'):
+                with network_authorization(SimpleNamespace(**{field: True})) as authorization:
+                    self.assertIsNone(authorization)
+            with patch.dict('rvi_network.os.environ', {'FT_PERF_IOS_NETWORK_CAPTURE': 'off'}):
+                with network_authorization(SimpleNamespace()) as authorization:
+                    self.assertIsNone(authorization)
+            with patch('rvi_network.os.geteuid', return_value=0):
+                with SudoAuthorization() as authorization:
+                    authorization.check()
+                    self.assertIsNone(authorization.thread)
+            call.assert_not_called()
+
+    def test_interruption_stops_live_refresh_helper(self):
+        with patch('rvi_network.os.geteuid', return_value=501), patch('rvi_network.subprocess.run', return_value=SimpleNamespace(returncode=0)):
+            authorization = SudoAuthorization()
+            with self.assertRaises(KeyboardInterrupt):
+                with authorization:
+                    self.assertTrue(authorization.thread.is_alive())
+                    raise KeyboardInterrupt()
+            self.assertFalse(authorization.thread.is_alive())
+
     def fixture(self,root):
         run={'run_id':'case','package':'app.test','platform':'ios','scenario':'sdk_light',
              'device':{'simulator':False},'isolation_evidence':{'launch_id':'launch','process_id':42}}

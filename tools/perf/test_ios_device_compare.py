@@ -8,7 +8,7 @@ from pathlib import Path
 import shutil
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import test_matrix_report
 import test_ios_upload_boundary
@@ -48,6 +48,7 @@ class SyntheticCoreDevice:
         self.profile = None
         self.status = None
         self.corrupt_at = self.pending_at = None
+        self.http_failures_at = None
 
     def call(self, *arguments, env=None):
         self.calls.append(arguments)
@@ -95,6 +96,16 @@ class SyntheticCoreDevice:
 
             self.fixture.root = self.remote
             directory = self.fixture.run_fixture(identifier, cpu=len(self.launches), changes=edit)
+            if len(self.launches) - 1 == self.http_failures_at:
+                stress = directory / 'stress.jsonl'
+                rows = [json.loads(line) for line in stress.read_text().splitlines()]
+                for row in rows:
+                    if row.get('phase') == 'complete':
+                        row.update(http_failure_count=213, error_count=0)
+                stress.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+                (directory / 'workload-failures.jsonl').write_text(json.dumps({
+                    'schema_version': 1, 'run_id': identifier, 'phase': 'measured',
+                    'sample_index': 1, 'kind': 'timeout', 'error_code': -1001}) + '\n')
             summary = test_ios_upload_boundary.UploadBoundaryTests().settled_sdk()
             summary['run_id'] = summary['upload_completion']['run_id'] = identifier
             summary['workload_status'] = 'completed'
@@ -135,6 +146,9 @@ class PhysicalCompareTests(unittest.TestCase):
         (self.app / 'binary').write_text('signed-app-fixture')
         self.core = SyntheticCoreDevice(self.fixture, self.remote)
         self.captures = []
+        self.authorization = MagicMock()
+        self.authorization.__enter__.return_value = self.authorization
+        self.enterContext(patch.object(device_runner, 'network_authorization', return_value=self.authorization))
         self.enterContext(patch.dict(device_matrix.os.environ, {**FIXTURE, 'FT_PERF_CLIENT_TOKEN': 'synthetic-secret'}))
         self.enterContext(patch.object(device_runner, 'ROOT', self.root))
         self.enterContext(patch.object(device_runner, 'CoreDevice', return_value=self.core))
@@ -167,8 +181,21 @@ class PhysicalCompareTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()), patch('sys.stderr', new_callable=io.StringIO):
             return device_matrix.execute_compare(args, profile)
 
+    def test_authorization_refresh_failure_blocks_next_case_and_preserves_completed_baseline(self):
+        self.authorization.check.side_effect = [None, RuntimeError('RVI authorization refresh failed')]
+        self.assertEqual(self.execute(repetitions=1), 1)
+        matrix = json.loads((self.output / 'matrix.json').read_text())
+        self.assertEqual(len(self.core.launches), 1)
+        self.assertEqual(matrix['cases'][0]['status'], 'completed')
+        self.assertEqual(matrix['cases'][1]['status'], 'failed')
+        self.assertIn('authorization refresh failed', matrix['cases'][1]['reason'])
+        self.authorization.__exit__.assert_called_once_with(None, None, None)
+
     def test_nine_physical_launches_keep_storage_pair_links_and_shared_report(self):
         self.assertEqual(self.execute(), 0)
+        self.assertEqual(self.authorization.check.call_count, 9)
+        self.authorization.__enter__.assert_called_once()
+        self.authorization.__exit__.assert_called_once_with(None, None, None)
         matrix = json.loads((self.output / 'matrix.json').read_text())
         self.assertEqual(len(self.core.launches), 9)
         self.assertFalse(any(command[:3] == ('device', 'uninstall', 'app') for command in self.core.calls))
@@ -193,6 +220,23 @@ class PhysicalCompareTests(unittest.TestCase):
     def test_original_two_case_compare_is_enabled(self):
         self.assertEqual(self.execute(repetitions=1, replay=False), 0)
         self.assertEqual(len(self.core.launches), 2)
+
+    def test_http_failure_stops_with_counts_and_retained_details(self):
+        self.core.http_failures_at = 0
+        self.assertEqual(self.execute(), 1)
+        self.assertEqual(len(self.core.launches), 1)
+        matrix = json.loads((self.output / 'matrix.json').read_text())
+        case = matrix['cases'][0]
+        self.assertEqual(case['status'], 'failed')
+        self.assertEqual(case['workload_failures']['http_failure_count'], 213)
+        self.assertEqual(case['workload_failures']['error_count'], 0)
+        self.assertIn('http_failure_count=213', case['reason'])
+        details = Path(case['workload_failures']['details_file'])
+        self.assertEqual(details.parent, Path(case['run_dir']))
+        self.assertIn(str(details), case['reason'])
+        self.assertEqual(json.loads(details.read_text())['error_code'], -1001)
+        self.assertTrue(all(row['status'] == 'pending' for row in matrix['cases'][1:]))
+        self.assertFalse((self.output / 'matrix_report.html').exists())
 
     def test_wrong_physical_evidence_stops_and_keeps_partial_report(self):
         self.core.corrupt_at = 1
