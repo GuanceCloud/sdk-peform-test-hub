@@ -274,9 +274,23 @@ def _bar_panel(title, labels, prepared, formatter, formatted, indices, width, bo
     lower, upper, ticks = bounds
     left = max(76, min(160, max(_bar_text_width(formatter(value), 12) for value in ticks) + 18))
     right, top, plot_height = 24, 76, 250
-    label_lines = max(len(str(labels[index]).split('\n')) for index in indices)
-    height = top + plot_height + max(72, label_lines * 16 + 38)
     plot_width = width - left - right
+    slot = plot_width / len(indices)
+    axis_labels = []
+    for index in indices:
+        lines = []
+        for line in str(labels[index]).split('\n'):
+            current = ''
+            for word in line.split(' '):
+                candidate = (current + ' ' + word).strip()
+                if current and _bar_text_width(candidate, 12) > slot - 10:
+                    lines.append(current)
+                    current = word
+                else:
+                    current = candidate
+            lines.append(current)
+        axis_labels.append(lines)
+    height = top + plot_height + max(72, max(map(len, axis_labels)) * 16 + 38)
     bottom = top + plot_height
     y_pos = lambda value: bottom - (value - lower) / (upper - lower) * plot_height
     zero = y_pos(0)
@@ -313,7 +327,6 @@ def _bar_panel(title, labels, prepared, formatter, formatted, indices, width, bo
         parts.append(rendered.replace('<text ', '<text class="bar-caption" ', 1))
         return y
 
-    slot = plot_width / len(indices)
     for position, index in enumerate(indices):
         center = left + (position + .5) * slot
         applicable = [item for item in prepared
@@ -322,7 +335,7 @@ def _bar_panel(title, labels, prepared, formatter, formatted, indices, width, bo
         bar_width = max(4, min(34, (slot - 26 - max(0, len(applicable)-1)*gap) / max(1, len(applicable))))
         total_width = len(applicable)*bar_width + max(0, len(applicable)-1)*gap
         parts.append(f'<line x1="{center:.1f}" y1="{bottom}" x2="{center:.1f}" y2="{bottom+5}" stroke="#94a3b8"/>')
-        for line_index, line in enumerate(str(labels[index]).split('\n')):
+        for line_index, line in enumerate(axis_labels[position]):
             parts.append(svg_text(center, bottom + 25 + line_index*16, line, size=12, color='#334155', anchor='middle'))
         for series_index, item in enumerate(applicable):
             x = center - total_width/2 + series_index*(bar_width+gap)
@@ -386,7 +399,9 @@ def build_grouped_bar_chart(title, labels, series, y_formatter, note="", show_mi
              f'<h4>{html.escape(title)}</h4>', '<div class="bar-chart-layout">']
     comparison_sections = _bar_comparison_sections(labels)
     for layout, width in (('large', 1100), ('medium', 720), ('compact', 520), ('small', 360)):
-        per_panel = min(6, max(1, (width-116)//slot))
+        # A baseline / SDK / Replay comparison remains one Cartesian plot even
+        # in narrow containers. Wrap labels and stagger captions within it.
+        per_panel = len(labels) if len(labels) <= 3 else min(6, max(1, (width-116)//slot))
         if comparison_sections is None and per_panel > 1 and per_panel < len(labels):
             per_panel -= per_panel % 2
         parts.append(f'<div class="bar-panels bar-panels-{layout}">')

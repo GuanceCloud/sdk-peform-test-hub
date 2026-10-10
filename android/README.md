@@ -97,7 +97,7 @@ the current shell:
 set -a
 source .env.android.local
 set +a
-RUN_DIR="perf-results/android/quick-compare-$(date +%Y%m%d-%H%M%S)"
+RUN_DIR="perf-results/android/${TARGET}-light-no-replay-$(date +%Y%m%d-%H%M%S)"
 
 python3 tools/perf/run.py --platform android --framework native \
   --target "$TARGET" --device "$DEVICE_SERIAL" --preflight \
@@ -127,7 +127,7 @@ selected device and APK from Quick Start. Run from the repository root:
 set -a
 source .env.android.local
 set +a
-RUN_DIR="perf-results/android/usage-stress-sqlite-$(date +%Y%m%d-%H%M%S)"
+RUN_DIR="perf-results/android/${TARGET}-both-no-replay-$(date +%Y%m%d-%H%M%S)"
 python3 tools/perf/run.py --platform android --framework native \
   --target "$TARGET" --device "$DEVICE_SERIAL" --mode compare --tiers light medium \
   --profile android/configs/native-usage-stress-sqlite.json \
@@ -141,7 +141,7 @@ For three configurations at the Light workload, add `--compare-replay`:
 python3 tools/perf/run.py --platform android --framework native \
   --target device --device "$DEVICE_SERIAL" --mode compare --tiers light \
   --compare-replay --repetitions 3 --profile android/configs/native-browsing.json \
-  --output "perf-results/android/light-replay-$(date +%Y%m%d-%H%M%S)/compare"
+  --output "perf-results/android/device-light-replay-$(date +%Y%m%d-%H%M%S)/compare"
 ```
 
 This executes baseline → Light Replay off → Light Replay on in each round,
@@ -374,7 +374,7 @@ set +a
 python3 tools/perf/run.py --platform android --framework native \
   --target "$TARGET" --device "$DEVICE_SERIAL" --mode compare --tiers light medium \
   --profile android/configs/native-browsing.json \
-  --output "perf-results/android/browsing-comparison-$(date +%Y%m%d-%H%M%S)/compare"
+  --output "perf-results/android/${TARGET}-both-no-replay-$(date +%Y%m%d-%H%M%S)/compare"
 ```
 
 Use a new output directory for each campaign. The Android adapter serves a bounded

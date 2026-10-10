@@ -661,6 +661,39 @@ def traffic_repetition_groups(groups, ordered=None):
             for group in (ordered or groups)]
 
 
+def ios_comparison_panels(summary):
+    """Keep configuration variants with their validated common baseline."""
+    groups = {group['group_id']: group for group in summary['groups']
+              if group['conditions'].get('platform') == 'ios'}
+    labels = {group['group_id']: chart_case_label(index, group['conditions'])
+              for index, group in enumerate(summary['groups'], 1)}
+    run_groups = {run['run_id']: run['group_id'] for run in summary['runs']}
+    references = defaultdict(set)
+    for run in summary['runs']:
+        pair = run.get('pair') or {}
+        baseline = run_groups.get(pair.get('baseline_run_id'))
+        if pair.get('eligible') and baseline in groups and run['group_id'] in groups:
+            references[run['group_id']].add(baseline)
+    cohorts = defaultdict(list)
+    for group in comparison_group_order(summary):
+        baselines = references.get(group['group_id'], set())
+        if len(baselines) == 1:
+            baseline = next(iter(baselines))
+            if groups[baseline]['conditions'].get('scenario') == 'baseline':
+                cohorts[baseline].append(group)
+    panels, claimed = [], set()
+    for baseline, variants in cohorts.items():
+        selected = [groups[baseline], *variants]
+        panels.append(([labels[group['group_id']] for group in selected], selected))
+        claimed.update(group['group_id'] for group in selected)
+    # Preserve legacy scenario cohorts for runs without validated pair links.
+    remaining = [group for group in groups.values() if group['group_id'] not in claimed]
+    for overview, selected in ios_scenario_panels(remaining):
+        panels.append(([labels[group['group_id']] if group else item['scenario']
+                        for item, group in zip(overview, selected)], selected))
+    return panels
+
+
 def replay_state(condition):
     if condition.get('scenario') == 'baseline':
         return 'off'
@@ -1031,15 +1064,14 @@ def _render(summary, paths=(), lang="en"):
                        [('run_id', 'Run'), ('count_source', 'Count source'),
                         ('rate_availability', 'Rate availability'),
                         ('ratio_availability', 'Ratio availability')])))
-    panels = ios_scenario_panels(summary['groups'])
+    panels = ios_comparison_panels(summary)
     cocos = cocos_panels(chart_groups, chart_labels)
     def cocos_heading(panel):
         return '<h3>' + display(' / '.join(panel['labels'])) + '</h3>'
     comparison_panels = []
-    for panel_overview, selected in panels:
-        labels = [item['configuration'] or item['scenario'] for item in panel_overview]
+    for labels, selected in panels:
         comparison_panels.append((labels, selected, '<h3>' + display(' / '.join(
-            item['configuration'] for item in panel_overview if item['configuration']) or 'No matching cases') + '</h3>'))
+            label for label, group in zip(labels, selected) if group) or 'No matching cases') + '</h3>'))
     for panel in cocos:
         comparison_panels.append((panel['labels'], panel['selected'], cocos_heading(panel)))
     other = [(chart_labels[group['group_id']], group)

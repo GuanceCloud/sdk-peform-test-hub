@@ -4,6 +4,7 @@ import io
 import json
 import tempfile
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 from unittest.mock import patch
 
@@ -268,8 +269,8 @@ class PublishReportOssTest(unittest.TestCase):
         for path in paths:
             self.assertIn(TARGET.base_url + path, page)
         self.assertEqual(page.count('<li>'), 4)
-        self.assertIn('>android/old-run · abc</a>', page)
-        self.assertIn('>cocos/ios/old-cocos · abc</a>', page)
+        self.assertIn('>android/old-run</a>', page)
+        self.assertIn('>cocos/ios/old-cocos</a>', page)
 
     def test_listing_handles_pagination(self):
         responses = [json.dumps({'IsTruncated': True, 'NextContinuationToken': 'next',
@@ -292,6 +293,38 @@ class PublishReportOssTest(unittest.TestCase):
         self.assertIn('>android/pixel10-batch</a>', page)
         self.assertIn('>cocos/android/game-batch</a>', page)
         self.assertNotIn(' · compare', page)
+
+    def test_homepage_groups_platforms_and_hides_archive_labels_without_changing_urls(self):
+        manifest = {'platform': 'ios', 'framework': 'native',
+                    'run': 'device-light-replay-20261009-223933',
+                    'revision': 'archive-a7324e7d8fd1', 'entry_point': 'compare/matrix_report.html'}
+        paths = ['android/device-light-replay-20261009-154318/compare/matrix_report.html',
+                 'android/device-medium-replay-20261010-002201-96963/compare/matrix_report.html',
+                 'cocos/android/device-light-replay-20261008-120000/compare/matrix_report.html']
+        page = publisher.homepage([TARGET.prefix + path for path in paths], TARGET, [manifest])
+        android = page.split('id="platform-android"', 1)[1].split('</section>', 1)[0]
+        ios = page.split('id="platform-ios"', 1)[1].split('</section>', 1)[0]
+        self.assertIn('<h2 id="heading-android">Android</h2><span>3 reports</span>', android)
+        self.assertIn('<h2 id="heading-ios">iOS</h2><span>1 report</span>', ios)
+        self.assertNotIn(manifest['run'], android)
+        self.assertNotIn('device-medium', ios)
+        self.assertLess(android.index('device-medium'), android.index('device-light-replay-20261009'))
+        self.assertIn('class="framework">Cocos</span>', android)
+        self.assertIn('datetime="2026-10-09T22:39:33"', ios)
+        for path in paths:
+            self.assertIn(TARGET.base_url + path, page)
+        archive_url = publisher.object_url(TARGET, publisher.publication_prefix(TARGET, manifest)
+                                           + manifest['entry_point'])
+        self.assertIn(archive_url, ios)
+        visible = []
+
+        class VisibleText(HTMLParser):
+            def handle_data(self, data):
+                visible.append(data)
+
+        VisibleText().feed(page)
+        self.assertNotIn('archive-', ''.join(visible))
+        self.assertNotIn('pixel10', page)
 
     def test_single_report_directory_is_archived_with_its_evidence(self):
         with tempfile.TemporaryDirectory() as directory:

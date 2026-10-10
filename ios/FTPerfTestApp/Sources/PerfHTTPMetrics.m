@@ -3,6 +3,25 @@
 @property NSMutableDictionary *phases;
 @end
 @implementation PerfHTTPMetrics
++ (NSDictionary *)failureForResponse:(NSURLResponse *)response bodyBytes:(NSUInteger)bytes
+                  expectedBodyBytes:(NSUInteger)expected error:(NSError *)error {
+    NSNumber *status=[response isKindOfClass:NSHTTPURLResponse.class] ? @([(NSHTTPURLResponse *)response statusCode]) : nil;
+    if(!error && status.integerValue==200 && bytes==expected) return nil;
+    NSString *kind=error ? @"transport_error" : !status ? @"missing_http_response" : status.integerValue!=200 ? @"http_status" : @"body_length";
+    if([error.domain isEqual:NSURLErrorDomain]) {
+        switch(error.code) {
+            case NSURLErrorTimedOut: kind=@"timeout"; break;
+            case NSURLErrorNetworkConnectionLost: kind=@"connection_lost"; break;
+            case NSURLErrorCannotConnectToHost: kind=@"cannot_connect"; break;
+            case NSURLErrorNotConnectedToInternet: kind=@"not_connected"; break;
+            case NSURLErrorCancelled: kind=@"cancelled"; break;
+        }
+    }
+    // Only retain known system domains; an arbitrary domain may contain data.
+    NSString *domain=error && [@[NSURLErrorDomain,NSPOSIXErrorDomain,NSCocoaErrorDomain] containsObject:error.domain] ? error.domain : error ? @"other" : nil;
+    return @{@"kind":kind,@"http_status":status ?: NSNull.null,@"response_body_bytes":@(bytes),
+        @"expected_body_bytes":@(expected),@"error_domain":domain ?: NSNull.null,@"error_code":error ? @(error.code) : NSNull.null};
+}
 - (instancetype)init { if ((self = [super init])) _phases = [NSMutableDictionary new]; return self; }
 - (NSDictionary *)snapshotForPhase:(NSString *)phase {
     @synchronized (self) { return [self.phases[phase] copy] ?: @{@"rx":@0, @"tx":@0, @"rx_body_bytes":@0, @"tx_body_bytes":@0, @"rx_header_bytes":@0, @"tx_header_bytes":@0, @"tasks":@0, @"missing_tasks":@0, @"completed_tasks":@0}; }

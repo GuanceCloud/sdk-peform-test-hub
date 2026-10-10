@@ -23,7 +23,50 @@ is unchanged. HTML/Word consume the same normalized budget/image evidence.
 For manual runs, `http_fixture.py --kind browsing_v4 --host <reachable-address>
 --port 8767 --output <ignored-run-dir>/http-workload.jsonl` serves the same
 4 KiB/16 KiB input contract. It accepts workload GETs only, caps connection
-workers at 16 and closes them on Ctrl-C. It is separate from the SDK intake URL.
+workers at 16 by default and closes them on Ctrl-C. `--workers 256` selects a
+bounded capacity comparison; supported values are 1-256 and do not change the
+app's producer `--threads`. It is separate from the SDK intake URL.
+Workers are created on demand for accepted connections, rather than preallocated
+at the configured limit. This limit is separate from requested/effective listen
+backlog and from the client's unfinished-operation limit.
+The current browsing fixture sends `Connection: close` after each response so
+idle keepalive connections cannot reserve all workers. Response sizes and pixels
+are unchanged; each workload record declares its `connection_policy`. Start a new
+comparison with a fresh matched baseline after updating the fixture: connection
+reuse affects HTTP timing and wire traffic. Historical fixture kinds retain
+their connection reuse behavior, and the SDK upload collector still supports
+keepalive.
+
+Browsing fixtures request a bounded listen backlog of 256 with 16 default workers.
+`server_listen_backlog` reports that requested value; the operating system may
+cap it at a lower value (for example, macOS `kern.ipc.somaxconn`). It does not
+report the effective queue length or queue occupancy.
+An independent thread records `fixture_capacity` samples every second, including
+active/peak workers, whether the accept loop is waiting for a worker, and that
+wait's elapsed time. `worker_limit_reached` and `worker_admitted_after_wait` events
+capture shorter waits. Each workload receipt also includes admission wait time;
+`fixture_response_failure` records disconnected or timed-out response writes
+without URLs, payloads or error descriptions. Peaks cover the fixture lifetime;
+the operating system listen queue's actual occupancy remains unobserved.
+Browsing workload receipts and response-write outcomes retain only validated
+synthetic `x-ft-perf-request-id` values (`warmup-<index>` / `measured-<index>`).
+`fixture_response_complete` records the write duration and attempted byte count;
+a successful socket write does not establish that the phone received the body.
+Align IDs within the case's timestamps; IDs are reused across cases, and a new
+fixture configuration requires a fresh matched baseline and complete comparison.
+
+After restarting an older fixture to load these diagnostics, follow its existing
+log in a second terminal without opening another server:
+
+```sh
+python3 tools/perf/http_fixture.py --monitor --monitor-seconds 300 \
+  --output perf-results/ios/<fixture-directory>/http-workload.jsonl
+```
+
+The monitor labels the last retained sample separately, then counts new live
+samples and worker-limit events. Its summary does not claim that a stall shorter
+than the sampling interval was absent. The workload and SDK delivery validity
+rules remain unchanged; start a new matched baseline after changing the fixture.
 
 ## Selecting the report entry point
 
@@ -80,11 +123,19 @@ baseline links place matching matrix groups next to each other while preserving
 case IDs and the normalized summary order.
 Matrix bar layouts also retain the boundaries of those baseline comparison
 groups. A wide chart keeps a baseline and its linked SDK configurations on the
-same panel when they fit; narrower containers split only within that group and
-show its case labels above the panels. A row never joins the tail of one linked
-baseline group to another. Only unambiguous eligible pair links establish these
-groups; matching rates or adjacent labels do not. All panels retain the chart's
-shared Y range and the original metric values.
+same panel when they fit; larger comparisons in narrower containers split only
+within that group and show its case labels above the panels. A row never joins
+the tail of one linked baseline group to another. Only unambiguous eligible pair
+links establish these groups; matching rates or adjacent labels do not. All panels
+retain the chart's shared Y range and the original metric values.
+Native iOS matrix charts keep all configuration variants linked to the same
+validated baseline together, including SDK configurations with Replay off and
+on. This grouping applies to resources, workload metrics and aligned timelines;
+it does not pool configurations or change comparison eligibility. Unlinked runs
+retain their recorded scenario cohorts. Comparisons of up to three cases stay
+in one Cartesian plot at every responsive width and in print, using wrapped
+case labels and staggered captions where needed. Larger comparisons may still
+use stacked panels with a shared scale.
 Native resource charts annotate both mean and peak bars with their respective
 valid paired differences. Each annotation is the median of per-run SDK minus
 linked-baseline values, not the difference between the two displayed medians.
@@ -107,6 +158,13 @@ a retained report; saved reports and raw evidence are not modified.
 Physical native iOS performance runs default to `FT_PERF_IOS_NETWORK_CAPTURE=rvi`
 (explicit `off` disables collection). `ios/tools/rvi_network.py` owns USB RVI and
 Apple PKTAP capture; authenticate with `sudo -v` in the caller's terminal first.
+The physical runner refreshes existing authorization with `sudo -n -v` every
+60 seconds in the same terminal context for the entire workflow, including
+comparison cooldown and upload drain. The helper stops on completion, failure or
+interruption, never prompts for a password and never changes sudo policy. Missing
+initial authorization blocks execution; refresh failure blocks the next compare
+case. Plans, preflight, recollection and capture-disabled workflows do not start
+the helper. Each new capture also checks authorization before device operations.
 `rvi_network_evidence.py` validates launch/run/PID/bundle identity, native phase
 digests, metadata and coverage, then sums attributed physical-interface IP packet
 lengths. Payloads are not saved. Its `ios_rvi_pktap_v1` process observations feed
@@ -132,6 +190,20 @@ scopes, collection windows and evidence. Traffic labels use decimal KB/MB/GB;
 raw calculations remain in bytes.
 
 ## Publishing reports to the OSS viewing site
+
+Name comparison batch directories consistently across platforms:
+`perf-results/<platform-or-framework>/<target>-<tier>-<replay-mode>-<YYYYMMDD-HHMMSS>/`.
+Use `device` or `simulator` for target; `light`, `medium` or `both` for tier;
+and `replay` for a Replay comparison, or `no-replay` for a comparison without
+Replay. The timestamp records local batch creation time. Do not substitute a
+device model for target or append a process ID. Keep device identity in recorded
+metadata. Choose a new timestamp if the directory already exists; never reuse
+a prior batch for a new run. Pass the selected directory explicitly through
+`--output "<batch>/compare"`; directory naming does not change CLI defaults.
+Renamed local batches retain an old-path alias when existing manifests contain
+absolute paths. Preserve raw bytes, internal case/run IDs and archive revisions.
+Already-published archive URLs remain historical paths; naming changes do not
+relocate or delete them.
 
 Each report describes the tested SDK combination, not a single SDK package.
 The publisher archives the entire report batch directory, including the final
@@ -168,7 +240,7 @@ Paths under the configured OSS prefix retain the platform/framework layout:
 - Cocos: `cocos/<native-platform>/<run>/archive-<hash>/<original-relative-path>`.
 
 For example, the final report for the Pixel 10 batch is at
-`android/pixel10-light-replay-20261009-154318/archive-<hash>/compare/matrix_report.html`.
+`android/device-light-replay-20261009-154318/archive-<hash>/compare/matrix_report.html`.
 Its JSON remains at `compare/matrix_summary.json`; raw evidence retains the
 `compare/runs/` layout. Platform and framework come from recorded metadata;
 historical Cocos exports use their recorded `native_platform`. Directory inputs
@@ -204,6 +276,11 @@ all individual-run HTML files. Incomplete archives are not indexed. The publishe
 rebuilds both `index.html` and the exact trailing-slash homepage object. Earlier
 report-only and SDK/version paths remain linked with platform/framework/run
 labels; existing objects are retained without relocation or deletion.
+The homepage separates Android and iOS into clearly labeled sections, shows
+native/framework badges and batch creation times, and sorts each platform's runs
+newest first. Archive hashes remain in report URLs but are omitted from visible
+entry labels. Rebuilding the index follows the current OSS object paths, including
+manually renamed report-only directories.
 
 Run from the repository root:
 

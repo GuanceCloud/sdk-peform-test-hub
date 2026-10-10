@@ -210,7 +210,19 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
                 data = load_run(directory)
                 statistics = run_statistics(data)
                 if not statistics['valid']:
-                    raise RuntimeError('Invalid measured case: ' + '; '.join(statistics['reasons']))
+                    reason = 'Invalid measured case: ' + '; '.join(statistics['reasons'])
+                    complete = [row for row in data['stress'] if row.get('phase') == 'complete']
+                    if len(complete) == 1:
+                        counts = {key: complete[0][key] for key in ('http_failure_count', 'error_count')
+                                  if isinstance(complete[0].get(key), int)
+                                  and not isinstance(complete[0][key], bool) and complete[0][key] >= 0}
+                        if any(counts.values()):
+                            details = directory / 'workload-failures.jsonl'
+                            case['workload_failures'] = {**counts, 'details_file': str(details) if details.is_file() else None}
+                            reason += '; measured ' + ', '.join(f'{key}={value}' for key, value in counts.items())
+                            reason += ('; details: ' + str(details) if details.is_file()
+                                       else '; per-request details unavailable in this host build')
+                    raise RuntimeError(reason)
                 run = data['run']
                 if validate_case is not None:
                     validate_case(run, case_profile)

@@ -21,6 +21,7 @@ import tempfile
 import time
 import uuid
 from upload_boundary import require_disposable_storage, require_settled_history, collection_budget
+from rvi_network import network_authorization
 
 ROOT=Path(__file__).resolve().parents[2]
 BUNDLE='com.ft.perftest.ios'
@@ -334,7 +335,7 @@ def device_lock(identifier):
 def execute(args, profile=None):
     if args.resume or args.preflight:
         return _execute(args,profile)
-    with device_lock(args.device):
+    with device_lock(args.device), network_authorization(args):
         return _execute(args,profile)
 
 
