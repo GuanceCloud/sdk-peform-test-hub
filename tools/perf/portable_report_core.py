@@ -282,6 +282,8 @@ def selected_acceptance_input(value):
             'status': select(item.get('status'), ('execution', 'measurement', 'delivery')),
             'comparison_eligible': item.get('comparison_eligible') if type(item.get('comparison_eligible')) is bool else None,
             'analytical_comparison_eligible': item.get('analytical_comparison_eligible') if type(item.get('analytical_comparison_eligible')) is bool else None,
+            'execution_provenance_reasons': [reason for reason in (item.get('execution_provenance_reasons') or [])
+                                             if isinstance(reason, str) and reason],
             'metrics': selected_metric_facts(item.get('metrics')),
             'data_metrics': selected_metric_facts(item.get('data_metrics'))}
     return {'profile': {**select(profile, ('schema_version', 'profile_id', 'version')),
@@ -302,6 +304,7 @@ def report_assessment(status):
                                             ('profile_id', 'threshold_version')}
         selected['acceptance_evaluation']['cases'] = {
             case_id: {'engineering_eligible': case.get('engineering_eligible'),
+                      'engineering_reasons': json_safe(case.get('engineering_reasons')),
                       'data_metrics': selected_metric_facts(case.get('data_metrics')),
                       'rules': [{key: json_safe(rule.get(key)) for key in
                                 ('metric_id', 'verdict', 'reason', 'median', 'min', 'max', 'limit', 'operator',

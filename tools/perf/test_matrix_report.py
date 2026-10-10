@@ -127,6 +127,61 @@ class MatrixReportTests(unittest.TestCase):
             (directory / (name+'.jsonl')).write_text(''.join(json.dumps(row)+'\n' for row in rows))
         return directory
 
+    def test_creator2_retained_diagnostics_validate_workload_reports_without_strict_acceptance(self):
+        from generate_word_report import build_analysis
+        paths = []
+        for index in range(3):
+            identifier, launch_id = f'creator2-{index}', f'launch-{index}'
+            def configure(run):
+                run.update(native_platform='android', creator_version='2.4.9',
+                           build_identity='cocos2-source-sha256:' + 'a' * 64,
+                           host_launch_id=launch_id, cache_isolation='preserved_storage',
+                           isolation_evidence={'version': 1, 'launch_id': launch_id, 'process_id': None},
+                           process_boundary={'version': 1, 'launch_id': launch_id,
+                                             'policy': 'settled_preserved_process_v1', 'history_settled': True})
+                run['device'].update(simulator=None)
+                run['config']['duration_seconds'] = 60
+            original = self.run_fixture(identifier, changes=configure)
+            path = self.root / launch_id / 'runs' / identifier
+            path.parent.mkdir(parents=True)
+            original.rename(path)
+            (path.parent.parent / 'launch.json').write_text(json.dumps({
+                'launch_id': launch_id, 'framework': 'cocos', 'platform': 'android',
+                'native_platform': 'android', 'target': 'device', 'mode': 'single',
+                'scenario': 'baseline', 'process_boundary': {'launch_id': launch_id}, 'run_dir': str(path)}))
+            (path / 'sdk_diagnostics.json').write_text(json.dumps({
+                'schema_version': 1, 'run_id': identifier, 'summary': {
+                    'schema_version': 1, 'platform': 'android', 'process_scope': 'caller_process',
+                    'process_id': 123 + index}}))
+            (path / 'summary.json').write_text(json.dumps({
+                'run_id': identifier, 'status': 'completed', 'workload_status': 'completed',
+                'measurement_status': 'exploratory', 'delivery_status': 'not_required'}))
+            event = json.loads((path / 'stress.jsonl').read_text())
+            event.update(duration_ms=60000, sample_completed_count=1200)
+            (path / 'stress.jsonl').write_text(json.dumps(event) + '\n')
+            resources = json.loads((path / 'resource_samples.jsonl').read_text())
+            resources.update(sample_interval_ms=60000, memory_pss_kb=2048)
+            (path / 'resource_samples.jsonl').write_text(json.dumps(resources) + '\n')
+            frames = json.loads((path / 'frame_samples.jsonl').read_text())
+            frames.update(frame_count=3600, foreground_duration_ms=60000)
+            (path / 'frame_samples.jsonl').write_text(json.dumps(frames) + '\n')
+            paths.append(path)
+        raw_files = {file: file.read_bytes() for path in paths for file in path.iterdir() if file.is_file()}
+        result = summarize(paths, acceptance_policy='default')
+        self.assertTrue(result['acceptance_input']['target']['recorded_device_execution'])
+        self.assertIsNone(result['acceptance_input']['target']['synthetic'])
+        self.assertIsNone(result['acceptance_input']['target']['isolation'])
+        self.assertEqual(result['assessment']['validity_verdict'], 'pass')
+        self.assertEqual(result['assessment']['load_verdict'], 'pass')
+        self.assertEqual(result['report_status']['verdict'], 'inconclusive')
+        self.assertTrue(all(row['execution_provenance']['build_identity_scope'] == 'creator2_source'
+                            for row in result['runs']))
+        self.assertIn('已达到目标负载，报告数据有效', render(result, paths, 'zh'))
+        word = build_analysis(paths, acceptance_policy='default')
+        self.assertEqual(word['report_status'], result['report_status'])
+        self.assertEqual(word['assessment'], result['assessment'])
+        self.assertEqual({file: file.read_bytes() for file in raw_files}, raw_files)
+
     def test_different_contracts_and_duration_scopes_form_separate_groups(self):
         a = self.run_fixture('a')
         b = self.run_fixture('b')

@@ -64,6 +64,32 @@ class ReportAssessmentTests(unittest.TestCase):
         source['target']['synthetic'] = True
         self.assertEqual(report_assessment(self.status(source))['engineering_verdict'], 'inconclusive')
 
+    def test_workload_diagnostics_identify_missing_execution_provenance(self):
+        source = copy.deepcopy(self.source)
+        source['target'].update(synthetic=None, recorded_device_execution=False)
+        source['cases']['sdk_light']['execution_provenance_reasons'] = [
+            'run-one: Recorded process ID is missing or invalid']
+        status = self.status(source)
+        status['assessment_scope'] = 'workload'
+        view = report_assessment(status)
+        self.assertEqual(view['load_verdict'], 'pass')
+        self.assertEqual(view['validity_verdict'], 'inconclusive')
+        self.assertIn('sdk_light: run-one: Recorded process ID is missing or invalid', view['reasons'])
+        self.assertNotIn('sdk_light: Execution, upload or analytical pairing evidence is incomplete', view['reasons'])
+        visible = assessment_card(status, 'zh')
+        self.assertIn('运行进程编号缺失或无效', visible)
+        self.assertNotIn('执行、上传或分析配对证据不完整', visible)
+
+    def test_workload_diagnostics_keep_delivery_and_pairing_failures_separate(self):
+        source = copy.deepcopy(self.source)
+        source['cases']['sdk_light']['status']['delivery'] = 'unknown'
+        source['cases']['sdk_light'].update(comparison_eligible=False, analytical_comparison_eligible=False)
+        status = self.status(source)
+        status['assessment_scope'] = 'workload'
+        reasons = report_assessment(status)['reasons']
+        self.assertIn('sdk_light: SDK upload settlement does not satisfy the case policy', reasons)
+        self.assertIn('sdk_light: Analytical baseline pairing evidence is incomplete', reasons)
+
     def test_no_rules_explains_the_gate_without_claiming_a_failure(self):
         status = report_status({'sdk_light': {**self.source['cases']['sdk_light']['status'], 'verdict': 'inconclusive'}})
         view = report_assessment(status)

@@ -5,6 +5,7 @@ import html
 import json
 import math
 from pathlib import Path
+import re
 import statistics
 import subprocess
 import sys
@@ -131,6 +132,91 @@ def redact(value):
     return value
 
 
+def cocos_launch_evidence(path, run):
+    """Read an identity-matched runner sidecar, including relocated archives."""
+    launch_path = path.parent.parent / 'launch.json'
+    if (run.get('platform') != 'cocos' or run.get('native_platform') not in ('android', 'ios')
+            or not launch_path.is_file()):
+        return None
+    try:
+        launch = read_json(launch_path)
+    except (OSError, ValueError):
+        return None
+    launch_id = run.get('host_launch_id')
+    boundary = run.get('process_boundary')
+    launch_boundary = launch.get('process_boundary') if isinstance(launch, dict) else None
+    if (isinstance(launch, dict) and isinstance(launch_id, str) and launch_id
+            and path.parent.name == 'runs' and path.parent.parent.name == launch_id
+            and path.name == run['run_id']
+            and launch.get('launch_id') == launch_id
+            and isinstance(boundary, dict) and boundary.get('launch_id') == launch_id
+            and isinstance(launch_boundary, dict) and launch_boundary.get('launch_id') == launch_id
+            and launch.get('framework') == 'cocos'
+            and launch.get('platform') == run.get('native_platform')
+            and launch.get('native_platform') == run.get('native_platform')
+            and launch.get('scenario') == run.get('scenario')
+            and launch.get('mode') == 'single'
+            and isinstance(launch.get('run_dir'), str)
+            and Path(launch['run_dir']).name == run['run_id']
+            and launch.get('target') in ('simulator', 'device')):
+        return launch
+    return None
+
+
+def execution_provenance(run, launch, diagnostics):
+    """Project recorded execution identity without certifying cache isolation.
+
+    Creator 2 exports a source digest rather than an executable digest. A linked
+    runner launch and caller-process diagnostic export can establish exploratory
+    execution provenance; they cannot establish a binary hash or clean storage.
+    """
+    reasons, sources = [], ['run.json']
+    if (run.get('synthetic') is True or run.get('synthetic_fixture') is True
+            or run.get('evidence_kind') == 'synthetic_report_fixture'):
+        reasons.append('Run is explicitly marked as synthetic')
+    device = run.get('device')
+    simulator = device.get('simulator') if isinstance(device, dict) else None
+    if launch is not None and type(simulator) is bool and simulator != (launch['target'] == 'simulator'):
+        reasons.append('Recorded device target conflicts with runner launch')
+    isolation = run.get('isolation_evidence')
+    isolation = isolation if isinstance(isolation, dict) else {}
+    launch_id = isolation.get('launch_id')
+    if (isolation.get('version') != 1 or not isinstance(launch_id, str) or not launch_id
+            or (run.get('host_launch_id') is not None and run['host_launch_id'] != launch_id)):
+        reasons.append('Recorded launch identity is missing or inconsistent')
+    pid = isolation.get('process_id')
+    diagnostic = diagnostics.get('summary', {})
+    linked_diagnostic = (launch is not None and diagnostics.get('schema_version') == 1
+                         and diagnostics.get('run_id') == run['run_id']
+                         and diagnostic.get('schema_version') == 1
+                         and diagnostic.get('platform') == run.get('native_platform')
+                         and diagnostic.get('process_scope') == 'caller_process'
+                         and type(diagnostic.get('process_id')) is int and diagnostic['process_id'] > 0)
+    if linked_diagnostic:
+        sources.extend(['../../launch.json', 'sdk_diagnostics.json:summary.process_id'])
+        if pid is None:
+            pid = diagnostic['process_id']
+        elif pid != diagnostic['process_id']:
+            reasons.append('Recorded process ID conflicts with caller-process diagnostics')
+    if type(pid) is not int or pid <= 0:
+        reasons.append('Recorded process ID is missing or invalid')
+    build = str(run.get('build_identity', ''))
+    build_scope = None
+    if re.fullmatch(r'sha256:[0-9a-f]{64}', build):
+        build_scope = 'executable'
+    elif (run.get('platform') == 'cocos' and run.get('creator_version') == '2.4.9'
+          and re.fullmatch(r'cocos2-source-sha256:[0-9a-f]{64}', build)):
+        build_scope = 'creator2_source'
+        if launch is None:
+            reasons.append('Creator 2 source identity requires a matching runner launch')
+        elif '../../launch.json' not in sources:
+            sources.append('../../launch.json')
+    else:
+        reasons.append('Recorded build identity is missing or unsupported')
+    return {'recorded': not reasons, 'launch_id': launch_id, 'process_id': pid,
+            'build_identity_scope': build_scope, 'sources': sources, 'reasons': reasons}
+
+
 def load_run(path):
     run = read_json(path / 'run.json')
     if not isinstance(run, dict) or not isinstance(run.get('run_id'), str) or not run['run_id']:
@@ -163,35 +249,13 @@ def load_run(path):
     # Early Cocos Android probes omitted the target kind. The owned runner
     # records its validated device target beside the collection; use it only
     # when the raw run, directory, process boundary and sidecar identities agree.
-    launch_path = path.parent.parent / 'launch.json'
+    launch = cocos_launch_evidence(path, run)
     device = run.get('device')
-    if (run.get('platform') == 'cocos' and run.get('native_platform') in ('android', 'ios') and isinstance(device, dict)
-            and device.get('simulator') is None and launch_path.is_file()):
-        try:
-            launch = read_json(launch_path)
-        except (OSError, ValueError):
-            launch = None
-        launch_id = run.get('host_launch_id')
-        boundary = run.get('process_boundary')
-        launch_boundary = launch.get('process_boundary') if isinstance(launch, dict) else None
-        if (isinstance(launch, dict) and isinstance(launch_id, str) and launch_id
-                and path.parent.name == 'runs' and path.parent.parent.name == launch_id
-                and path.name == run['run_id']
-                and launch.get('launch_id') == launch_id
-                and isinstance(boundary, dict) and boundary.get('launch_id') == launch_id
-                and isinstance(launch_boundary, dict) and launch_boundary.get('launch_id') == launch_id
-                and launch.get('framework') == 'cocos'
-                and launch.get('platform') == run.get('native_platform')
-                and launch.get('native_platform') == run.get('native_platform')
-                and launch.get('scenario') == run.get('scenario')
-                and launch.get('mode') == 'single'
-                and isinstance(launch.get('run_dir'), str)
-                and Path(launch['run_dir']).name == run['run_id']
-                and launch.get('target') in ('simulator', 'device')):
-            device['simulator'] = launch['target'] == 'simulator'
-            device['simulator_source'] = 'runner_verified_target'
-            device['simulator_source_artifact'] = '../../launch.json'
-            normalization_sources.append('../../launch.json')
+    if launch is not None and isinstance(device, dict) and device.get('simulator') is None:
+        device['simulator'] = launch['target'] == 'simulator'
+        device['simulator_source'] = 'runner_verified_target'
+        device['simulator_source_artifact'] = '../../launch.json'
+        normalization_sources.append('../../launch.json')
     artifact_rows = {name: read_lines(path / (name + '.jsonl')) for name in
                      ('stress', 'resource_samples', 'frame_samples', 'replay_samples', 'compatibility', 'network-images')}
     for name, rows in artifact_rows.items():
@@ -266,6 +330,7 @@ def load_run(path):
                 evidence, artifact_rows['stress'], run, artifact_rows['resource_samples'])
             normalization_sources.extend(['process-network/metadata.json', 'process-network/samples.jsonl'])
     return {'run': run, 'identity': report_identity(run), 'summary': summary,
+            'execution_provenance': execution_provenance(run, launch, diagnostic_export),
             'process_network_samples': process_rows, 'process_network_unavailable_reason': process_reason,
             'uploaded_events': uploads, 'normalization_sources': normalization_sources, **artifact_rows}
 
@@ -382,6 +447,7 @@ def _generate(path, baseline_path=None, lang="en"):
         validity = {'reasons': workload_validity_reasons(run, summary, data['stress'],
                                                         data['compatibility'])[2]}
     evidence = {'generator_version': GENERATOR_VERSION, 'identity': data['identity'], 'measurement_contract': contract(run),
+                'execution_provenance': data['execution_provenance'],
                 'duration_statistics': [{'scenario': row.get('scenario'),
                                          'case_id': row.get('case_id', row.get('scenario')),
                                          'repetition': row.get('repetition'),

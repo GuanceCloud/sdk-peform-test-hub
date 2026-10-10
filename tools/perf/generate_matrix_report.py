@@ -286,16 +286,10 @@ def acceptance_evidence(profile, summaries, run_rows, records):
                                       run.get('evidence_kind') != 'synthetic_report_fixture' for run in runs) else None
     isolation_rows = [run.get('isolation_evidence') for run in runs]
     launch_ids = [row.get('launch_id') if isinstance(row, dict) else None for row in isolation_rows]
-    # Historical native exports lack an explicit synthetic flag. Preserve that
-    # formal uncertainty while checking their recorded executable/process launch
-    # identity for the narrower engineering assessment.
+    # Preserve formal uncertainty while using identity-matched native diagnostics
+    # and runner sidecars for the narrower workload/engineering assessment.
     recorded_execution = bool(runs) and all(
-        run.get('synthetic') is not True and run.get('evidence_kind') != 'synthetic_report_fixture'
-        and re.fullmatch(r'sha256:[0-9a-f]{64}', str(run.get('build_identity', '')))
-        and isinstance(row, dict) and row.get('version') == 1
-        and isinstance(row.get('launch_id'), str) and row['launch_id']
-        and type(row.get('process_id')) is int and row['process_id'] > 0
-        for run, row in zip(runs, isolation_rows))
+        records[identifier]['data']['execution_provenance']['recorded'] for identifier in by_run)
     isolated = bool(runs) and all(isinstance(row, dict) and
                                   row.get('process_identity_verified') is True and
                                   row.get('clean_storage_verified') is True and
@@ -378,6 +372,9 @@ def acceptance_evidence(profile, summaries, run_rows, records):
                 metrics[metric_id]['count'] = len({row['pair']['baseline_run_id'] for row in valid})
         cases[identifier] = {'status': {key: same_status(key) for key in
                                         ('execution', 'measurement', 'delivery')},
+                             'execution_provenance_reasons': [run_id + ': ' + reason
+                                 for run_id in group['run_ids']
+                                 for reason in records[run_id]['data']['execution_provenance']['reasons']],
                              'analytical_comparison_eligible': (group['conditions'].get('scenario') == 'baseline' or
                                                                (group['paired_repetitions'] >= 3 and group['independent_baselines'] >= 3)),
                              'comparison_eligible': (group['conditions'].get('scenario') == 'baseline' or
@@ -459,6 +456,7 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
         canonical = json.dumps(condition, sort_keys=True, ensure_ascii=False)
         group_id = hashlib.sha256(canonical.encode()).hexdigest()[:16]
         row = {'run_id': identifier, 'group_id': group_id, 'metrics': stats['metrics'],
+               'execution_provenance': data['execution_provenance'],
                'sdk_event_cache_evidence': stats['sdk_event_cache_evidence'],
                'uploaded_events': data.get('uploaded_events', {}),
                'network_images': data.get('network-images', []),

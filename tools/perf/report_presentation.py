@@ -461,13 +461,19 @@ def verdict_diagnostics(summary, lang='en'):
     if status.get('assessment_scope') == 'workload':
         details = summary.get('assessment') or assessment_details(status)
         add('Report', 'matrix_summary.json → assessment.reasons', details['reasons'] or [details['primary_reason']])
+        baseline_groups = {group['group_id'] for group in summary.get('groups', [])
+                           if group.get('conditions', {}).get('scenario') == 'baseline'}
         for row in summary.get('runs', []):
             dimensions = row.get('status_dimensions') or {}
             for key in ('execution', 'measurement', 'delivery'):
                 add(row['run_id'], (dimensions.get('sources') or {}).get(key) or key,
                     [status_value(dimensions.get(key) or 'N/A', lang)])
             pair = row.get('pair') or {}
-            if pair.get('reasons'):
+            provenance = row.get('execution_provenance') or {}
+            if provenance:
+                add(row['run_id'], ' + '.join(provenance.get('sources', [])),
+                    provenance.get('reasons') or ['Recorded execution provenance'])
+            if pair.get('reasons') and row.get('group_id') not in baseline_groups:
                 add(row['run_id'], 'matrix_summary.json → runs[].pair.reasons', pair['reasons'])
         return rows
     if status.get('reasons'):

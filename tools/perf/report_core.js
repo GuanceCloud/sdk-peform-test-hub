@@ -685,13 +685,25 @@ var FTPerfReportCore = (function () {
       });
       var verdict = caseReasons.length || rules.some(function (rule) { return rule.verdict === 'inconclusive'; }) ?
         'inconclusive' : rules.some(function (rule) { return rule.verdict === 'fail'; }) ? 'fail' : 'pass';
+      var engineeringReasons = [];
+      if (!(target.synthetic === false ||
+            (target.synthetic == null && target.recorded_device_execution === true))) {
+        var provenanceReasons = item.execution_provenance_reasons;
+        if (target.synthetic === true) engineeringReasons.push('Run is explicitly marked as synthetic');
+        else if (Array.isArray(provenanceReasons) && provenanceReasons.length)
+          engineeringReasons.push.apply(engineeringReasons, provenanceReasons);
+        else engineeringReasons.push('Recorded build and process execution provenance is unverified');
+      }
+      if (status.execution !== 'completed') engineeringReasons.push('Workload execution is incomplete');
+      if (status.measurement !== 'valid' && status.measurement !== 'exploratory')
+        engineeringReasons.push('Measurement evidence is unusable');
+      if (status.delivery !== policy.delivery_policy)
+        engineeringReasons.push('SDK upload settlement does not satisfy the case policy');
+      if (policy.comparison_required && item.comparison_eligible !== true && item.analytical_comparison_eligible !== true)
+        engineeringReasons.push('Analytical baseline pairing evidence is incomplete');
       outcomes[caseID] = {verdict: verdict, reasons: caseReasons, rules: rules,
         data_metrics: item.data_metrics || {},
-        engineering_eligible: (target.synthetic === false ||
-          (target.synthetic == null && target.recorded_device_execution === true)) && status.execution === 'completed' &&
-          (status.measurement === 'valid' || status.measurement === 'exploratory') &&
-          status.delivery === policy.delivery_policy &&
-          (!policy.comparison_required || item.comparison_eligible === true || item.analytical_comparison_eligible === true)};
+        engineering_eligible: engineeringReasons.length === 0, engineering_reasons: engineeringReasons};
       if (caseReasons.length) reasons.push.apply(reasons, caseReasons);
       rules.forEach(function (rule) {
         if (rule.reason) reasons.push(caseID + ' / ' + rule.metric_id + ': ' + rule.reason);
@@ -937,7 +949,11 @@ var FTPerfReportCore = (function () {
     var cases = evaluation && evaluation.cases || {};
     Object.keys(cases).forEach(function (id) {
       var item = cases[id], rule = rules.find(function (row) { return row.case_id === id; });
-      if (item.engineering_eligible !== true) issue(id + ': Execution, upload or analytical pairing evidence is incomplete');
+      if (item.engineering_eligible !== true) {
+        var evidenceReasons = Array.isArray(item.engineering_reasons) && item.engineering_reasons.length ?
+          item.engineering_reasons : ['Execution, upload or analytical pairing evidence is incomplete'];
+        evidenceReasons.forEach(function (reason) { issue(id + ': ' + reason); });
+      }
       if (!rule) { issue(id + ': Completed throughput evidence is unavailable'); return; }
       if (rule.verdict === 'inconclusive' && rule.reason !== 'Observed repeat range crosses the threshold')
         issue(id + ': Completed throughput repetitions or coverage are insufficient');

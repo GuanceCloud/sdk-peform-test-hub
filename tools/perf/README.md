@@ -785,6 +785,15 @@ throughput/duration, then measured-phase timelines in Core Performance. Identica
 displayed environments share one card, while configuration and statistical groups
 remain separate. Tables in the reading flow add configuration, pairing, completion,
 delivery or disk context; chart values are not repeated in adjacent summary tables.
+Historical Creator 2.4.9 runs can establish workload/engineering execution
+provenance from an identity-matched runner `launch.json`, the recorded
+`cocos2-source-sha256:` fingerprint, and the same run's caller-process PID in
+`sdk_diagnostics.json`. The shared reader retains the evidence sources and
+failure reasons in `execution_provenance` without rewriting raw exports. A
+source fingerprint is not an executable digest; this adaptation does not set
+`synthetic=false`, certify clean storage, or upgrade strict performance
+acceptance. Missing, conflicting, unsupported or explicitly synthetic evidence
+remains unresolved, with the specific reason displayed in report diagnostics.
 Exact metric medians, ranges, valid counts, paired differences, phase costs and
 traffic bytes remain in expandable Evidence and Reproduction groups. Chart-side
 links open the corresponding evidence group, including when following a direct

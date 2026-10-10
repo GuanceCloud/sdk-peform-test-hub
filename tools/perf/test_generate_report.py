@@ -15,6 +15,78 @@ from test_measurement_contract import CONTRACT
 
 
 class ReportTests(unittest.TestCase):
+    def test_native_execution_provenance_preserves_legacy_scalar_device_metadata(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary)
+            raw = json.dumps({'run_id': 'native-run', 'platform': 'ios', 'scenario': 'baseline',
+                              'device': 'legacy-device', 'build_identity': 'sha256:' + 'a' * 64,
+                              'isolation_evidence': {'version': 1, 'launch_id': 'native-launch', 'process_id': 123}})
+            (path / 'run.json').write_text(raw)
+            data = load_run(path)
+            self.assertTrue(data['execution_provenance']['recorded'])
+            self.assertEqual(data['execution_provenance']['build_identity_scope'], 'executable')
+            self.assertEqual(data['execution_provenance']['sources'], ['run.json'])
+            self.assertEqual((path / 'run.json').read_text(), raw)
+
+    def test_creator2_execution_identity_uses_linked_caller_diagnostics_without_rewriting_raw_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'launch-one' / 'runs' / 'run-one'
+            path.mkdir(parents=True)
+            run = {'run_id': 'run-one', 'platform': 'cocos', 'native_platform': 'android',
+                   'scenario': 'baseline', 'creator_version': '2.4.9',
+                   'build_identity': 'cocos2-source-sha256:' + 'a' * 64,
+                   'device': {'simulator': False}, 'host_launch_id': 'launch-one',
+                   'process_boundary': {'launch_id': 'launch-one'},
+                   'isolation_evidence': {'version': 1, 'launch_id': 'launch-one', 'process_id': None}}
+            launch = {'launch_id': 'launch-one', 'framework': 'cocos', 'platform': 'android',
+                      'native_platform': 'android', 'target': 'device', 'mode': 'single',
+                      'scenario': 'baseline', 'process_boundary': {'launch_id': 'launch-one'},
+                      'run_dir': str(path)}
+            diagnostics = {'schema_version': 1, 'run_id': 'run-one', 'summary': {
+                'schema_version': 1, 'platform': 'android', 'process_scope': 'caller_process', 'process_id': 123}}
+            files = {path / 'run.json': run, path.parent.parent / 'launch.json': launch,
+                     path / 'sdk_diagnostics.json': diagnostics}
+            for file, value in files.items():
+                file.write_text(json.dumps(value))
+            originals = {file: file.read_bytes() for file in files}
+            data = load_run(path)
+            self.assertEqual(data['execution_provenance'], {
+                'recorded': True, 'launch_id': 'launch-one', 'process_id': 123,
+                'build_identity_scope': 'creator2_source',
+                'sources': ['run.json', '../../launch.json', 'sdk_diagnostics.json:summary.process_id'],
+                'reasons': []})
+            self.assertIsNone(data['run']['isolation_evidence']['process_id'])
+            self.assertNotIn('synthetic', data['run'])
+            self.assertEqual({file: file.read_bytes() for file in files}, originals)
+            mutations = [
+                ('diagnostic run', 'diagnostics', lambda value: value.update(run_id='another-run')),
+                ('diagnostic platform', 'diagnostics', lambda value: value['summary'].update(platform='ios')),
+                ('diagnostic scope', 'diagnostics', lambda value: value['summary'].update(process_scope='all_processes')),
+                ('invalid PID', 'diagnostics', lambda value: value['summary'].update(process_id=True)),
+                ('missing PID', 'diagnostics', lambda value: value['summary'].pop('process_id')),
+                ('launch mismatch', 'launch', lambda value: value.update(launch_id='another-launch')),
+                ('target mismatch', 'launch', lambda value: value.update(target='simulator')),
+                ('isolation mismatch', 'run', lambda value: value['isolation_evidence'].update(launch_id='another-launch')),
+                ('process conflict', 'run', lambda value: value['isolation_evidence'].update(process_id=456)),
+                ('invalid raw PID', 'run', lambda value: value['isolation_evidence'].update(process_id=0)),
+                ('invalid digest', 'run', lambda value: value.update(build_identity='cocos2-source-sha256:missing')),
+                ('wrong Creator', 'run', lambda value: value.update(creator_version='3.8.8')),
+                ('synthetic flag', 'run', lambda value: value.update(synthetic=True)),
+                ('synthetic fixture', 'run', lambda value: value.update(evidence_kind='synthetic_report_fixture')),
+            ]
+            for label, artifact, mutate in mutations:
+                with self.subTest(label=label):
+                    values = {'run': copy.deepcopy(run), 'launch': copy.deepcopy(launch),
+                              'diagnostics': copy.deepcopy(diagnostics)}
+                    mutate(values[artifact])
+                    for file, key in ((path / 'run.json', 'run'),
+                                      (path.parent.parent / 'launch.json', 'launch'),
+                                      (path / 'sdk_diagnostics.json', 'diagnostics')):
+                        file.write_text(json.dumps(values[key]))
+                    provenance = load_run(path)['execution_provenance']
+                    self.assertFalse(provenance['recorded'])
+                    self.assertTrue(provenance['reasons'])
+
     def test_missing_cocos_target_uses_only_the_owned_runner_launch_sidecar(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'launch-one' / 'runs' / 'run-one'
