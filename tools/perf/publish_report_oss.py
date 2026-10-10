@@ -25,6 +25,11 @@ from urllib.request import urlopen
 
 REPORT_NAMES = {'matrix_report.html', 'report.html'}
 MANIFEST_NAME = 'publication.json'
+DISPLAY_NAMES = {'android': 'Android', 'ios': 'iOS', 'harmonyos': 'HarmonyOS',
+                 'harmony-os': 'HarmonyOS', 'windows': 'Windows', 'macos': 'macOS',
+                 'linux': 'Linux', 'native': 'Native', 'cocos': 'Cocos',
+                 'flutter': 'Flutter', 'react-native': 'React Native', 'unity': 'Unity'}
+PLATFORM_ORDER = ('android', 'ios', 'harmonyos', 'harmony-os', 'windows', 'macos', 'linux')
 SAFE_SEGMENT = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$')
 SENSITIVE = re.compile(
     r'(?i)(?:"(?:client_token|access_key(?:_id|_secret)?|api_key|password|secret|'
@@ -71,7 +76,7 @@ def target_from_env(env=None):
 def publication_run_name(report, fallback):
     """Use the result batch, including when HTML lives in its compare directory."""
     for owner in report.parents:
-        if owner.parent.name == 'perf-results' and owner.name in {'android', 'ios', 'cocos'}:
+        if owner.parent.name == 'perf-results':
             relative = report.relative_to(owner)
             if len(relative.parts) < 2:
                 raise ValueError('Report under perf-results must belong to a run directory')
@@ -102,9 +107,7 @@ def report_identity(report, conditions=None):
                   for item in conditions}
     if len(frameworks) != 1:
         raise ValueError('Report mixes integration frameworks')
-    framework = next(iter(frameworks))
-    if framework not in {'native', 'cocos'} or platform not in {'android', 'ios'}:
-        raise ValueError(f'Unsupported report target: {framework!r}/{platform!r}')
+    framework = segment(next(iter(frameworks)))
     fallback = (report.parent.name if report.name == 'matrix_report.html'
                 else conditions[0].get('run_id') or report.parent.name)
     return framework, platform, publication_run_name(report, fallback)
@@ -146,7 +149,7 @@ def check_links(report, root):
 
 def archive_root(report):
     for owner in report.parents:
-        if owner.parent.name == 'perf-results' and owner.name in {'android', 'ios', 'cocos'}:
+        if owner.parent.name == 'perf-results':
             relative = report.relative_to(owner)
             if len(relative.parts) < 2:
                 raise ValueError('Report under perf-results must belong to a run directory')
@@ -227,9 +230,7 @@ def prepare_archive(source, snapshot):
 
 
 def publication_prefix(target, manifest):
-    framework, platform = manifest['framework'], manifest['platform']
-    if framework not in {'native', 'cocos'} or platform not in {'android', 'ios'}:
-        raise ValueError('Archive publication has an unsupported target')
+    framework, platform = segment(manifest['framework']), segment(manifest['platform'])
     scope = platform if framework == 'native' else f'{framework}/{platform}'
     return f'{target.prefix}{scope}/{segment(manifest["run"])}/{segment(manifest["revision"])}/'
 
@@ -291,8 +292,7 @@ def load_publications(keys, target):
         if not key.startswith(target.prefix) or not re.search(r'/archive-[0-9a-f]{12}/publication\.json$', key):
             continue
         parts = key.removeprefix(target.prefix).split('/')
-        if not ((len(parts) == 4 and parts[0] in {'android', 'ios'})
-                or (len(parts) == 5 and parts[0] == 'cocos' and parts[1] in {'android', 'ios'})):
+        if len(parts) not in {4, 5}:
             continue
         with urlopen(object_url(target, key), timeout=15) as response:
             content = response.read(4 * 1024 * 1024 + 1)
@@ -311,6 +311,12 @@ def load_publications(keys, target):
     return publications
 
 
+def display_name(value):
+    """Labels are optional polish; safe unknown OS/framework IDs still work."""
+    key = value.lower().replace('_', '-')
+    return DISPLAY_NAMES.get(key, value.replace('_', ' ').replace('-', ' ').title())
+
+
 def homepage(keys, target, publications=()):
     entries = []
     for manifest in publications:
@@ -324,18 +330,22 @@ def homepage(keys, target, publications=()):
             continue
         if any(part.startswith('archive-') for part in parts[:-1]):
             continue  # Archive entries require a completed publication manifest.
-        if len(parts) in {3, 4} and parts[0] in {'android', 'ios'}:
+        if len(parts) == 3 or (len(parts) == 4 and (parts[0] in PLATFORM_ORDER or parts[2] == 'compare')):
             platform, run = parts[:2]
             framework = 'native'
-        elif len(parts) in {4, 5} and parts[0] == 'cocos' and parts[1] in {'android', 'ios'}:
+        elif len(parts) in {4, 5} and (len(parts) == 5 or parts[1] in PLATFORM_ORDER
+                                     or parts[0] in {'cocos', 'flutter', 'react-native', 'react_native', 'unity'}):
             framework, platform, run = parts[:3]
         elif len(parts) == 6 and parts[0] in {'ft-sdk', 'GuanceSDK', 'cloudcare-cocos-sdk'}:
             # Retain links to previously published SDK/version paths.
             sdk, version, platform, run, revision, filename = parts
             framework = 'cocos' if sdk == 'cloudcare-cocos-sdk' else 'native'
-            if platform not in {'android', 'ios'}:
-                continue
         else:
+            continue
+        try:
+            segment(platform)
+            segment(framework)
+        except ValueError:
             continue
         entries.append((platform, framework, run, object_url(target, key)))
 
@@ -344,8 +354,12 @@ def homepage(keys, target, publications=()):
         match = re.search(r'(\d{8})-(\d{6})(?:-|$)', entry[2])
         return (''.join(match.groups()) if match else '', entry[2], entry[3])
 
+    platforms = sorted({entry[0] for entry in entries},
+                       key=lambda name: (PLATFORM_ORDER.index(name) if name in PLATFORM_ORDER else len(PLATFORM_ORDER), name))
+    frameworks = sorted({entry[1] for entry in entries}, key=display_name)
     navigation, sections = [], []
-    for platform, title in (('android', 'Android'), ('ios', 'iOS')):
+    for platform in platforms:
+        title = html.escape(display_name(platform))
         reports = sorted((entry for entry in entries if entry[0] == platform), key=order, reverse=True)
         if not reports:
             continue
@@ -354,14 +368,14 @@ def homepage(keys, target, publications=()):
         for _, framework, run, href in reports:
             scope = platform if framework == 'native' else framework + '/' + platform
             label = html.escape(f'{scope}/{run}')
-            framework_label = 'Native' if framework == 'native' else 'Cocos'
+            framework_label = html.escape(display_name(framework))
             match = re.search(r'(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-|$)', run)
             timestamp = ''
             if match:
                 year, month, day, hour, minute, second = match.groups()
                 timestamp = (f'<time datetime="{year}-{month}-{day}T{hour}:{minute}:{second}">'
                              f'{year}-{month}-{day} · {hour}:{minute}:{second}</time>')
-            rows.append('<li><div class="report-main">'
+            rows.append(f'<li><div class="report-main" data-framework="{html.escape(framework, quote=True)}">'
                         f'<a class="report-link" href="{html.escape(href, quote=True)}">{label}</a>'
                         f'<div class="report-meta"><span class="framework">{framework_label}</span>'
                         f'{timestamp}</div></div><span class="open-mark" aria-hidden="true">↗</span></li>')
@@ -371,40 +385,104 @@ def homepage(keys, target, publications=()):
                         f'<h2 id="heading-{platform}">{title}</h2><span>{len(reports)} {noun}</span>'
                         '</header><ul>' + ''.join(rows) + '</ul></section>')
     content = ''.join(sections) or '<p class="empty">No published reports yet.</p>'
+    options = ''.join(f'<option value="{html.escape(name, quote=True)}">{html.escape(display_name(name))}</option>'
+                      for name in frameworks)
     styles = """
-        *{box-sizing:border-box}body{margin:0;background:#f5f7fb;color:#17243b;
-        font:16px/1.6 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
-        main{max-width:1080px;margin:56px auto;padding:0 28px 48px}
-        h1{font-size:clamp(28px,4vw,42px);line-height:1.2;letter-spacing:-.035em;margin:0 0 18px}
-        .intro{color:#52627a;margin:0;max-width:760px}nav{display:flex;flex-wrap:wrap;gap:12px;
-        margin:28px 0 32px}nav a{display:flex;align-items:center;gap:12px;background:white;
-        padding:7px 16px;border:1px solid #dbe3ee;border-radius:999px;color:#253d60;
-        text-decoration:none;font-weight:600}nav span{font-size:13px;color:#52627a}
-        .platform{background:#fff;border:1px solid #dbe3ee;border-top:4px solid #2563eb;
-        border-radius:14px;margin:0 0 28px;overflow:hidden;scroll-margin-top:24px}
-        .platform.ios{border-top-color:#7c3aed}.platform header{display:flex;align-items:center;
-        justify-content:space-between;gap:16px;padding:20px 24px;background:#f8faff;
-        border-bottom:1px solid #e6ecf4}.ios header{background:#fbf9ff}
-        h2{font-size:24px;line-height:1.3;margin:0}.platform header>span{color:#64748b;font-size:14px}
-        ul{list-style:none;padding:0;margin:0}li{display:flex;align-items:center;gap:20px;
-        padding:20px 24px}li+li{border-top:1px solid #e6ecf4}li:hover{background:#fafcff}
-        .report-main{min-width:0;flex:1}.report-link{color:#1d4ed8;font-weight:600;
+        *{box-sizing:border-box}[hidden]{display:none!important}
+        body{margin:0;background:#f5f7fb;color:#17243b;
+        font:14px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+        main{max-width:1600px;margin:28px auto;padding:0 32px 32px}
+        h1{font-size:clamp(24px,2.3vw,32px);line-height:1.2;letter-spacing:-.025em;margin:0 0 8px}
+        .intro{color:#52627a;margin:0;font-size:14px}.toolbar{display:flex;flex-wrap:wrap;
+        align-items:center;justify-content:space-between;gap:12px;margin:20px 0 18px}
+        nav{display:flex;flex-wrap:wrap;gap:8px}nav a{display:flex;align-items:center;gap:8px;
+        padding:6px 12px;border:1px solid #dbe3ee;border-radius:7px;background:white;
+        color:#253d60;text-decoration:none;font-weight:600}nav span{font-size:12px;color:#64748b}
+        .filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+        .search-field{position:relative}input,select{font:inherit;height:36px;border:1px solid #cbd5e1;
+        border-radius:7px;background:white;color:#253d60;padding:6px 10px}
+        input{width:240px}select{max-width:190px}.sr-only{position:absolute;width:1px;height:1px;
+        padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+        .catalog{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));
+        gap:18px;align-items:start}.platform{min-width:0;background:#fff;border:1px solid #dbe3ee;
+        border-top:3px solid #3b82f6;border-radius:10px;overflow:hidden;scroll-margin-top:20px}
+        .platform:nth-child(2n){border-top-color:#8b5cf6}.platform:nth-child(3n){border-top-color:#0d9488}
+        .platform header{display:flex;align-items:center;justify-content:space-between;gap:12px;
+        padding:13px 16px;background:#f8faff;border-bottom:1px solid #e6ecf4}
+        h2{font-size:19px;line-height:1.3;margin:0}.platform header>span{color:#64748b;font-size:12px}
+        ul{list-style:none;padding:0;margin:0}li{display:flex;align-items:center;gap:12px;
+        padding:13px 16px}li+li{border-top:1px solid #e6ecf4}li:hover{background:#fafcff}
+        .report-main{min-width:0;flex:1}.report-link{color:#1d4ed8;font-weight:600;font-size:13px;
         text-decoration:none;overflow-wrap:anywhere}.report-link:hover{text-decoration:underline}
-        a:focus-visible{outline:3px solid #2563eb;outline-offset:4px}
-        .report-meta{display:flex;align-items:center;flex-wrap:wrap;gap:14px;margin-top:8px;
-        color:#64748b;font-size:13px}.framework{border-radius:5px;background:#edf2f8;
-        padding:1px 8px;color:#435570}.open-mark{color:#94a3b8;font-size:22px}
-        .empty{padding:24px;background:#fff;border:1px solid #dbe3ee;border-radius:14px}
-        @media(max-width:600px){main{margin:28px auto;padding:0 16px 28px}
-        .platform header,li{padding:16px}.report-link{font-size:14px}.open-mark{display:none}}
+        a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #2563eb;outline-offset:3px}
+        .report-meta{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:5px;
+        color:#64748b;font-size:12px}.framework{border-radius:4px;background:#edf2f8;
+        padding:1px 6px;color:#435570}.open-mark{color:#94a3b8;font-size:18px}
+        .empty{padding:20px;background:#fff;border:1px solid #dbe3ee;border-radius:10px}
+        .result-count{color:#64748b;font-size:12px;margin:16px 0 0}
+        @media(max-width:600px){main{margin:20px auto;padding:0 14px 24px}
+        .toolbar{align-items:stretch;margin:16px 0;gap:12px}.filters{width:100%}
+        .search-field{width:100%}input{width:100%}select{flex:1;min-width:0;max-width:none}
+        .catalog{grid-template-columns:minmax(0,1fr);gap:14px}.platform header,li{padding:12px 14px}
+        .report-link{font-size:14px}.open-mark{display:none}nav a{min-height:36px}}
     """
+    script = """
+        (() => {
+            const search = document.getElementById('report-search');
+            const framework = document.getElementById('framework-filter');
+            const platform = document.getElementById('platform-filter');
+            const sections = [...document.querySelectorAll('.platform')];
+            const result = document.getElementById('result-count');
+            const empty = document.getElementById('no-matches');
+            function update() {
+                const query = search.value.trim().toLowerCase();
+                let total = 0;
+                sections.forEach(section => {
+                    let count = 0;
+                    section.querySelectorAll('li').forEach(row => {
+                        const visible = (!platform.value || section.id === 'platform-' + platform.value)
+                            && (!framework.value || row.querySelector('.report-main').dataset.framework === framework.value)
+                            && row.textContent.toLowerCase().includes(query);
+                        row.hidden = !visible;
+                        if (visible) count++;
+                    });
+                    section.hidden = count === 0;
+                    section.querySelector('header > span').textContent = count + (count === 1 ? ' report' : ' reports');
+                    total += count;
+                });
+                empty.hidden = total !== 0 || sections.length === 0;
+                result.textContent = total + (total === 1 ? ' report shown' : ' reports shown');
+            }
+            document.querySelector('.filters').hidden = false;
+            search.addEventListener('input', update);
+            framework.addEventListener('change', update);
+            platform.addEventListener('change', update);
+            document.querySelectorAll('nav a').forEach(link => link.addEventListener('click', () => {
+                platform.value = link.hash.replace('#platform-', '');
+                update();
+            }));
+            update();
+        })();
+    """
+    platform_options = ''.join(f'<option value="{name}">{html.escape(display_name(name))}</option>'
+                               for name in platforms)
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>SDK Combination Performance Reports</title><style>' + styles + '</style></head>'
             '<body><main><h1>SDK Combination Performance Reports</h1>'
-            '<p class="intro">Performance tests of SDK combinations, organized by platform, framework, and run.</p>'
-            '<nav aria-label="Report platforms">' + ''.join(navigation) + '</nav>' + content
-            + '</main></body></html>')
+            '<p class="intro">Performance tests of SDK combinations, organized by operating system and integration framework.</p>'
+            '<div class="toolbar"><nav aria-label="Report platforms">' + ''.join(navigation) + '</nav>'
+            '<div class="filters" hidden><div class="search-field">'
+            '<label class="sr-only" for="report-search">Search reports</label>'
+            '<input type="search" id="report-search" placeholder="Search reports…"></div>'
+            '<label class="sr-only" for="platform-filter">Operating system</label>'
+            '<select id="platform-filter"><option value="">All operating systems</option>' + platform_options + '</select>'
+            '<label class="sr-only" for="framework-filter">Integration framework</label>'
+            '<select id="framework-filter"><option value="">All frameworks</option>' + options + '</select>'
+            '</div></div><div class="catalog">' + content + '</div>'
+            '<p class="empty" id="no-matches" hidden>No reports match your filters.</p>'
+            '<p class="result-count" id="result-count" role="status" aria-live="polite"></p>'
+            '</main><script>' + script + '</script></body></html>')
 
 
 def put_file(target, key, path, *, overwrite=False, content_type='text/html; charset=utf-8',
