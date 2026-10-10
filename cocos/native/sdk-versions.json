@@ -5,7 +5,8 @@
     "ft-native": "1.1.3-alpha02",
     "ft-session-replay": "0.1.9-alpha06",
     "ft-diagnostics": "0.1.0-alpha01",
-    "ft-diagnostics-api": "0.1.0-alpha01"
+    "ft-diagnostics-api": "0.1.0-alpha01",
+    "ft-plugin": "1.3.9-alpha01"
   },
   "ios": {"GuanceSDK": "1.6.8-alpha.8"}
 }

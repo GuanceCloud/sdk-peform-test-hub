@@ -447,7 +447,7 @@ module.exports = { load() {
             if previous.is_dir():
                 shutil.rmtree(previous)
         shutil.copytree(build_root, stage, dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns('build', '.gradle', '.cxx', 'perf-results'))
+                        ignore=shutil.ignore_patterns('build', '.gradle', '.cxx', 'perf-results', 'proj.ios_mac'))
         self.manifest['native_work_directory'] = str(stage)
         self.save()
         return stage / native.relative_to(build_root)
@@ -485,7 +485,7 @@ module.exports = { load() {
         aapt2 = require_tool(args.android_aapt2 or sdk / 'build-tools' / args.android_build_tools / 'aapt2', 'Android AAPT2')
         self.manifest['android_toolchain']['aapt2'] = aapt2
         self.save()
-        # The pinned 2.x engine uses ndk-build and Gradle 6.7.1/AGP 4.2.2.
+        # The 2.x adapter retains ndk-build and upgrades Gradle/AGP for ft-plugin.
         # Bound native jobs as well as Gradle workers, replacing template all-core jobs.
         for gradle in native.rglob('build.gradle'):
             contents = gradle.read_text()

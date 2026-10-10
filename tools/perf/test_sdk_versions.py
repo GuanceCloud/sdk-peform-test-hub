@@ -49,10 +49,12 @@ class SDKVersionTests(unittest.TestCase):
                        'sdk_versions': {'@cloudcare/cocos-sdk': 'wrapper-7',
                                         '@cloudcare/cocos-session-replay': 'wrapper-8'},
                        'native_sdk_versions': {'ft-sdk': 'agent-9', 'ft-native': 'native-10',
-                                               'ft-session-replay': 'replay-11', 'extra-sdk': 'extra-12'}},
+                                               'ft-session-replay': 'replay-11', 'extra-sdk': 'extra-12',
+                                               'ft-plugin': 'plugin-13'}},
              ['@cloudcare/cocos-sdk: wrapper-7', '@cloudcare/cocos-session-replay: wrapper-8',
               'android / ft-sdk: agent-9', 'android / ft-native: native-10',
-              'android / ft-session-replay: replay-11', 'android / extra-sdk: extra-12']),
+              'android / ft-session-replay: replay-11', 'android / extra-sdk: extra-12',
+              'android / ft-plugin: plugin-13']),
         ]
 
     def test_single_and_matrix_environment_versions_in_both_languages(self):

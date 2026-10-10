@@ -72,7 +72,7 @@ From the repository root, use the existing build entry point:
 ```sh
 export ANDROID_HOME='/path/to/existing/android-sdk'
 export COCOS_PYTHON2='/path/to/existing/python2.7'
-export JAVA_HOME='/path/to/existing/jdk11'
+export JAVA_HOME='/path/to/existing/jdk17'
 python3 cocos/tools/build.py --creator-version 2.4.9 \
   --platform android --target device --configuration Debug --jobs 1
 ```
@@ -83,7 +83,11 @@ beside the selected interpreter. The tool accepts `--python2` or
 only for the editor process. See the
 [official Python prerequisite](https://docs.cocos.com/creator/2.4/manual/en/publish/short-tutorial-to-install-python.html).
 The default installed-tool selections are NDK `22.1.7171670`, Android SDK 35,
-build-tools `35.0.0`, Gradle `6.7.1` and AGP `4.2.2`. Provide explicit overrides
+build-tools `35.0.0`. Native integration upgrades the generated AGP `4.2.2` /
+Gradle `6.7.1` template to AGP `7.4.2` / Gradle `7.6` so the pinned
+`ft-plugin` `1.3.9-alpha01` can instrument the app. The plugin is reapplied after
+exports; its symbol uploads are disabled and its version is recorded in run
+metadata. Use JDK 17 so the bundled AndroidX Lint checks can load. Provide explicit overrides
 only for compatible tools already installed on the machine. Native and Gradle
 job counts are bounded by `--jobs`; start with 1. The script does not install
 SDKs, editors, Python, JDKs or virtual devices.

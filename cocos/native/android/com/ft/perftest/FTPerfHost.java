@@ -67,7 +67,8 @@ public final class FTPerfHost {
                     .put("native_sdk_versions", new JSONObject().put("sdk", FTSdk.AGENT_VERSION)
                         .put("diagnostics", DIAGNOSTICS_VERSION)
                         .put("session_replay", "FT_PERF_REPLAY_VERSION_UNRECORDED")
-                        .put("native", "FT_PERF_NATIVE_VERSION_UNRECORDED"))
+                        .put("native", "FT_PERF_NATIVE_VERSION_UNRECORDED")
+                        .put("ft-plugin", "FT_PERF_PLUGIN_VERSION_UNRECORDED"))
                     .put("native_sdk_versions_source", "runtime_core_build_resolved_auxiliary");
             } else if ("monitoring_start".equals(action)) {
                 String runId = safe(request.getString("run_id"));

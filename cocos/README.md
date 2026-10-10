@@ -19,6 +19,22 @@ The Creator 3.8.8 project is implemented using **both** official npm packages,
 ARM64 simulator Release builds compile with the shared native collectors.
 Physical-device performance acceptance remains pending.
 
+Android native integration also pins and applies `ft-plugin` `1.3.9-alpha01`.
+`tools/integrate_native.py` installs its Maven repository and buildscript classpath
+in the generated Gradle root, then applies it to the app with automatic tracking
+enabled and symbol uploads disabled. Both Creator versions use this integration;
+`tools/build.py` reapplies it after native exports. Creator 3's Gradle root is
+`build/android/android/proj`, separate from `native/engine/android`.
+The Android bridge records the plugin's build-resolved version in
+`native_sdk_versions`; historical results without that field remain unchanged.
+Creator 2's required AGP/Gradle adjustment is documented in its
+[native build guide](creator2/README.md#native-builds).
+Both Android ARM64 Release hosts compiled with the plugin on 2026-10-10 using
+JDK 17 and one Gradle worker. Creator 3's ASM frame computation reports an
+unresolved `org.cocos2dx.okhttp3.Request$Builder`; device runtime behavior of these
+instrumented builds has not been verified. Build success does not establish
+automatic collection correctness or performance acceptance.
+
 The 2026-09-25 Android ARM64 functional smoke collected light baseline, SDK
 without Replay and SDK with Replay. The first two queue boundaries settled; the
 Replay queue probe failed, so the remaining three core cases were not started.
@@ -422,6 +438,7 @@ these dependencies after the official SDK installer generates its bridge copies:
 | Android ft-session-replay | `0.1.9-alpha06` |
 | Android ft-native | `1.1.3-alpha02` |
 | Android ft-diagnostics / ft-diagnostics-api | `0.1.0-alpha01` |
+| Android ft-plugin (buildscript only) | `1.3.9-alpha01` |
 
 `integrate_native.py` copies the shared collectors, pins generated Gradle and local
 Pod/Swift manifests, and records native version/build identity. It leaves installed

@@ -12,7 +12,8 @@ import xml.etree.ElementTree as ET
 
 from integrate_native import (ROOT, REPOSITORY, ANDROID_SHARED, IOS_SHARED,
     ANDROID_FILES, IOS_FILES, native_versions, override_android_dependencies,
-    override_ios_dependencies, override_ios_podfile)
+    override_ios_dependencies, override_ios_podfile,
+    configure_android_plugin)
 
 
 def build_identity():
@@ -21,7 +22,8 @@ def build_identity():
              *project.joinpath('assets/scripts').glob('*.ts'), *project.joinpath('assets').glob('*.fire'),
              project / 'assets/resources/perf-profile.json', project / 'package-lock.json',
              project / 'project.json', project / 'build-android.json', project / 'build-ios.json',
-             ROOT / 'tools/prepare_creator2.py', ROOT / 'tools/build.py', Path(__file__),
+             ROOT / 'tools/prepare_creator2.py', ROOT / 'tools/build.py',
+             ROOT / 'tools/integrate_native.py', Path(__file__),
              ROOT / 'native/sdk-versions.json', *ROOT.joinpath('native').rglob('*.java'),
              *ROOT.joinpath('native').rglob('*.m')]
     paths += [ANDROID_SHARED / name for name in ANDROID_FILES] + [IOS_SHARED / name for name in IOS_FILES]
@@ -38,7 +40,8 @@ def android_source(identity, versions):
     source = source.replace('import com.cocos.lib.GlobalObject;', 'import org.cocos2dx.lib.Cocos2dxActivity;')
     source = source.replace('GlobalObject.getActivity()', '((android.app.Activity) Cocos2dxActivity.getContext())')
     source = source.replace('FT_PERF_BUILD_ID_UNRECORDED', identity)
-    for token, artifact in [('DIAGNOSTICS', 'ft-diagnostics'), ('REPLAY', 'ft-session-replay'), ('NATIVE', 'ft-native')]:
+    for token, artifact in [('DIAGNOSTICS', 'ft-diagnostics'), ('REPLAY', 'ft-session-replay'),
+                            ('NATIVE', 'ft-native'), ('PLUGIN', 'ft-plugin')]:
         source = source.replace(f'FT_PERF_{token}_VERSION_UNRECORDED', versions['android'][artifact])
     return source
 
@@ -47,24 +50,33 @@ def integrate_android(directory, identity, versions):
     app = directory / 'app'
     if not (app / 'build.gradle').is_file():
         raise ValueError('Expected Creator 2 frameworks/runtime-src/proj.android-studio/app/build.gradle')
-    # AGP 4.2.2 embeds D8 2.2, which cannot read the Android 35 bootclasspath.
-    # Put the pinned replacement first on the buildscript classpath (R8's
-    # documented override), retaining the engine's existing Gradle plugin.
+    # ft-plugin needs AGP 7.4.2+. Keep the existing D8/R8 override for SDK 35.
     root_gradle = directory / 'build.gradle'
-    if root_gradle.exists():
-        contents = root_gradle.read_text()
-        dependency = "classpath 'com.android.tools:r8:8.3.37'"
-        if dependency not in contents:
-            contents, count = re.subn(r'(dependencies\s*\{)', r'\1\n        ' + dependency, contents, count=1)
-            if count != 1:
-                raise ValueError('Creator 2 buildscript dependencies were not found')
-            root_gradle.write_text(contents)
+    contents = root_gradle.read_text()
+    contents, count = re.subn(r'com\.android\.tools\.build:gradle:[^\s\'"\n]+',
+                            'com.android.tools.build:gradle:7.4.2', contents)
+    if count != 1:
+        raise ValueError('Expected one Creator 2 Android Gradle Plugin dependency')
+    dependency = "classpath 'com.android.tools:r8:8.3.37'"
+    if dependency not in contents:
+        contents, count = re.subn(r'(dependencies\s*\{)', r'\1\n        ' + dependency, contents, count=1)
+        if count != 1:
+            raise ValueError('Creator 2 buildscript dependencies were not found')
+    root_gradle.write_text(contents)
+    wrapper = directory / 'gradle/wrapper/gradle-wrapper.properties'
+    contents, count = re.subn(r'(?m)^distributionUrl=.*$',
+                            r'distributionUrl=https\://services.gradle.org/distributions/gradle-7.6-all.zip',
+                            wrapper.read_text())
+    if count != 1:
+        raise ValueError('Expected one Creator 2 Gradle wrapper distribution')
+    wrapper.write_text(contents)
     destination = app / 'src/com/ft/perftest'
     destination.mkdir(parents=True, exist_ok=True)
     (destination / 'FTPerfHost.java').write_text(android_source(identity, versions))
     for name in ANDROID_FILES:
         shutil.copyfile(ANDROID_SHARED / name, destination / name)
     override_android_dependencies(app, versions)
+    configure_android_plugin(directory, app, versions)
     gradle = app / 'build.gradle'
     text = gradle.read_text()
     marker = '// FT_PERF_CREATOR2_JAVA8'

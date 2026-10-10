@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'cocos/tools'))
 import build as cocos_build
 import creator2_native
+import integrate_native
 import plan_matrix
 import prepare_creator2
 from profile_contract import resolve_profile
@@ -68,7 +69,10 @@ class Creator2Tests(unittest.TestCase):
             directory = Path(tmp)
             app = directory / 'app'
             app.mkdir()
-            (directory / 'build.gradle').write_text("buildscript { dependencies { classpath 'com.android.tools.build:gradle:4.2.2' } }\n")
+            (directory / 'build.gradle').write_text("buildscript { repositories { google() } dependencies { classpath 'com.android.tools.build:gradle:4.2.2' } }\n")
+            wrapper = directory / 'gradle/wrapper/gradle-wrapper.properties'
+            wrapper.parent.mkdir(parents=True)
+            wrapper.write_text('distributionUrl=https\\://services.gradle.org/distributions/gradle-6.7.1-all.zip\n')
             (app / 'build.gradle').write_text('/* COCOS_SDK_BEGIN */\n/* COCOS_SDK_END */\n')
             (app / 'AndroidManifest.xml').write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application><activity android:name="org.cocos2dx.javascript.AppActivity" /></application></manifest>')
             versions = creator2_native.native_versions()
@@ -78,6 +82,8 @@ class Creator2Tests(unittest.TestCase):
             self.assertNotIn('com.cocos.lib', source)
             self.assertIn('Cocos2dxActivity.getContext()', source)
             self.assertIn('fixture-build-id', source)
+            self.assertIn('.put("ft-plugin", "' + versions['android']['ft-plugin'] + '")', source)
+            self.assertNotIn('VERSION_UNRECORDED', source)
             tree = ET.parse(app / 'AndroidManifest.xml')
             aliases = tree.findall('./application/activity-alias')
             self.assertEqual(len(aliases), 1)
@@ -87,9 +93,73 @@ class Creator2Tests(unittest.TestCase):
             self.assertEqual(gradle.count('ft-diagnostics-api:'), 1)
             self.assertIn(versions['android']['ft-sdk'], gradle)
             self.assertEqual(gradle.count('sourceCompatibility JavaVersion.VERSION_1_8'), 1)
+            self.assertEqual(gradle.count("apply plugin: 'ft-plugin'"), 1)
+            self.assertEqual(gradle.count('autoUploadMap = false'), 1)
+            self.assertNotIn('tracker.agent:ft-plugin:', gradle)
             root_gradle = (directory / 'build.gradle').read_text()
+            self.assertIn('com.android.tools.build:gradle:7.4.2', root_gradle)
+            self.assertEqual(root_gradle.count('tracker.plugin:ft-plugin:' + versions['android']['ft-plugin']), 1)
+            self.assertEqual(root_gradle.count('https://mvnrepo.guance.com/repository/maven-releases'), 1)
+            self.assertIn('gradle-7.6-all.zip', wrapper.read_text())
             self.assertEqual(root_gradle.count('com.android.tools:r8:8.3.37'), 1)
             self.assertLess(root_gradle.index('com.android.tools:r8'), root_gradle.index('com.android.tools.build:gradle'))
+
+    def test_creator3_android_plugin_survives_reexport(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            app = directory / 'app'
+            app.mkdir()
+            project = directory / 'export/proj'
+            project.mkdir(parents=True)
+            root_template = "buildscript { repositories { google() } dependencies { classpath 'com.android.tools.build:gradle:8.10.1' } }\n"
+            (directory / 'build.gradle').write_text(root_template)
+            (app / 'AndroidManifest.xml').write_text('<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application><activity android:name="com.cocos.game.AppActivity" /></application></manifest>')
+            activity = app / 'src/com/cocos/game/AppActivity.java'
+            activity.parent.mkdir(parents=True)
+            versions = integrate_native.native_versions()['android']
+            for _ in range(2):
+                (project / 'build.gradle').write_text(root_template)
+                (app / 'build.gradle').write_text('/* COCOS_SDK_BEGIN */\n/* COCOS_SDK_END */\n')
+                activity.write_text('class AppActivity {\n    void onCreate(Bundle state) {\n        super.onCreate(state);\n    }\n}\n')
+                for _ in range(2):
+                    with patch.object(sys, 'argv', ['integrate_native.py', 'android', str(directory),
+                                                   '--build-root', str(project.parent)]):
+                        integrate_native.main()
+                self.assertEqual((directory / 'build.gradle').read_text(), root_template)
+                self.assertEqual((project / 'build.gradle').read_text().count('tracker.plugin:ft-plugin:'), 1)
+                gradle = (app / 'build.gradle').read_text()
+                self.assertEqual(gradle.count("apply plugin: 'ft-plugin'"), 1)
+                self.assertEqual(gradle.count('autoUploadNativeDebugSymbol = false'), 1)
+                self.assertNotIn('tracker.agent:ft-plugin:', gradle)
+                source = (app / 'src/com/ft/perftest/FTPerfHost.java').read_text()
+                self.assertIn('.put("ft-plugin", "' + versions['ft-plugin'] + '")', source)
+                self.assertNotIn('VERSION_UNRECORDED', source)
+
+    def test_android_plugin_updates_existing_pin_and_rejects_incompatible_agp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            app = project / 'app'
+            app.mkdir()
+            root = project / 'build.gradle'
+            module = app / 'build.gradle'
+            template = ("buildscript { repositories { google() } dependencies {\n"
+                        "classpath 'com.android.tools.build:gradle:7.4.2'\n"
+                        "classpath 'com.cloudcare.ft.mobile.sdk.tracker.plugin:ft-plugin:1.3.8'\n} }\n")
+            root.write_text(template)
+            module.write_text("apply plugin: 'com.android.application'\napply plugin: 'ft-plugin'\n")
+            versions = integrate_native.native_versions()
+            for _ in range(2):
+                integrate_native.configure_android_plugin(project, app, versions)
+            self.assertEqual(root.read_text().count('tracker.plugin:ft-plugin:'), 1)
+            self.assertIn(versions['android']['ft-plugin'], root.read_text())
+            self.assertEqual(module.read_text().count("apply plugin: 'ft-plugin'"), 1)
+            self.assertEqual(module.read_text().count('FTExt {'), 1)
+            before = module.read_text()
+            root.write_text(template.replace('gradle:7.4.2', 'gradle:4.2.2'))
+            with self.assertRaisesRegex(ValueError, 'requires Android Gradle Plugin'):
+                integrate_native.configure_android_plugin(project, app, versions)
+            self.assertEqual(module.read_text(), before)
+            self.assertIn('gradle:4.2.2', root.read_text())
 
     def test_native_stage_replaces_assets_but_preserves_compiler_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -98,6 +168,10 @@ class Creator2Tests(unittest.TestCase):
             exported = project / 'build/jsb-link'
             native = exported / 'frameworks/runtime-src/proj.android-studio'
             native.mkdir(parents=True)
+            ios_pod = exported / 'frameworks/runtime-src/proj.ios_mac/Pods/SDK/source.m'
+            ios_pod.parent.mkdir(parents=True)
+            ios_pod.write_text('read-only iOS dependency')
+            ios_pod.chmod(0o444)
             (exported / 'assets').mkdir()
             (exported / 'assets/old.json').write_text('{}')
             build = cocos_build.Creator2Build.__new__(cocos_build.Creator2Build)
@@ -115,6 +189,8 @@ class Creator2Tests(unittest.TestCase):
             stage = Path(build.manifest['native_work_directory'])
             self.assertFalse((stage / 'assets/old.json').exists())
             self.assertTrue((stage / 'assets/new.json').exists())
+            self.assertFalse((stage / 'frameworks/runtime-src/proj.ios_mac').exists())
+            self.assertEqual(ios_pod.read_text(), 'read-only iOS dependency')
             (stage / 'ft-perf-stage-owner.json').unlink()
             with patch('build.tempfile.gettempdir', return_value=str(root)), self.assertRaisesRegex(cocos_build.BuildError, 'ownership marker'):
                 build.android_stage(exported, native)

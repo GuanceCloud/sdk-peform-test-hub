@@ -64,6 +64,41 @@ def override_ios_podfile(path, versions):
     path.write_text(text.replace('  # COCOS_SDK_BEGIN', pins + '  # COCOS_SDK_BEGIN'))
 
 
+def configure_android_plugin(project, app, versions):
+    """Load the build plugin in the actual Gradle root, including split 3.x exports."""
+    root_gradle = project / 'build.gradle'
+    text = root_gradle.read_text()
+    agp = re.search(r'com\.android\.tools\.build:gradle:(\d+)\.(\d+)\.(\d+)', text)
+    if not agp or tuple(map(int, agp.groups())) < (7, 4, 2):
+        raise ValueError('Cocos ft-plugin integration requires Android Gradle Plugin >= 7.4.2')
+    repository = 'https://mvnrepo.guance.com/repository/maven-releases'
+    buildscript = re.search(r'buildscript\s*\{.*?dependencies\s*\{', text, re.S)
+    if not buildscript:
+        raise ValueError('Expected Creator buildscript repositories and dependencies')
+    if repository not in buildscript[0]:
+        text, count = re.subn(r'(buildscript\s*\{\s*repositories\s*\{)',
+                             lambda match: match[0] + f"\n        maven {{ url '{repository}' }}",
+                             text, count=1)
+        if not count:
+            raise ValueError('Expected Creator buildscript repositories')
+    notation = 'com.cloudcare.ft.mobile.sdk.tracker.plugin:ft-plugin:' + versions['android']['ft-plugin']
+    text, count = re.subn(r'com\.cloudcare\.ft\.mobile\.sdk\.tracker\.plugin:ft-plugin:[^\s\'"\n]+',
+                         notation, text)
+    if not count:
+        text = re.sub(r'(buildscript\s*\{.*?dependencies\s*\{)',
+                      lambda match: match[0] + f"\n        classpath '{notation}'", text, count=1, flags=re.S)
+    root_gradle.write_text(text)
+    gradle = app / 'build.gradle'
+    text = gradle.read_text()
+    text = re.sub(r'\n// FT_PERF_ANDROID_PLUGIN_BEGIN\n.*?// FT_PERF_ANDROID_PLUGIN_END\n?',
+                  '', text, flags=re.S)
+    apply = '' if re.search(r"apply\s+plugin\s*:\s*['\"]ft-plugin['\"]", text) else "apply plugin: 'ft-plugin'\n"
+    text += ('\n// FT_PERF_ANDROID_PLUGIN_BEGIN\n' + apply
+             + 'FTExt {\n    openAutoTrack = true\n    autoUploadMap = false\n'
+             '    autoUploadNativeDebugSymbol = false\n}\n// FT_PERF_ANDROID_PLUGIN_END\n')
+    gradle.write_text(text)
+
+
 def override_android_dependencies(app, versions):
     gradle = app / 'build.gradle'
     text = gradle.read_text()
@@ -74,6 +109,8 @@ def override_android_dependencies(app, versions):
     text = re.sub(r'\bminifyEnabled\s+true', 'minifyEnabled false', text)
     text = re.sub(r'\bshrinkResources\s+true', 'shrinkResources false', text)
     for artifact, version in versions['android'].items():
+        if artifact == 'ft-plugin':
+            continue  # Buildscript dependency; never package it as a runtime agent.
         notation = f'com.cloudcare.ft.mobile.sdk.tracker.agent:{artifact}:{version}'
         pattern = r'com\.cloudcare\.ft\.mobile\.sdk\.tracker\.agent:' + re.escape(artifact) + r':[^\s\'"\n]+'
         text, count = re.subn(pattern, notation, text)
@@ -235,12 +272,14 @@ def main():
         destination.mkdir(parents=True, exist_ok=True)
         source = (ROOT / 'native/android/com/ft/perftest/FTPerfHost.java').read_text()
         source = source.replace('FT_PERF_BUILD_ID_UNRECORDED', identity)
-        for token, artifact in [('DIAGNOSTICS', 'ft-diagnostics'), ('REPLAY', 'ft-session-replay'), ('NATIVE', 'ft-native')]:
+        for token, artifact in [('DIAGNOSTICS', 'ft-diagnostics'), ('REPLAY', 'ft-session-replay'),
+                                ('NATIVE', 'ft-native'), ('PLUGIN', 'ft-plugin')]:
             source = source.replace(f'FT_PERF_{token}_VERSION_UNRECORDED', versions['android'][artifact])
         (destination / 'FTPerfHost.java').write_text(source)
         for name in ANDROID_FILES:
             shutil.copyfile(ANDROID_SHARED / name, destination / name)
         override_android_dependencies(app, versions)
+        configure_android_plugin(build_root / 'proj', app, versions)
         rules = app / 'proguard-rules.pro'
         existing = rules.read_text() if rules.exists() else ''
         keep = '-keep class com.ft.perftest.FTPerfHost { public static *; }'
