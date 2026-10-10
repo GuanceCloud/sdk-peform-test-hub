@@ -237,7 +237,8 @@ Outside that layout, an explicit HTML archives its containing directory.
 Paths under the configured OSS prefix retain the platform/framework layout:
 
 - Native: `<platform>/<run>/archive-<hash>/<original-relative-path>`.
-- Cocos: `cocos/<native-platform>/<run>/archive-<hash>/<original-relative-path>`.
+- Framework integration: `<framework>/<platform>/<run>/archive-<hash>/<original-relative-path>`
+  (including existing `cocos/<native-platform>/...` archives).
 
 For example, the final report for the Pixel 10 batch is at
 `android/device-light-replay-20261009-154318/archive-<hash>/compare/matrix_report.html`.
@@ -276,11 +277,25 @@ all individual-run HTML files. Incomplete archives are not indexed. The publishe
 rebuilds both `index.html` and the exact trailing-slash homepage object. Earlier
 report-only and SDK/version paths remain linked with platform/framework/run
 labels; existing objects are retained without relocation or deletion.
-The homepage separates Android and iOS into clearly labeled sections, shows
-native/framework badges and batch creation times, and sorts each platform's runs
-newest first. Archive hashes remain in report URLs but are omitted from visible
-entry labels. Rebuilding the index follows the current OSS object paths, including
-manually renamed report-only directories.
+The homepage uses a compact responsive grid: multiple operating-system sections
+on desktop and one column on phones. Sections and framework filters are discovered
+from published reports, rather than a fixed Android/iOS list. Search, OS and
+framework filters combine locally in the page; without JavaScript every report
+remains accessible. Framework badges and batch creation times accompany each run,
+sorted newest first. Archive hashes remain in URLs but are omitted from visible
+labels. Rebuilding the index follows current OSS paths, including manually renamed
+report-only directories.
+
+The publisher accepts safe OS/framework identifiers from recorded metadata.
+HarmonyOS, Windows and macOS are operating systems; Flutter, React Native and
+Unity are integration frameworks under their recorded OS. New names use readable
+fallback labels; optional display-name mappings do not control publication
+eligibility. Completed manifests are authoritative for arbitrary new identifiers.
+Direct report-only paths follow the native/framework layouts above; legacy
+four-component paths use known OS/framework names to resolve their ambiguous
+layout. This publication support does not implement a test host or runner adapter
+for a new target; those still require the standard's capability and provenance
+contracts. Existing report URLs and raw artifacts remain unchanged.
 
 Run from the repository root:
 

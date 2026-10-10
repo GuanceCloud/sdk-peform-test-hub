@@ -340,6 +340,51 @@ class PublishReportOssTest(unittest.TestCase):
             self.assertEqual(manifest['run'], 'single-run')
             self.assertEqual(len(manifest['files']), 3)
 
+    def test_future_operating_systems_and_frameworks_publish_from_recorded_metadata(self):
+        combinations = [('flutter', 'android'), ('react_native', 'ios'), ('unity', 'windows'),
+                        ('native', 'harmonyos'), ('native', 'macos'), ('new_framework', 'new_os')]
+        with tempfile.TemporaryDirectory() as directory:
+            for index, (framework, platform) in enumerate(combinations):
+                with self.subTest(framework=framework, platform=platform):
+                    owner = platform if framework == 'native' else framework
+                    root = Path(directory) / 'perf-results' / owner / f'device-light-replay-20261010-12000{index}'
+                    report = self.make_bundle(root, platform, framework)
+                    self.invoke(report)
+                    marker = next(key for key in self.objects if key.endswith('/publication.json') and root.name in key)
+                    manifest = json.loads(self.objects[marker][0])
+                    scope = platform if framework == 'native' else framework + '/' + platform
+                    self.assertIn(f'/{scope}/{root.name}/archive-', marker)
+                    self.assertEqual(manifest['platform'], platform)
+                    self.assertEqual(manifest['framework'], framework)
+                    self.assertEqual(manifest['entry_point'], 'compare/matrix_report.html')
+            with patch.object(publisher, 'urlopen', side_effect=self.fetch):
+                manifests = publisher.load_publications(list(self.objects), TARGET)
+            self.assertEqual(len(manifests), len(combinations))
+            page = publisher.homepage(list(self.objects), TARGET, manifests)
+            for title in ('Flutter', 'React Native', 'Unity', 'HarmonyOS', 'Windows', 'macOS', 'New Os'):
+                self.assertIn(title, page)
+            self.assertEqual(page.count('<li>'), len(combinations))
+
+    def test_direct_future_framework_paths_and_no_placeholder_platforms(self):
+        paths = ['windows/device-light-replay-20261010-120000/compare/matrix_report.html',
+                 'flutter/android/device-light-replay-20261010-130000/compare/matrix_report.html',
+                 'react_native/ios/device-light-replay-20261010-140000/matrix_report.html',
+                 'unity/macos/device-light-replay-20261010-150000/compare/matrix_report.html']
+        page = publisher.homepage([TARGET.prefix + path for path in paths], TARGET)
+        for path in paths:
+            self.assertIn(TARGET.base_url + path, page)
+        self.assertEqual(page.count('<li>'), 4)
+        self.assertIn('id="platform-windows"', page)
+        self.assertIn('id="platform-macos"', page)
+        self.assertNotIn('id="platform-harmonyos"', page)
+
+    def test_generic_targets_retain_path_validation(self):
+        for framework, platform in (('../flutter', 'android'), ('native', '../windows'),
+                                    ('flutter', 'windows/escape'), ('', 'macos')):
+            with self.subTest(framework=framework, platform=platform), self.assertRaises(ValueError):
+                publisher.publication_prefix(TARGET, {'framework': framework, 'platform': platform,
+                                                     'run': 'batch', 'revision': 'archive-123456789abc'})
+
     def test_remote_verification_requires_correct_bytes_type_and_attachment(self):
         expected = b'{"metrics": {}}'
         for body, headers, message in (
