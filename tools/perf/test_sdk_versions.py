@@ -1,9 +1,10 @@
 """SDK inventory presentation and version-preserving grouping regressions."""
+import copy
 import html
 import importlib.util
 import unittest
 
-from generate_matrix_report import render, summarize
+from generate_matrix_report import matrix_environment_cards, render, summarize
 from generate_report import generate, table
 from generate_word_report import build_analysis, render_docx
 from report_presentation import sdk_versions_text
@@ -45,7 +46,7 @@ class SDKVersionTests(unittest.TestCase):
               'ft-diagnostics: diag-4', 'ft-plugin: plugin-5']),
             ('ios', {'sdk_version': 'unified-4', 'session_replay_version': 'unified-4',
                      'diagnostics_version': 'unified-4'}, ['GuanceSDK: unified-4']),
-            ('cocos', {'native_platform': 'android',
+            ('cocos', {'native_platform': 'android', 'creator_version': '2.4.9',
                        'sdk_versions': {'@cloudcare/cocos-sdk': 'wrapper-7',
                                         '@cloudcare/cocos-session-replay': 'wrapper-8'},
                        'native_sdk_versions': {'ft-sdk': 'agent-9', 'ft-native': 'native-10',
@@ -73,6 +74,22 @@ class SDKVersionTests(unittest.TestCase):
                             self.assertNotIn('GuanceSDK/', environment)
                         else:
                             self.assertIn('<br>', environment)
+                    if platform == 'cocos':
+                        environment = matrix.split('id="section-environment"', 1)[1].split('</section>', 1)[0]
+                        self.assertIn('Cocos Creator: 2.4.9', environment)
+
+    def test_creator_versions_keep_displayed_environment_cards_separate(self):
+        groups = [{'conditions': {'platform': 'cocos', 'native_platform': 'android',
+                                 'scenario': 'sdk_light', 'creator_version': version,
+                                 'build_identity': 'fixture-build'}}
+                  for version in ('2.4.9', '3.8.8', '2.4.9')]
+        original = copy.deepcopy(groups)
+        cards = matrix_environment_cards(groups)
+        self.assertEqual(len(cards), 2)
+        self.assertIn('Cocos Creator: 2.4.9', cards[0])
+        self.assertIn('C1 sdk_light / C3 sdk_light', cards[0])
+        self.assertIn('Cocos Creator: 3.8.8', cards[1])
+        self.assertEqual(groups, original)
 
     def test_component_versions_keep_repetitions_separate(self):
         for platform, key in (('android', 'native_version'), ('ios', 'diagnostics_version')):
@@ -95,6 +112,8 @@ class SDKVersionTests(unittest.TestCase):
                     paragraphs = '\n'.join(p.text for p in Document(output).paragraphs)
                     for label in expected:
                         self.assertIn(label, paragraphs)
+                    if platform == 'cocos':
+                        self.assertIn('Cocos Creator: 2.4.9', paragraphs)
                     if platform == 'ios':
                         self.assertNotIn('GuanceSDK/', paragraphs)
 

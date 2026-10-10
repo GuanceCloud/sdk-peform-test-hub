@@ -1,0 +1,59 @@
+"""Scripted Cocos profiles, controlled bytes and shared budget assessment."""
+import http.client
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from default_acceptance import metric_definition
+from generate_matrix_report import workload_target
+from http_fixture import workload_fixture
+from portable_report_core import workload_throughput
+from profile_contract import ROOT, resolve_profile
+from test_profile_contract import arguments
+from validate_configs import validate
+
+
+class CocosGameplayScriptTests(unittest.TestCase):
+    def test_both_creators_resolve_on_both_operating_systems(self):
+        for version in (2, 3):
+            path = ROOT / f'cocos/configs/gameplay-scripted-creator{version}.json'
+            for platform in ('ios', 'android'):
+                args = arguments('cocos', ['--profile', str(path), '--scenario', 'baseline'], platform=platform)
+                host, evidence = resolve_profile(args)
+                validate(host)
+                self.assertEqual(host['scenario_workload']['kind'], 'gameplay_scripted_v1')
+                self.assertEqual(args.baseline_rate, 1)
+                self.assertEqual(host['creator_version'], '2.4.9' if version == 2 else '3.8.8')
+                self.assertEqual(evidence['resolved_config']['workload']['medium_rate_per_second'], 50)
+
+    def test_invalid_requests_fail_before_device_work(self):
+        path = ROOT / 'cocos/configs/gameplay-scripted-creator3.json'
+        for options in (['--light-rate', '1'], ['--duration-seconds', '61'], ['--warmup-seconds', '10'],
+                        ['--scenario', 'baseline', '--baseline-rate', '20'], ['--mode', 'matrix', '--plan-only']):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                resolve_profile(arguments('cocos', ['--profile', str(path), *options]))
+        profile = json.loads(path.read_text()); profile['engine']['scene'] = 'moving_2d'
+        with self.assertRaises(ValueError): validate(profile)
+
+    def test_fixture_returns_exact_ascii_bytes_and_rejects_image_requests(self):
+        with tempfile.TemporaryDirectory() as tmp, workload_fixture(Path(tmp) / 'http.jsonl', 'gameplay_scripted_v1') as env:
+            url = urlsplit(env['FT_PERF_HTTP_URL']); client = http.client.HTTPConnection(url.hostname, url.port, timeout=3)
+            client.request('GET', '/workload?game_op=state_sync'); response=client.getresponse()
+            self.assertEqual(response.status,200); self.assertEqual(response.read(),b'x'*4096)
+            client.request('GET', '/workload?image=0'); response=client.getresponse()
+            self.assertEqual(response.status,400); response.read(); client.close()
+
+    def test_shared_report_uses_script_budget_instead_of_light_selector(self):
+        counts=dict(steps=30, logs=23, actions=13, errors=0, views=2, http=30, moves=6, fires=5, rounds=2)
+        event=dict(workload_revision='cocos-gameplay-scripted-v1',load_basis='scripted_budget_v1',duration_ms=60000,
+                   planned_duration_ms=60000,sample_target_count=30,sample_completed_count=30,
+                   workload_budgets={key:dict(planned=value,completed=value) for key,value in counts.items()})
+        result=workload_throughput({'light':dict(target_rate_per_second=1,event=event)})['light']
+        self.assertEqual(result['target_rate_per_second'],.5); self.assertEqual(result['throughput_ratio'],1)
+        event['workload_budgets']['views']['completed']=1
+        self.assertEqual(workload_throughput({'light':dict(target_rate_per_second=1,event=event)})['light']['throughput_ratio'],.5)
+        condition=dict(workload_definition=dict(implementation_id='cocos-gameplay-scripted-v1',planned_sample_count=30,planned_duration_ms=60000))
+        self.assertEqual(workload_target(condition),.5)
+        self.assertEqual(metric_definition('throughput_ratio',condition)['version'],'scripted-budget-1')

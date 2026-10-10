@@ -97,6 +97,17 @@ def validate(config):
         ):
             require(sdk[group].get(key, choices[0]) in choices, f'unsupported {group}.{key}')
     elif config['platform'] == 'cocos':
+        kind = config.get('scenario_workload', {'kind': 'legacy'})
+        require(kind in ({'kind': 'legacy'}, {'kind': 'gameplay_scripted_v1'}), 'unsupported Cocos workload')
+        if kind['kind'] == 'gameplay_scripted_v1':
+            require(config['engine']['scene'] == 'gameplay_2d', 'scripted gameplay requires gameplay_2d')
+            require(workload['light_rate_per_second'] == 1 and workload['medium_rate_per_second'] >= 2,
+                    'Scripted Light reserves selector 1; Medium must be at least 2')
+            require(workload['duration_seconds'] % 60 == 0 and workload['warmup_seconds'] in (0, 60),
+                    'Scripted gameplay requires full cycles and warmup 0 or 60')
+            execution = config.get('execution', {})
+            require(execution.get('baseline_rate_per_second', 1) in (1, workload['medium_rate_per_second']),
+                    'Scripted baseline must match Light or Medium')
         require(config['mode'] == 'standalone', 'example validator supports standalone profiles')
         require(config['required_gate'] == 'G1_ios_native_verified', 'missing iOS prerequisite')
         dependencies = config['dependencies']

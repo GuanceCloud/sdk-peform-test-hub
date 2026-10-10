@@ -316,7 +316,7 @@ def workload_fixture(output, kind='legacy', *, host='127.0.0.1', port=0, workers
             self.close_connection = True
             self.reply(405, b'workload only')
     WorkloadFixture.output = output
-    if kind not in ('legacy', 'browsing_v1', 'browsing_v2', 'browsing_v3', 'browsing_v4'):
+    if kind not in ('legacy', 'gameplay_scripted_v1', 'browsing_v1', 'browsing_v2', 'browsing_v3', 'browsing_v4'):
         raise ValueError('Unsupported workload fixture')
     if kind == 'legacy' and workers is not None:
         raise ValueError('Worker configuration is supported only for browsing fixtures')
@@ -325,13 +325,15 @@ def workload_fixture(output, kind='legacy', *, host='127.0.0.1', port=0, workers
     # until the client's equally long request timeout has already expired.
     # Close current browsing responses explicitly; retain historical policies.
     WorkloadFixture.close_after_response = kind == 'browsing_v4'
+    if kind == 'gameplay_scripted_v1':
+        WorkloadFixture.body = b'x' * 4096
     if kind in ('browsing_v1', 'browsing_v2', 'browsing_v3', 'browsing_v4'):
         WorkloadFixture.body = b'x' * (4096 if kind in ('browsing_v3', 'browsing_v4') else 32768)
         WorkloadFixture.browsing = True
         WorkloadFixture.image_revision = 1 if kind == 'browsing_v1' else 2
-    server_type = BrowsingHTTPServer if WorkloadFixture.browsing else ThreadingHTTPServer
+    server_type = BrowsingHTTPServer if WorkloadFixture.browsing or kind == 'gameplay_scripted_v1' else ThreadingHTTPServer
     server = server_type((host, port), WorkloadFixture,
-                         **({'worker_limit': workers} if WorkloadFixture.browsing else {}))
+                         **({'worker_limit': workers} if server_type is BrowsingHTTPServer else {}))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     monitor_stop = threading.Event()
@@ -346,7 +348,8 @@ def workload_fixture(output, kind='legacy', *, host='127.0.0.1', port=0, workers
         monitor.start()
     try:
         yield {'FT_PERF_HTTP_URL': f'http://{host}:{server.server_port}/workload',
-               'FT_PERF_HTTP_WORKLOAD_ID': {'browsing_v1': 'local-browsing-32k-images-v1',
+               'FT_PERF_HTTP_WORKLOAD_ID': {'gameplay_scripted_v1': 'local-cocos-state-4k-v1',
+                                            'browsing_v1': 'local-browsing-32k-images-v1',
                                             'browsing_v2': 'local-browsing-32k-16k-images-v2',
                                             'browsing_v3': 'local-browsing-4k-16k-images-v3',
                                             'browsing_v4': 'local-browsing-4k-16k-images-v4'}.get(kind, 'local-fixed-512-v1')}
@@ -417,7 +420,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8767)
     parser.add_argument('--host', default='127.0.0.1')
-    parser.add_argument('--kind', choices=('legacy', 'browsing_v4'), default='legacy')
+    parser.add_argument('--kind', choices=('legacy', 'browsing_v4', 'gameplay_scripted_v1'), default='legacy')
     parser.add_argument('--workers', type=int, default=16,
                         help=f'Browsing connection workers, 1-{BrowsingHTTPServer.max_worker_limit} (default: 16); unrelated to workload producer threads')
     parser.add_argument('--output', type=Path, required=True)
@@ -439,7 +442,7 @@ def main():
             pass
         return
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    if args.kind == 'browsing_v4':
+    if args.kind in ('browsing_v4', 'gameplay_scripted_v1'):
         try:
             with workload_fixture(args.output, args.kind, host=args.host, port=args.port, workers=args.workers) as environment:
                 print(json.dumps(environment), flush=True)

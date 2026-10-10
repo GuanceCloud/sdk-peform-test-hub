@@ -14,7 +14,7 @@ function sceneHarness() {
     setPosition(...values) { this.position = values; }
   }
   const exports = {};
-  const cc = { Node, UITransform: class {}, Graphics: class {}, Label: class {}, Color: class {}, director: {root: {pipeline: {}}}, game: {frameRate:60}, view: {getDesignResolutionSize: () => ({width:960,height:640})} };
+  const cc = { Node, UITransform: class {}, Graphics: class {}, Label: class { static Overflow={SHRINK:1}; static HorizontalAlign={CENTER:1}; static VerticalAlign={CENTER:1}; }, Color: class {}, director: {root: {pipeline: {}}}, game: {frameRate:60}, view: {getDesignResolutionSize: () => ({width:960,height:640})} };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(require('node:path').join(__dirname,'assets/scripts/PerfScene.ts'),'utf8'), {
     compilerOptions: {module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2019}}).outputText,
     {exports, performance: {now:()=>0}, require: n => n==='cc' ? cc : require(n==='./GameSimulation' ? './build/tests/GameSimulation' : './build/tests/PerfProfile')});

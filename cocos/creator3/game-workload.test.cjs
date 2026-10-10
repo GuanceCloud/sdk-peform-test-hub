@@ -1,0 +1,89 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {GameWorkload, GAME_LOG_MESSAGE} = require('./build/tests/GameWorkload');
+const {GameSimulation} = require('./build/tests/GameSimulation');
+const {harness} = require('./runner-harness.cjs');
+const profile = require('../configs/gameplay-scripted-creator3.json');
+
+test('Light has a fixed 60-second input budget, independent of the rate selector', () => {
+  const plan = new GameWorkload(60000, 'light', 1);
+  assert.deepEqual(plan.budgets(), {steps:30, logs:23, actions:13, errors:0, views:2, http:30, moves:6, fires:5, rounds:2});
+  assert.equal(plan.step(23).offset_ms, 45000); assert.equal(plan.step(23).command, 'results');
+  assert.equal(Buffer.byteLength(GAME_LOG_MESSAGE), 256);
+  assert.equal(new GameWorkload(180000, 'light', 1).size, 90);
+});
+test('Medium adds mixed inputs without changing business commands; errors replace synthetic actions', () => {
+  const light = new GameWorkload(60000, 'light', 1), medium = new GameWorkload(60000, 'medium', 50);
+  assert.deepEqual(medium.budgets(), {steps:3000, logs:3000, actions:2970, errors:30, views:2, http:3000, moves:6, fires:5, rounds:2});
+  const commands = p => Array.from({length:p.size}, (_, i) => p.step(i)).filter(s => s.command);
+  assert.deepEqual(commands(medium), commands(light).map(s => ({...s, log:true})));
+  assert.ok(Array.from({length:medium.size}, (_, i) => medium.step(i)).every(s => !s.error || (!s.command && !s.action)));
+});
+test('constant-time budgets agree with admitted input definitions across supported Medium rates',()=>{
+  for (const rate of [2,3,37,50,500]) {
+    const p=new GameWorkload(180000,'medium',rate), expected=p.budgets();
+    const observed={steps:p.size,http:p.size,logs:0,actions:0,errors:0,views:0,moves:0,fires:0,rounds:0};
+    for (let i=0;i<p.size;i++) {
+      const s=p.step(i); observed.logs+=Number(s.log); observed.actions+=Number(s.action); observed.errors+=Number(s.error);
+      observed.views+=Number(s.view); observed.rounds+=Number(s.view);
+      observed.moves+=Number(s.command==='move'); observed.fires+=Number(s.command==='fire');
+    }
+    assert.deepEqual(observed,expected);
+  }
+});
+test('actual scripted play reuses projectile/effect slots and stays in results until the next cycle', () => {
+  const events = [], game = new GameSimulation(25, 20260915, e => events.push(e), true);
+  const plan = new GameWorkload(120000, 'light', 1); let next = 0;
+  for (let frame=0; frame<7200; frame++) {
+    const ms = frame / 60 * 1000;
+    while (next<plan.size && plan.offsetMillis(next)<=ms) {
+      const s=plan.step(next++);
+      if (s.command==='battle'||s.command==='results') game.transition(s.command, s.cycle+1);
+      else if (s.command) game.command(s.command,s.y,'script');
+    }
+    game.update(1/60);
+    if (frame===3500) assert.equal(game.stage,'results');
+  }
+  assert.equal(events.filter(e=>e.type==='fire').length,10);
+  assert.ok(events.some(e=>e.type==='hit'));
+  const activity=game.takeActivity(); assert.ok(activity.pool_acquire_count>10); assert.equal(activity.pool_miss_count,0);
+});
+async function run(scenario, rate=1, responseText) {
+  const h=harness(true,{httpDelay:1,responseText});
+  Object.assign(h.profile, structuredClone(profile)); h.profile.workload.duration_seconds=60; h.profile.workload.warmup_seconds=0;
+  h.runner.onGameStep=()=>true;
+  h.start(scenario,rate,false); await h.advance(61000);
+  return h;
+}
+test('matched baseline prepares identical Light inputs without SDK calls and records real 0.5/s target',async()=>{
+  const base=await run('baseline'), light=await run('sdk_light');
+  const row=h=>h.files['stress.jsonl'].find(r=>r.phase==='complete');
+  assert.deepEqual(row(base).workload_budgets,row(light).workload_budgets);
+  assert.equal(base.counts().sdkStarts,0); assert.equal(row(base).log_count,0);
+  assert.equal(row(light).log_count,23); assert.equal(row(light).rum_action_count,13);
+  assert.equal(base.requests.length,30); assert.equal(light.requests.length,30);
+  assert.equal(base.files['run.json'].workload_definition.planned_sample_count,30);
+  assert.equal(row(light).workload_budgets.steps.completed,30);
+  assert.equal(row(light).sample_target_count,30);
+});
+test('Medium generates 3000 HTTP / logs and the safe 2970 action + 30 error mix',async()=>{
+  const h=await run('sdk_medium',50), r=h.files['stress.jsonl'].find(r=>r.phase==='complete');
+  assert.equal(h.requests.length,3000); assert.equal(r.log_count,3000);
+  assert.equal(r.rum_action_count,2970); assert.equal(r.rum_error_count,30);
+  assert.equal(r.workload_budgets.http.completed,3000);
+});
+test('wrong fixture bytes cannot satisfy scripted completion budgets',async()=>{
+  const h=await run('baseline',1,'wrong bytes'), r=h.files['stress.jsonl'].find(r=>r.phase==='complete');
+  assert.equal(r.sample_completed_count,0); assert.equal(r.sample_failed_count,30);
+  assert.equal(r.workload_budgets.http.completed,0);
+});
+test('a stalled engine skips expired commands without rewriting the remaining plan',async()=>{
+  const h=harness(true,{httpDelay:1}); Object.assign(h.profile,structuredClone(profile));
+  h.profile.workload.duration_seconds=60; h.profile.workload.warmup_seconds=0;
+  const commands=[]; h.runner.onGameStep=s=>{commands.push(s);return true;};
+  h.start('baseline',1,false); await h.advance(1); h.at(5000); await h.advance(61000);
+  const r=h.files['stress.jsonl'].find(r=>r.phase==='complete');
+  assert.equal(r.sample_expired_count,2); assert.equal(r.sample_target_count,30);
+  assert.equal(commands.filter(s=>s.offset_ms===2000).length,0);
+  assert.ok(commands.some(s=>s.offset_ms===6000)); assert.equal(r.workload_budgets.moves.completed,5);
+});

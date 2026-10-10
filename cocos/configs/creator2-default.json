@@ -92,5 +92,8 @@
       },
       "touchPrivacy": "hide"
     }
+  },
+  "scenario_workload": {
+    "kind": "legacy"
   }
 }

@@ -1,10 +1,13 @@
 {
   "schema_version": 1,
   "framework": "cocos",
-  "creator_versions": ["3.8.8", "2.4.9"],
+  "creator_versions": [
+    "3.8.8",
+    "2.4.9"
+  ],
   "creator_host_verification": {
     "3.8.8": "See cocos/README.md for recorded builds and exploratory campaigns",
-    "2.4.9": "Android ARM64 Release build and one emulator baseline/Light pair verified with local SDK intake; Android/iOS export/integration verified; iOS runtime, Replay runtime and physical performance acceptance pending"
+    "2.4.9": "Android ARM64 Release build and a six-case scripted Light/Medium emulator pilot verified with local SDK intake, Replay image/segment observations and settled upload boundaries; Android/iOS export/integration verified; iOS runtime and physical performance acceptance pending"
   },
   "adapters": {
     "ios": {
@@ -94,5 +97,9 @@
     "Automated fresh install is disabled until pending SDK uploads can be preserved.",
     "Matrix execution uses the existing manual plan/stage/register workflow.",
     "JS logical lanes are not producer threads; battle_3d is unsupported."
-  ]
+  ],
+  "scenario_workloads": {
+    "legacy": "Existing uniform workloads and engine matrix planning",
+    "gameplay_scripted_v1": "Shared Creator 2/3 business script and Medium safe-error mix; single/compare; procedural assets and fixed 4 KiB ASCII HTTP; Android emulator functional verification, iOS runtime pending"
+  }
 }

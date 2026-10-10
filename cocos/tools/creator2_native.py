@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 from integrate_native import (ROOT, REPOSITORY, ANDROID_SHARED, IOS_SHARED,
     ANDROID_FILES, IOS_FILES, native_versions, override_android_dependencies,
-    override_ios_dependencies, override_ios_podfile,
+    override_ios_dependencies, override_ios_podfile, keep_android_screen_on,
     configure_android_plugin)
 
 
@@ -50,6 +50,7 @@ def integrate_android(directory, identity, versions):
     app = directory / 'app'
     if not (app / 'build.gradle').is_file():
         raise ValueError('Expected Creator 2 frameworks/runtime-src/proj.android-studio/app/build.gradle')
+    keep_android_screen_on(app / 'src/org/cocos2dx/javascript/AppActivity.java')
     # ft-plugin needs AGP 7.4.2+. Keep the existing D8/R8 override for SDK 35.
     root_gradle = directory / 'build.gradle'
     contents = root_gradle.read_text()

@@ -11,7 +11,7 @@
     "prepare:host": "python3 ../tools/prepare_creator2.py",
     "sdk:install": "guance-cocos install --project . --creator 2 --replay",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "python3 ../tools/prepare_creator2.py && tsc -p tsconfig.tests.json && node --test adapter.test.cjs"
+    "test": "python3 ../tools/prepare_creator2.py && tsc -p tsconfig.tests.json && node --test --test-concurrency=1 adapter.test.cjs"
   },
   "dependencies": {
     "@cloudcare/cocos-sdk": "0.1.0-alpha.7",

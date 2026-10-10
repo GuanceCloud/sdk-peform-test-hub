@@ -122,5 +122,30 @@
     "unsupported": "Unregistered Creator versions fail profile validation before device operations"
   },
   "applied_evidence": "resolved-config.json is a request, not SDK readback; inspect raw host effective_config independently",
-  "sampling_policy": "SDK Log selection and Trace sampling use distinct SDK populations; equal percentages do not imply equal counts"
+  "sampling_policy": "SDK Log selection and Trace sampling use distinct SDK populations; equal percentages do not imply equal counts",
+  "scenario_workloads": {
+    "legacy": {
+      "light_rate": "total samples/s",
+      "default_profiles": [
+        "standalone-default.json",
+        "creator2-default.json"
+      ]
+    },
+    "gameplay_scripted_v1": {
+      "profile": "extensions.cocos.scenario_workload.kind",
+      "host": "scenario_workload.kind",
+      "profiles": [
+        "gameplay-scripted-creator3.json",
+        "gameplay-scripted-creator2.json"
+      ],
+      "light_rate": "1 selects 30 fixed steps/min; explicit --light-rate rejected",
+      "baseline_rate": "1 selects Light; configured medium rate selects Medium",
+      "medium_rate": "total mixed inputs/s; default 50; same business commands as Light",
+      "duration": "complete 60-second cycles; default 180",
+      "warmup": "0 or 60 seconds; default 60",
+      "scene": "gameplay_2d only",
+      "http": "one exact 4096-byte ASCII response per step; no downloaded images",
+      "ui_default": "bundled scripted profile; explicit CLI defaults stay legacy"
+    }
+  }
 }

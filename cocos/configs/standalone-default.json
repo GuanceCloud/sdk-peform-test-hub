@@ -29,5 +29,6 @@
     "trace": {"sampleRate": 1, "traceType": "ddTrace", "enableNativeAutoTrace": false, "enableLinkRumData": true},
     "autoTrack": {"scenes": true, "actions": false, "errors": false, "console": false, "network": false},
     "replay": {"sampleRate": 1, "sessionOnErrorSampleRate": 0, "captureFps": 1, "maxImageDimension": 720, "imagePolicy": {"quality": "medium", "maxFrameBytes": 40960}, "touchPrivacy": "hide"}
-  }
+  },
+  "scenario_workload": {"kind": "legacy"}
 }

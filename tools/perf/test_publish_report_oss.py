@@ -18,7 +18,7 @@ class PublishReportOssTest(unittest.TestCase):
     def setUp(self):
         self.objects, self.writes = {}, []
 
-    def make_bundle(self, root, platform='android', framework='native'):
+    def make_bundle(self, root, platform='android', framework='native', creator_version=None):
         compare = root / 'compare'
         run = compare / 'runs/round-1'
         run.mkdir(parents=True)
@@ -27,6 +27,8 @@ class PublishReportOssTest(unittest.TestCase):
         if framework == 'cocos':
             conditions['platform'] = 'cocos'
             del conditions['framework']
+            if creator_version is not None:
+                conditions['creator_version'] = creator_version
         (compare / 'matrix_summary.json').write_text(json.dumps({'groups': [{'conditions': conditions}]}))
         report = compare / 'matrix_report.html'
         report.write_text('<!doctype html><a href="matrix_summary.json">Data</a>'
@@ -186,6 +188,39 @@ class PublishReportOssTest(unittest.TestCase):
             report.write_text('<!doctype html><p>changed report</p>')
             self.assertEqual((base / 'first/compare/matrix_report.html').read_bytes(), original)
 
+    def test_cocos_archive_routes_recorded_creator_versions_for_both_platforms(self):
+        for platform in ('android', 'ios'):
+            for version in ('2.4.9', '3.8.8'):
+                with self.subTest(platform=platform, version=version), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory) / 'batch'
+                    self.make_bundle(root, platform, 'cocos', version)
+                    self.invoke(root)
+                    key = next(key for key in self.objects if f'cocos/{platform}/{version}/batch/' in key
+                               and key.endswith('/publication.json'))
+                    manifest = json.loads(self.objects[key][0])
+                    self.assertEqual(manifest['creator_version'], version)
+                    with patch.object(publisher, 'urlopen', side_effect=self.fetch):
+                        publications = publisher.load_publications(list(self.objects), TARGET)
+                    self.assertIn(manifest, publications)
+                    page = self.objects[TARGET.prefix][0].decode()
+                    self.assertIn(f'Creator {version}', page)
+                    self.assertIn(f'cocos/{platform}/{version}/batch</a>', page)
+                    self.assertIn('id="platform-cocos-android"', page)
+                    self.assertIn('id="platform-cocos-ios"', page)
+
+    def test_cocos_rejects_mixed_missing_or_unsafe_creator_metadata_before_upload(self):
+        for versions in (('2.4.9', '3.8.8'), ('2.4.9', None), ('../../private',)):
+            with self.subTest(versions=versions), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / 'batch'
+                self.make_bundle(root, 'android', 'cocos')
+                summary = root / 'compare/matrix_summary.json'
+                summary.write_text(json.dumps({'groups': [{'conditions': {
+                    'platform': 'cocos', 'native_platform': 'android', 'creator_version': version}}
+                    for version in versions]}))
+                with self.assertRaisesRegex(ValueError, 'Creator version'):
+                    self.invoke(root)
+                self.assertEqual(self.writes, [])
+
     def test_missing_or_escaping_final_links_fail_preflight(self):
         for href in ('missing.json', '../../outside.json', 'file:///tmp/report.json', '/tmp/report.json'):
             with self.subTest(href=href), tempfile.TemporaryDirectory() as directory:
@@ -294,7 +329,7 @@ class PublishReportOssTest(unittest.TestCase):
         self.assertIn('>cocos/android/game-batch</a>', page)
         self.assertNotIn(' · compare', page)
 
-    def test_homepage_groups_platforms_and_hides_archive_labels_without_changing_urls(self):
+    def test_homepage_separates_cocos_and_hides_archive_labels_without_changing_urls(self):
         manifest = {'platform': 'ios', 'framework': 'native',
                     'run': 'device-light-replay-20261009-223933',
                     'revision': 'archive-a7324e7d8fd1', 'entry_point': 'compare/matrix_report.html'}
@@ -304,12 +339,19 @@ class PublishReportOssTest(unittest.TestCase):
         page = publisher.homepage([TARGET.prefix + path for path in paths], TARGET, [manifest])
         android = page.split('id="platform-android"', 1)[1].split('</section>', 1)[0]
         ios = page.split('id="platform-ios"', 1)[1].split('</section>', 1)[0]
-        self.assertIn('<h2 id="heading-android">Android</h2><span>3 reports</span>', android)
+        cocos = page.split('id="framework-cocos"', 1)[1].split('</section>', 1)[0]
+        self.assertIn('<h2 id="heading-android">Android</h2><span>2 reports</span>', android)
         self.assertIn('<h2 id="heading-ios">iOS</h2><span>1 report</span>', ios)
         self.assertNotIn(manifest['run'], android)
         self.assertNotIn('device-medium', ios)
         self.assertLess(android.index('device-medium'), android.index('device-light-replay-20261009'))
-        self.assertIn('class="framework">Cocos</span>', android)
+        self.assertNotIn('class="framework">Cocos</span>', android)
+        self.assertIn('class="framework">Cocos</span>', cocos)
+        self.assertIn('Version not recorded', cocos)
+        self.assertIn('<h3 id="heading-cocos-ios">iOS</h3><span>0 reports</span>', cocos)
+        self.assertIn('No published reports yet.', cocos)
+        self.assertIn('id="report-search"', page)
+        self.assertIn('<option value="cocos">Cocos</option>', page)
         self.assertIn('datetime="2026-10-09T22:39:33"', ios)
         for path in paths:
             self.assertIn(TARGET.base_url + path, page)
@@ -325,6 +367,20 @@ class PublishReportOssTest(unittest.TestCase):
         VisibleText().feed(page)
         self.assertNotIn('archive-', ''.join(visible))
         self.assertNotIn('pixel10', page)
+
+    def test_homepage_groups_creator_versions_and_preserves_versioned_direct_links(self):
+        paths = ['cocos/android/2.4.9/old-run/compare/matrix_report.html',
+                 'cocos/android/3.8.8/new-run/report.html',
+                 'cocos/ios/3.8.8/ios-run/compare/matrix_report.html']
+        page = publisher.homepage([TARGET.prefix + path for path in paths], TARGET)
+        android = page.split('id="platform-cocos-android"', 1)[1].split('</article>', 1)[0]
+        ios = page.split('id="platform-cocos-ios"', 1)[1].split('</article>', 1)[0]
+        self.assertLess(android.index('<h4>Creator 3.8.8</h4>'), android.index('<h4>Creator 2.4.9</h4>'))
+        self.assertNotIn('ios-run', android)
+        self.assertNotIn('Creator 2.4.9', ios)
+        for path in paths:
+            self.assertIn(TARGET.base_url + path, page)
+        self.assertEqual(page.count('<li>'), 3)
 
     def test_single_report_directory_is_archived_with_its_evidence(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -526,6 +526,8 @@ var FTPerfReportCore = (function () {
       if (event.load_basis === 'scripted_budget_v1') {
         var budgets = event.workload_budgets;
         var keys = ['steps', 'logs', 'actions', 'views', 'scrolls', 'http', 'images'];
+        var gameScript = event.workload_revision === 'cocos-gameplay-scripted-v1';
+        if (gameScript) keys = ['steps', 'logs', 'actions', 'views', 'http', 'errors', 'moves', 'fires', 'rounds'];
         var errorMix = /^(android|ios)-native-browsing-v5$/.test(event.workload_revision);
         if (errorMix) keys.push('errors');
         if (!budgets || typeof budgets !== 'object' || Array.isArray(budgets) ||

@@ -225,7 +225,7 @@ def workload_throughput(cases):
             selected[case_id]['event']['workload_budgets'] = {
                 key: {field: json_safe(fact[field]) for field in ('planned', 'completed') if field in fact}
                 if isinstance(fact, dict) else None
-                for key, fact in budgets.items() if key in ('steps', 'logs', 'actions', 'views', 'scrolls', 'http', 'images', 'errors')
+                for key, fact in budgets.items() if key in ('steps', 'logs', 'actions', 'views', 'scrolls', 'http', 'images', 'errors', 'moves', 'fires', 'rounds')
             } if isinstance(budgets, dict) else None
     return invoke({'operation': 'workload_throughput', 'cases': selected}, selected)
 

@@ -23,16 +23,17 @@
       "sdk_light",
       "sdk_medium"
     ],
-    "duration_seconds": 60,
-    "light_rate_per_second": 20,
-    "medium_rate_per_second": 80,
+    "duration_seconds": 180,
+    "light_rate_per_second": 1,
+    "medium_rate_per_second": 50,
     "thread_count": 1,
-    "warmup_seconds": 10,
+    "producer_count": 8,
+    "max_inflight_samples": 256,
+    "warmup_seconds": 60,
     "cooldown_seconds": 15,
     "repetitions": 3,
     "allow_destructive": false,
-    "producer_count": 8,
-    "max_inflight_samples": 256
+    "baseline_rate_per_second": 1
   },
   "measurement": {
     "sample_interval_ms": 1000,
@@ -42,7 +43,7 @@
   "engine": {
     "target_fps": 60,
     "quality": "medium",
-    "scene": "moving_2d",
+    "scene": "gameplay_2d",
     "seed": 20260915,
     "dynamic_resolution": false
   },
@@ -75,7 +76,7 @@
       "enableLinkRumData": true
     },
     "autoTrack": {
-      "scenes": true,
+      "scenes": false,
       "actions": false,
       "errors": false,
       "console": false,
@@ -92,5 +93,8 @@
       },
       "touchPrivacy": "hide"
     }
+  },
+  "scenario_workload": {
+    "kind": "gameplay_scripted_v1"
   }
 }

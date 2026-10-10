@@ -5,6 +5,7 @@ import { withSessionReplay } from '@cloudcare/cocos-session-replay/creator3';
 import { host, NativeRunStore } from './NativeHost';
 import { PerfProfile, Scenario, validateProfile } from './PerfProfile';
 import { DurationHistogram, LoadScheduler, SCHEDULER, WORKLOAD_REVISION } from './LoadScheduler';
+import { GAME_LOG_MESSAGE, GAME_WORKLOAD, GameBudgetKey, GameStep, GameWorkload } from './GameWorkload';
 
 const sdk = withSessionReplay(baseSdk);
 type Row = Record<string, unknown>;
@@ -16,6 +17,13 @@ export interface RunLinks { baselineRunId?: string; replayControlRunId?: string 
 export class PerfRun {
   running = false;
   hasStartedSDK = false;
+  onGameStep: (step: GameStep) => boolean = () => false;
+  onGamePhase: () => void = () => {};
+  private gamePlan?: GameWorkload;
+  private preparedBudget: Partial<Record<GameBudgetKey, number>> = {};
+  private get scripted(): boolean { return this.profile?.scenario_workload?.kind === 'gameplay_scripted_v1'; }
+  private get workloadRevision(): string { return this.scripted ? GAME_WORKLOAD : WORKLOAD_REVISION; }
+  private get gameTier(): 'light' | 'medium' { return this.rate === 1 ? 'light' : 'medium'; }
   get gameplayPhase(): string { return this.running && !this.stopping && this.scheduler ? this.phase : 'idle'; }
   private store?: NativeRunStore;
   private profile?: PerfProfile;
@@ -70,6 +78,8 @@ export class PerfRun {
     const requestedBaselineRate = baselineRate ?? p.execution?.baseline_rate_per_second ?? p.workload.light_rate_per_second;
     if (!Number.isInteger(requestedBaselineRate) || requestedBaselineRate < 1 || requestedBaselineRate > 500)
       throw new Error('Baseline rate requires an integer from 1 to 500');
+    if (p.scenario_workload?.kind === 'gameplay_scripted_v1' && ![1, p.workload.medium_rate_per_second].includes(requestedBaselineRate))
+      throw new Error('Scripted baseline must match Light or Medium');
     if (p.execution && (p.execution.scenario !== scenario || p.execution.replay_enabled !== replayEnabled || p.execution.baseline_rate_per_second !== requestedBaselineRate))
       throw new Error('Execution controls differ from the selected matrix case');
     if (!/^https?:\/\//.test(connection.httpUrl)) throw new Error('Provide a controlled HTTP workload URL');
@@ -123,7 +133,8 @@ export class PerfRun {
         scheduler: SCHEDULER, execution_model: 'single_engine_thread_logical_lanes_async_http',
         sample_unit: p.engine.scene === 'gameplay_2d' ? 'game_state_sync_request' : 'producer_iteration_attempt', event_count_scope: 'generated_calls_not_delivery',
         throughput_window: 'measured_including_inflight_completion', warmup_seconds: p.workload.warmup_seconds, drain_seconds: this.uploadDrain.hard_seconds,
-        workload_revision: WORKLOAD_REVISION, producer_count: p.workload.producer_count ?? 8,
+        workload_revision: this.workloadRevision, producer_count: p.workload.producer_count ?? 8,
+        ...(this.scripted ? { sample_unit: 'scripted_input_attempt' } : {}),
         max_inflight_samples: p.workload.max_inflight_samples ?? 256, http_fixture: connection.httpWorkloadId || 'unverified' },
       environment: { thermal_state: device.thermal_state ?? null, low_power_mode: device.low_power_mode ?? null },
       requested_config: { ...p, configuration_only: false, replay_enabled: replayEnabled },
@@ -131,20 +142,32 @@ export class PerfRun {
         rate_per_second: this.rate, producer_threads: 1, producer_count: p.workload.producer_count ?? 8 },
       applied_config: { schema_version: 1, evidence_level: 'initialization_not_completed',
         sdk_initialized: false, runtime_verified: false },
-      workload_definition: { schema_version: 1, implementation_id: WORKLOAD_REVISION,
+      workload_definition: { schema_version: 1, implementation_id: this.workloadRevision,
+        ...(this.scripted ? { tier: this.gameTier, load_basis: 'scripted_budget_v1', cycle_seconds: 60,
+          battle_seconds: 45, results_seconds: 15, light_rate_semantics: 'tier_selector_1_not_issued_rate',
+          budget_scope: 'prepared_inputs_and_completed_HTTP_not_SDK_delivery', log_message_bytes: 256,
+          planned_budgets: new GameWorkload(p.workload.duration_seconds * 1000, this.gameTier, this.rate).budgets(),
+          http_response_body_bytes: 4096, network_images: 0, graphics: 'procedural_no_downloaded_textures',
+          late_input_policy: 'skip_after_250ms_no_catch_up_business_commands', touch_during_run: 'disabled' } : {}),
         sample_unit: p.engine.scene === 'gameplay_2d' ? 'game_state_sync_request' : 'producer_iteration_attempt', target_rate_scope: 'total_across_logical_lanes',
         scheduler: SCHEDULER, admission_limit_per_turn: 32, producer_threads: 1,
         producer_count: p.workload.producer_count ?? 8, max_inflight_samples: p.workload.max_inflight_samples ?? 256,
         http_fixture_id: connection.httpWorkloadId || 'unverified', http_method: 'GET',
-        http_request_body_bytes: 0, http_timeout_ms: 5000, http_response_body_policy: 'xhr_completion_without_byte_collector',
-        http_requests_per_sample: sdkConfig.rum ? 1 : 0, sdk_error_index_modulus: p.engine.scene === 'gameplay_2d' ? null : 50,
-        gameplay_telemetry: p.engine.scene === 'gameplay_2d' ? 'command_actions_hit_and_round_logs_battle_results_views_no_synthetic_errors' : null,
+        http_request_body_bytes: 0, http_timeout_ms: 5000, http_response_body_policy: this.scripted ? 'require_exact_4096_ASCII_bytes' : 'xhr_completion_without_byte_collector',
+        http_requests_per_sample: this.scripted || sdkConfig.rum ? 1 : 0, sdk_error_index_modulus: this.scripted ? 100 : p.engine.scene === 'gameplay_2d' ? null : 50,
+        gameplay_telemetry: this.scripted ? 'fixed_business_script_medium_mixed_inputs_safe_errors_replace_synthetic_actions' : p.engine.scene === 'gameplay_2d' ? 'command_actions_hit_and_round_logs_battle_results_views_no_synthetic_errors' : null,
         log_message: p.engine.scene === 'gameplay_2d' ? 'gameplay_outcome' : 'Synthetic performance event', log_operation: sdkConfig.logger ? (p.engine.scene === 'gameplay_2d' ? 'game_hits_and_rounds_when_sdk_on' : 'manual_logger_when_sdk_on') : 'disabled',
         action_operation: sdkConfig.rum ? (p.engine.scene === 'gameplay_2d' ? 'actual_game_commands_and_outcomes_when_sdk_on' : 'manual_rum_action_when_sdk_on') : 'disabled',
         resource_operation: sdkConfig.rum ? 'manual_start_add_stop_xhr_when_sdk_on' : 'disabled',
         trace_operation: sdkConfig.trace && sdkConfig.rum ? 'manual_headers_when_sdk_on' : 'disabled',
-        error_operation: sdkConfig.rum && p.engine.scene !== 'gameplay_2d' ? 'manual_error_after_http_completion_when_index_multiple_of_50' : 'disabled',
-        phase_policy: 'separate_warmup_and_measured', scene: effectiveEngine },
+        error_operation: this.scripted ? 'medium_safe_errors_replace_synthetic_actions_protect_business' : sdkConfig.rum && p.engine.scene !== 'gameplay_2d' ? 'manual_error_after_http_completion_when_index_multiple_of_50' : 'disabled',
+        phase_policy: 'separate_warmup_and_measured', scene: effectiveEngine,
+        ...(this.scripted ? { sample_unit: 'scripted_input_attempt',
+          planned_sample_count: new GameWorkload(p.workload.duration_seconds * 1000, this.gameTier, this.rate).size,
+          planned_duration_ms: p.workload.duration_seconds * 1000,
+          log_message: GAME_LOG_MESSAGE, log_operation: 'scripted_prepared_logs_manual_logger_when_sdk_on',
+          action_operation: 'scripted_prepared_actions_manual_rum_when_sdk_on',
+          trace_operation: sdkConfig.trace && sdkConfig.rum ? 'manual_headers_when_sdk_on' : 'disabled' } : {}) },
       effective_config: { engine: effectiveEngine, sdk: scenario === 'baseline' ? { sdk_initialized: false } : publicSDKConfig }, engine: effectiveEngine,
       http_workload_id: connection.httpWorkloadId || null, cache_isolation: this.store.cacheIsolation, performance_eligible: false,
       performance_eligibility_reason: 'Native build type, device and complete measurement gate require host-side audit',
@@ -226,6 +249,7 @@ export class PerfRun {
   private resetCounters(): void {
     this.counters = { generated: 0, log_count: 0, rum_action_count: 0, rum_resource_count: 0, rum_error_count: 0, error_count: 0, http_success_count: 0, http_failure_count: 0 };
     this.gameState = { round: 1, score: 0, player_y: 0, stage: 'battle' };
+    this.preparedBudget = {};
     if (this.profile?.engine.scene === 'gameplay_2d') {
       for (const name of ['move', 'fire', 'hit', 'round_start', 'round_complete']) this.counters[`game_${name}_count`] = 0;
     }
@@ -245,13 +269,18 @@ export class PerfRun {
       this.trafficStart = host<Row>('monitoring_status', { run_id: this.store!.runID }).snapshot as Row ?? null;
     }
     const generation = this.generation;
+    const duration = (measured ? this.profile.workload.duration_seconds : this.profile.workload.warmup_seconds)*1000;
+    this.gamePlan = this.scripted ? new GameWorkload(duration, this.gameTier, this.rate) : undefined;
     const scheduler = new LoadScheduler(this.rate,
-      (measured ? this.profile.workload.duration_seconds : this.profile.workload.warmup_seconds)*1000,
+      duration,
       this.profile.workload.producer_count ?? 8, this.profile.workload.max_inflight_samples ?? 256,
-      (index, lane) => this.produce(index, lane));
+      (index, lane) => this.produce(index, lane), this.gamePlan);
     this.scheduler = scheduler;
+    this.onGamePhase();
     // start event precedes the first admission and uses an explicit empty count.
-    scheduler.start(() => { if (measured) { this.event('start'); this.notify(`Measuring · ${this.scenario} · ${this.rate} sample/s`); } });
+    scheduler.start(() => { if (measured) {
+      this.event('start'); this.notify(`Measuring · ${this.scenario} · ${this.scripted && this.gameTier === 'light' ? '30 steps/min' : `${this.rate} sample/s`}`);
+    } });
     void scheduler.done.then(() => {
       if (this.stopping || !this.running || this.generation !== generation || this.scheduler !== scheduler) return;
       if (measured) this.stop('completed'); else this.beginPhase(true);
@@ -263,6 +292,7 @@ export class PerfRun {
     const key = `game_${event.type}_count`; this.counters[key] = (this.counters[key] ?? 0) + 1;
     this.store!.append('gameplay.jsonl', {run_id: this.store!.runID, phase: this.phase, ...event});
     if (this.scenario === 'baseline') return;
+    if (this.scripted) return; // Collision evidence stays separate from the fixed SDK input budget.
     const tags = {run_id: this.store!.runID, round: event.round, score: event.score, input_source: event.source};
     try {
       if (this.profile.sdk_config.rum) {
@@ -277,6 +307,39 @@ export class PerfRun {
       }
     } catch { this.counters.error_count++; }
   }
+  private async produceGame(index: number, lane: number, sdkOn: boolean): Promise<boolean> {
+    const step = this.gamePlan!.step(index - 1), config = this.profile!.sdk_config;
+    const tags = { run_id: this.store!.runID, index, logical_lane: lane, cycle: step.cycle,
+      phase: this.phase, workload_revision: GAME_WORKLOAD, operation: step.name };
+    const prepared = (key: GameBudgetKey) => { this.preparedBudget[key] = (this.preparedBudget[key] ?? 0) + 1; };
+    if (step.command && !this.onGameStep(step)) throw new Error('Game command adapter unavailable');
+    if (step.command === 'move') prepared('moves'); if (step.command === 'fire') prepared('fires');
+    if (step.view) {
+      prepared('views'); prepared('rounds');
+      if (sdkOn && config.rum) this.call(() => {
+        sdk.rum.stopView(); sdk.rum.startView(`patrol.${step.command}`, tags);
+      });
+    }
+    if (step.log) {
+      prepared('logs');
+      if (sdkOn && config.logger) { this.call(() => sdk.logger.log(GAME_LOG_MESSAGE, 'info', tags)); this.counters.log_count++; }
+    }
+    if (step.action) {
+      prepared('actions');
+      if (sdkOn && config.rum) { this.call(() => sdk.rum.addAction(step.name, step.command ? 'gameplay' : 'synthetic', tags)); this.counters.rum_action_count++; }
+    }
+    if (step.error) {
+      prepared('errors');
+      if (sdkOn && config.rum) {
+        this.call(() => sdk.rum.addError('Synthetic patrol error', 'Safe benchmark input; no exception thrown', 'synthetic', 'run', tags));
+        this.counters.rum_error_count++;
+      }
+    }
+    this.store!.append('workload-inputs.jsonl', { ...step, ...tags, prepared: true, sdk_enabled: sdkOn });
+    const success = await this.request(`${this.store!.runID}-${++this.sequence}`, sdkOn && !!config.rum);
+    if (success) { prepared('http'); prepared('steps'); }
+    return success;
+  }
 
   private async produce(index: number, lane: number): Promise<boolean> {
     const started = performance.now();
@@ -285,6 +348,7 @@ export class PerfRun {
     const gameplay = this.profile!.engine.scene === 'gameplay_2d';
     const tags = { run_id: this.store!.runID, index, logical_lane: lane };
     try {
+      if (this.gamePlan) return await this.produceGame(index, lane, sdkOn);
       if (config.logger && sdkOn && !gameplay) { this.call(() => sdk.logger.log('Synthetic performance event', 'info', tags)); this.counters.log_count++; }
       if (config.rum) {
         if (sdkOn && !gameplay) { this.call(() => sdk.rum.addAction('PerfStressAction', 'stress', tags)); this.counters.rum_action_count++; }
@@ -317,7 +381,8 @@ export class PerfRun {
         this.requests.delete(xhr); resolve(success);
       };
       this.requests.set(xhr, () => { try { xhr.abort(); } finally { end(false); } });
-      xhr.onload = () => end(xhr.status >= 200 && xhr.status < 400);
+      xhr.onload = () => end(xhr.status >= 200 && xhr.status < 400 &&
+        (!this.scripted || (typeof xhr.responseText === 'string' && xhr.responseText.length === 4096 && /^[\x00-\x7f]*$/.test(xhr.responseText))));
       xhr.onerror = xhr.ontimeout = xhr.onabort = () => end(false);
       try {
         xhr.open('GET', url); xhr.timeout = 5000;
@@ -352,6 +417,9 @@ export class PerfRun {
     const row = { run_id: this.store!.runID, scenario: this.scenario, phase, time_ms: Date.now(),
       metric: 'sample.generated', value: this.counters.generated, ...this.counters, ...stats,
       measurement_contract_version: 1, scheduler: SCHEDULER,
+      ...(this.gamePlan ? { workload_revision: GAME_WORKLOAD, load_basis: 'scripted_budget_v1',
+        planned_duration_ms: this.gamePlan.duration_ms, workload_budgets: Object.fromEntries(
+          Object.entries(this.gamePlan.budgets()).map(([key, planned]) => [key, { planned, completed: this.preparedBudget[key as GameBudgetKey] ?? 0 }])) } : {}),
       ...this.sampleDurations.fields('sample_duration', 'admitted_sample_including_http_and_sdk_calls'),
       ...this.sdkDurations.fields('sdk_api_duration', 'logger_log_rum_action_error_resource_groups_trace_headers_excluding_http_wait'),
       ...this.httpDurations.fields('http_duration', 'xhr_send_to_load_error_timeout_abort'),

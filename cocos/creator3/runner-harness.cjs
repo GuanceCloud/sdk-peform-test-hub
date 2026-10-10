@@ -19,7 +19,7 @@ function harness(verified = true, options = {}) {
       startResource(key) { resourceKeys.push(key); } },
   };
   class FakeXHR {
-    status = 200;
+    status = 200; responseText = options.responseText ?? 'x'.repeat(4096);
     open(method,url) { this.method=method;this.url=url; if (options.openThrow) throw Error('synthetic open'); }
     setRequestHeader() {}
     send() {
@@ -58,6 +58,7 @@ function harness(verified = true, options = {}) {
       if (name === 'cc' || name === '../Creator2Engine') return { game: { frameRate: 60 }, sys: { os: 'iOS', OS: { IOS: 'iOS' } } };
       if (name === './NativeHost') return native;
       if (name === './PerfProfile') return profileModule;
+      if (name === './GameWorkload') return require(path.join(project, 'build/tests/GameWorkload.js'));
       if (name === './LoadScheduler') return modules.scheduler;
       if (name.includes('cocos-session-replay')) return { withSessionReplay: () => sdk };
       if (name.includes('cocos-sdk')) return { guanceSdk: sdk };

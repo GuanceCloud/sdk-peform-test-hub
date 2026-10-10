@@ -33,7 +33,7 @@
           "unit": "ratio",
           "scope": "measured_script_steps_and_operation_budgets",
           "method": "median_of_independent_min_budget_and_duration_ratios",
-          "platforms": ["android", "ios"]
+          "platforms": ["android", "ios", "cocos"]
         }
       }
     },

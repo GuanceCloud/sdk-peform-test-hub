@@ -119,6 +119,19 @@ def override_android_dependencies(app, versions):
     gradle.write_text(text)
 
 
+def keep_android_screen_on(activity):
+    """Match the native Android host while the generated Activity is foreground."""
+    text = activity.read_text()
+    statement = 'getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);'
+    if statement in text:
+        return
+    text, count = re.subn(r'(?m)^([ \t]*)super\.onCreate\([^;\n]+\);[ \t]*$',
+                         lambda match: match[0] + '\n' + match[1] + statement, text)
+    if count != 1:
+        raise ValueError(f'Expected one AppActivity super.onCreate call: {activity}')
+    activity.write_text(text)
+
+
 def adopt_ios_scene_lifecycle(directory):
     """Move the pinned Creator window/engine startup to the single scene connection."""
     path = directory / 'AppDelegate.mm'
@@ -260,6 +273,7 @@ def main():
         app = directory / 'app'
         if not (app / 'build.gradle').exists():
             raise SystemExit('Expected Creator Android app/build.gradle')
+        keep_android_screen_on(app / 'src/com/cocos/game/AppActivity.java')
         namespace = 'http://schemas.android.com/apk/res/android'
         ET.register_namespace('android', namespace)
         manifest = app / 'AndroidManifest.xml'

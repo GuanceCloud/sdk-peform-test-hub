@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Archive a complete SDK combination report directory on the OSS viewing site.
 
-Native archives are stored under platform/run/revision; framework archives under
-framework/platform/run/revision. Relative paths and original evidence bytes are
-retained. Completed publication manifests select the final reports for the homepage.
+Native archives are stored under platform/run/revision; Cocos archives under
+cocos/platform/creator-version/run/revision when the version is recorded.
+Relative paths and original evidence bytes are retained. Completed publication
+manifests select the final reports for the homepage.
 """
 
 import argparse
@@ -31,6 +32,7 @@ DISPLAY_NAMES = {'android': 'Android', 'ios': 'iOS', 'harmonyos': 'HarmonyOS',
                  'flutter': 'Flutter', 'react-native': 'React Native', 'unity': 'Unity'}
 PLATFORM_ORDER = ('android', 'ios', 'harmonyos', 'harmony-os', 'windows', 'macos', 'linux')
 SAFE_SEGMENT = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$')
+CREATOR_VERSION = re.compile(r'^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$')
 SENSITIVE = re.compile(
     r'(?i)(?:"(?:client_token|access_key(?:_id|_secret)?|api_key|password|secret|'
     r'dataway_url|datakit_url)"\s*:\s*"(?!redacted|masked|example|placeholder)[^"\s]+"'
@@ -111,6 +113,16 @@ def report_identity(report, conditions=None):
     fallback = (report.parent.name if report.name == 'matrix_report.html'
                 else conditions[0].get('run_id') or report.parent.name)
     return framework, platform, publication_run_name(report, fallback)
+
+
+def report_creator_version(conditions):
+    versions = {item.get('creator_version') or None for item in conditions}
+    if len(versions) != 1:
+        raise ValueError('Report mixes Creator versions, or some version metadata is missing')
+    version = next(iter(versions))
+    if version is not None and not CREATOR_VERSION.fullmatch(str(version)):
+        raise ValueError(f'Invalid Creator version: {version!r}')
+    return version
 
 
 class ReportLinks(HTMLParser):
@@ -224,14 +236,22 @@ def prepare_archive(source, snapshot):
     check_links(snapshot / entry, snapshot)
     inventory = json.dumps({'entry_point': entry, 'files': files}, sort_keys=True).encode('utf-8')
     revision = 'archive-' + hashlib.sha256(inventory).hexdigest()[:12]
-    return root, {'schema_version': 1, 'kind': 'ft-perf-directory-archive',
-                  'framework': framework, 'platform': platform, 'run': run,
-                  'revision': revision, 'entry_point': entry, 'files': files}
+    manifest = {'schema_version': 1, 'kind': 'ft-perf-directory-archive',
+                'framework': framework, 'platform': platform, 'run': run,
+                'revision': revision, 'entry_point': entry, 'files': files}
+    if framework == 'cocos':
+        creator_version = report_creator_version(conditions)
+        if creator_version is not None:
+            manifest['creator_version'] = creator_version
+    return root, manifest
 
 
 def publication_prefix(target, manifest):
     framework, platform = segment(manifest['framework']), segment(manifest['platform'])
     scope = platform if framework == 'native' else f'{framework}/{platform}'
+    if framework == 'cocos' and manifest.get('creator_version'):
+        version = report_creator_version([manifest])
+        scope += '/' + segment(version)
     return f'{target.prefix}{scope}/{segment(manifest["run"])}/{segment(manifest["revision"])}/'
 
 
@@ -292,7 +312,8 @@ def load_publications(keys, target):
         if not key.startswith(target.prefix) or not re.search(r'/archive-[0-9a-f]{12}/publication\.json$', key):
             continue
         parts = key.removeprefix(target.prefix).split('/')
-        if len(parts) not in {4, 5}:
+        if len(parts) not in {4, 5} and not (len(parts) == 6 and parts[0] == 'cocos'
+                                           and CREATOR_VERSION.fullmatch(parts[2])):
             continue
         with urlopen(object_url(target, key), timeout=15) as response:
             content = response.read(4 * 1024 * 1024 + 1)
@@ -321,7 +342,8 @@ def homepage(keys, target, publications=()):
     entries = []
     for manifest in publications:
         href = object_url(target, publication_prefix(target, manifest) + manifest['entry_point'])
-        entries.append((manifest['platform'], manifest['framework'], manifest['run'], href))
+        entries.append((manifest['platform'], manifest['framework'],
+                        manifest.get('creator_version'), manifest['run'], href))
     for key in keys:
         if not key.startswith(target.prefix):
             continue
@@ -330,7 +352,11 @@ def homepage(keys, target, publications=()):
             continue
         if any(part.startswith('archive-') for part in parts[:-1]):
             continue  # Archive entries require a completed publication manifest.
-        if len(parts) == 3 or (len(parts) == 4 and (parts[0] in PLATFORM_ORDER or parts[2] == 'compare')):
+        creator_version = None
+        if (len(parts) in {5, 6} and parts[0] == 'cocos'
+                and CREATOR_VERSION.fullmatch(parts[2])):
+            framework, platform, creator_version, run = parts[:4]
+        elif len(parts) == 3 or (len(parts) == 4 and (parts[0] in PLATFORM_ORDER or parts[2] == 'compare')):
             platform, run = parts[:2]
             framework = 'native'
         elif len(parts) in {4, 5} and (len(parts) == 5 or parts[1] in PLATFORM_ORDER
@@ -347,28 +373,29 @@ def homepage(keys, target, publications=()):
             segment(framework)
         except ValueError:
             continue
-        entries.append((platform, framework, run, object_url(target, key)))
+        entries.append((platform, framework, creator_version, run, object_url(target, key)))
 
     def order(entry):
         # Batch creation time remains readable even for historical name formats.
-        match = re.search(r'(\d{8})-(\d{6})(?:-|$)', entry[2])
-        return (''.join(match.groups()) if match else '', entry[2], entry[3])
+        match = re.search(r'(\d{8})-(\d{6})(?:-|$)', entry[3])
+        return (''.join(match.groups()) if match else '', entry[3], entry[4])
 
-    platforms = sorted({entry[0] for entry in entries},
+    cocos_reports = [entry for entry in entries if entry[1] == 'cocos']
+    platform_names = {entry[0] for entry in entries} | ({'android', 'ios'} if cocos_reports else set())
+    platforms = sorted(platform_names,
                        key=lambda name: (PLATFORM_ORDER.index(name) if name in PLATFORM_ORDER else len(PLATFORM_ORDER), name))
     frameworks = sorted({entry[1] for entry in entries}, key=display_name)
-    navigation, sections = [], []
-    for platform in platforms:
-        title = html.escape(display_name(platform))
-        reports = sorted((entry for entry in entries if entry[0] == platform), key=order, reverse=True)
-        if not reports:
-            continue
-        navigation.append(f'<a href="#platform-{platform}">{title}<span>{len(reports)}</span></a>')
+
+    def report_rows(reports):
         rows = []
-        for _, framework, run, href in reports:
+        for platform, framework, creator_version, run, href in sorted(reports, key=order, reverse=True):
             scope = platform if framework == 'native' else framework + '/' + platform
+            if creator_version:
+                scope += '/' + creator_version
             label = html.escape(f'{scope}/{run}')
             framework_label = html.escape(display_name(framework))
+            version_badge = (f'<span class="creator-version">Creator {html.escape(creator_version)}</span>'
+                             if creator_version else '')
             match = re.search(r'(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-|$)', run)
             timestamp = ''
             if match:
@@ -378,12 +405,55 @@ def homepage(keys, target, publications=()):
             rows.append(f'<li><div class="report-main" data-framework="{html.escape(framework, quote=True)}">'
                         f'<a class="report-link" href="{html.escape(href, quote=True)}">{label}</a>'
                         f'<div class="report-meta"><span class="framework">{framework_label}</span>'
-                        f'{timestamp}</div></div><span class="open-mark" aria-hidden="true">↗</span></li>')
+                        f'{version_badge}{timestamp}</div></div>'
+                        '<span class="open-mark" aria-hidden="true">↗</span></li>')
+        return '<ul>' + ''.join(rows) + '</ul>'
+
+    navigation, sections = [], []
+    for platform in platforms:
+        title = html.escape(display_name(platform))
+        reports = [entry for entry in entries if entry[0] == platform and entry[1] != 'cocos']
+        if not reports:
+            continue
+        navigation.append(f'<a href="#platform-{platform}">{title}<span>{len(reports)}</span></a>')
         noun = 'report' if len(reports) == 1 else 'reports'
-        sections.append(f'<section class="platform {platform}" id="platform-{platform}" '
+        sections.append(f'<section class="platform {platform}" data-platform="{platform}" '
+                        f'id="platform-{platform}" '
                         f'aria-labelledby="heading-{platform}"><header>'
                         f'<h2 id="heading-{platform}">{title}</h2><span>{len(reports)} {noun}</span>'
-                        '</header><ul>' + ''.join(rows) + '</ul></section>')
+                        '</header>' + report_rows(reports) + '</section>')
+    if cocos_reports:
+        navigation.append(f'<a href="#framework-cocos">Cocos<span>{len(cocos_reports)}</span></a>')
+        cocos_platforms = []
+        cocos_platform_names = sorted({'android', 'ios'} | {entry[0] for entry in cocos_reports},
+                                      key=lambda name: (PLATFORM_ORDER.index(name) if name in PLATFORM_ORDER
+                                                        else len(PLATFORM_ORDER), name))
+        for platform in cocos_platform_names:
+            title = html.escape(display_name(platform))
+            reports = [entry for entry in cocos_reports if entry[0] == platform]
+            versions = sorted({entry[2] for entry in reports if entry[2]},
+                              key=lambda version: tuple(int(part) for part in version.split('-')[0].split('.')),
+                              reverse=True)
+            if any(entry[2] is None for entry in reports):
+                versions.append(None)
+            groups = []
+            for version in versions:
+                heading = 'Creator ' + html.escape(version) if version else 'Version not recorded'
+                groups.append('<div class="version-group"><h4>' + heading + '</h4>'
+                              + report_rows([entry for entry in reports if entry[2] == version]) + '</div>')
+            noun = 'report' if len(reports) == 1 else 'reports'
+            cocos_platforms.append(f'<article class="platform cocos-platform" data-platform="{platform}" '
+                             f'data-framework="cocos" id="platform-cocos-{platform}" '
+                             f'aria-labelledby="heading-cocos-{platform}"><header>'
+                             f'<h3 id="heading-cocos-{platform}">{title}</h3>'
+                             f'<span>{len(reports)} {noun}</span></header>'
+                             + (''.join(groups) or '<p class="pending">No published reports yet.</p>')
+                             + '</article>')
+        noun = 'report' if len(cocos_reports) == 1 else 'reports'
+        sections.append('<section class="framework-group" id="framework-cocos" '
+                        'aria-labelledby="heading-cocos"><header><h2 id="heading-cocos">Cocos</h2>'
+                        f'<span>{len(cocos_reports)} {noun}</span></header><div class="cocos-platforms">'
+                        + ''.join(cocos_platforms) + '</div></section>')
     content = ''.join(sections) or '<p class="empty">No published reports yet.</p>'
     options = ''.join(f'<option value="{html.escape(name, quote=True)}">{html.escape(display_name(name))}</option>'
                       for name in frameworks)
@@ -403,28 +473,36 @@ def homepage(keys, target, publications=()):
         border-radius:7px;background:white;color:#253d60;padding:6px 10px}
         input{width:240px}select{max-width:190px}.sr-only{position:absolute;width:1px;height:1px;
         padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-        .catalog{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));
+        .catalog,.cocos-platforms{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));
         gap:18px;align-items:start}.platform{min-width:0;background:#fff;border:1px solid #dbe3ee;
         border-top:3px solid #3b82f6;border-radius:10px;overflow:hidden;scroll-margin-top:20px}
         .platform:nth-child(2n){border-top-color:#8b5cf6}.platform:nth-child(3n){border-top-color:#0d9488}
-        .platform header{display:flex;align-items:center;justify-content:space-between;gap:12px;
-        padding:13px 16px;background:#f8faff;border-bottom:1px solid #e6ecf4}
-        h2{font-size:19px;line-height:1.3;margin:0}.platform header>span{color:#64748b;font-size:12px}
+        .platform.cocos-platform{border-top-color:#0d9488}
+        .platform header,.framework-group>header{display:flex;align-items:center;
+        justify-content:space-between;gap:12px;padding:13px 16px;background:#f8faff;
+        border-bottom:1px solid #e6ecf4}.framework-group{grid-column:1/-1;scroll-margin-top:20px}
+        .framework-group>header{padding:0 0 12px;margin-bottom:18px;background:none}
+        h2,h3{font-size:19px;line-height:1.3;margin:0}
+        .platform header>span,.framework-group>header>span{color:#64748b;font-size:12px}
+        h4{font-size:14px;margin:0;padding:10px 16px;background:#f1f8f7;color:#236158}
+        .version-group+.version-group{border-top:1px solid #e6ecf4}
         ul{list-style:none;padding:0;margin:0}li{display:flex;align-items:center;gap:12px;
         padding:13px 16px}li+li{border-top:1px solid #e6ecf4}li:hover{background:#fafcff}
         .report-main{min-width:0;flex:1}.report-link{color:#1d4ed8;font-weight:600;font-size:13px;
         text-decoration:none;overflow-wrap:anywhere}.report-link:hover{text-decoration:underline}
         a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #2563eb;outline-offset:3px}
         .report-meta{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:5px;
-        color:#64748b;font-size:12px}.framework{border-radius:4px;background:#edf2f8;
-        padding:1px 6px;color:#435570}.open-mark{color:#94a3b8;font-size:18px}
+        color:#64748b;font-size:12px}.framework,.creator-version{border-radius:4px;background:#edf2f8;
+        padding:1px 6px;color:#435570}.creator-version{background:#e5f4ee;color:#236158}
+        .open-mark{color:#94a3b8;font-size:18px}.pending{padding:16px;margin:0;color:#64748b}
         .empty{padding:20px;background:#fff;border:1px solid #dbe3ee;border-radius:10px}
         .result-count{color:#64748b;font-size:12px;margin:16px 0 0}
         @media(max-width:600px){main{margin:20px auto;padding:0 14px 24px}
         .toolbar{align-items:stretch;margin:16px 0;gap:12px}.filters{width:100%}
         .search-field{width:100%}input{width:100%}select{flex:1;min-width:0;max-width:none}
-        .catalog{grid-template-columns:minmax(0,1fr);gap:14px}.platform header,li{padding:12px 14px}
-        .report-link{font-size:14px}.open-mark{display:none}nav a{min-height:36px}}
+        .catalog,.cocos-platforms{grid-template-columns:minmax(0,1fr);gap:14px}
+        .platform header,li{padding:12px 14px}.report-link{font-size:14px}
+        .open-mark{display:none}nav a{min-height:36px}}
     """
     script = """
         (() => {
@@ -432,24 +510,36 @@ def homepage(keys, target, publications=()):
             const framework = document.getElementById('framework-filter');
             const platform = document.getElementById('platform-filter');
             const sections = [...document.querySelectorAll('.platform')];
+            const cocos = document.getElementById('framework-cocos');
             const result = document.getElementById('result-count');
             const empty = document.getElementById('no-matches');
             function update() {
                 const query = search.value.trim().toLowerCase();
-                let total = 0;
+                let total = 0, cocosTotal = 0;
                 sections.forEach(section => {
+                    const matchesPlatform = !platform.value || section.dataset.platform === platform.value;
                     let count = 0;
                     section.querySelectorAll('li').forEach(row => {
-                        const visible = (!platform.value || section.id === 'platform-' + platform.value)
-                            && (!framework.value || row.querySelector('.report-main').dataset.framework === framework.value)
-                            && row.textContent.toLowerCase().includes(query);
-                        row.hidden = !visible;
-                        if (visible) count++;
+                        const matchesFramework = !framework.value
+                            || row.querySelector('.report-main').dataset.framework === framework.value;
+                        row.hidden = !matchesPlatform || !matchesFramework
+                            || !row.textContent.toLowerCase().includes(query);
+                        if (!row.hidden) count++;
                     });
-                    section.hidden = count === 0;
+                    section.querySelectorAll('.version-group').forEach(group => {
+                        group.hidden = ![...group.querySelectorAll('li')].some(row => !row.hidden);
+                    });
+                    const matchesFramework = !framework.value || section.dataset.framework === framework.value;
+                    section.hidden = count === 0
+                        && !(matchesPlatform && matchesFramework && !query && section.querySelector('.pending'));
                     section.querySelector('header > span').textContent = count + (count === 1 ? ' report' : ' reports');
                     total += count;
+                    if (section.dataset.framework === 'cocos') cocosTotal += count;
                 });
+                if (cocos) {
+                    cocos.hidden = [...cocos.querySelectorAll('.platform')].every(section => section.hidden);
+                    cocos.querySelector('header > span').textContent = cocosTotal + (cocosTotal === 1 ? ' report' : ' reports');
+                }
                 empty.hidden = total !== 0 || sections.length === 0;
                 result.textContent = total + (total === 1 ? ' report shown' : ' reports shown');
             }
@@ -458,20 +548,23 @@ def homepage(keys, target, publications=()):
             framework.addEventListener('change', update);
             platform.addEventListener('change', update);
             document.querySelectorAll('nav a').forEach(link => link.addEventListener('click', () => {
-                platform.value = link.hash.replace('#platform-', '');
+                const isCocos = link.hash === '#framework-cocos';
+                framework.value = isCocos ? 'cocos' : '';
+                platform.value = isCocos ? '' : link.hash.replace('#platform-', '');
                 update();
             }));
             update();
         })();
     """
-    platform_options = ''.join(f'<option value="{name}">{html.escape(display_name(name))}</option>'
+    platform_options = ''.join(f'<option value="{html.escape(name, quote=True)}">{html.escape(display_name(name))}</option>'
                                for name in platforms)
     return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>SDK Combination Performance Reports</title><style>' + styles + '</style></head>'
             '<body><main><h1>SDK Combination Performance Reports</h1>'
-            '<p class="intro">Performance tests of SDK combinations, organized by operating system and integration framework.</p>'
-            '<div class="toolbar"><nav aria-label="Report platforms">' + ''.join(navigation) + '</nav>'
+            '<p class="intro">Performance tests of SDK combinations, organized by operating system, '
+            'integration framework, and Creator version.</p><div class="toolbar">'
+            '<nav aria-label="Report categories">' + ''.join(navigation) + '</nav>'
             '<div class="filters" hidden><div class="search-field">'
             '<label class="sr-only" for="report-search">Search reports</label>'
             '<input type="search" id="report-search" placeholder="Search reports…"></div>'

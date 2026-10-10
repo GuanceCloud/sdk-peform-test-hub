@@ -210,6 +210,10 @@ def leaves(value, prefix=''):
 def resolve_profile(args):
     project = project_name(args.platform, args.framework)
     legacy_template = legacy_default(project)
+    if project == 'cocos':
+        # Legacy host JSON can carry the shared baseline selector, which is
+        # transported separately rather than copied into host workload fields.
+        legacy_template['workload'].setdefault('baseline_rate_per_second', WORKLOAD_DEFAULTS['baseline_rate_per_second'])
     template = canonical_from_legacy(legacy_template, args.platform, args.framework)
     requested = read_object(args.profile) if args.profile else {}
     if 'schema_version' in requested and (type(requested['schema_version']) is not int
@@ -247,6 +251,12 @@ def resolve_profile(args):
     if type(resolved['schema_version']) is not int or (resolved['schema_version'], resolved['platform'], resolved['framework']) != (VERSION, args.platform, args.framework):
         raise ValueError('Profile schema/platform/framework does not match the selected adapter')
     sources = {key: 'profile' if key in supplied else 'project_default' for key in leaves(resolved)}
+    if project == 'cocos':
+        kind = resolved['extensions'][project]['scenario_workload']['kind']
+        if kind not in ('legacy', 'gameplay_scripted_v1'):
+            raise ValueError('Unknown Cocos scenario_workload.kind')
+        if kind == 'gameplay_scripted_v1' and getattr(args, 'light_rate', None) is not None:
+            raise ValueError('Scripted Light uses a fixed business script; --light-rate is unsupported')
     if project in ('android', 'ios'):
         kind = resolved['extensions'][project]['scenario_workload']['kind']
         if kind not in ('legacy', 'browsing_v4', 'browsing_v5'):
@@ -326,6 +336,11 @@ def resolve_profile(args):
                 raise ValueError('Browsing baseline must select light (1) or the configured medium rate')
     if project == 'cocos' and legacy['engine']['scene'] == 'battle_3d':
         raise ValueError('battle_3d scene adapter is not implemented')
+    if project == 'cocos' and legacy['scenario_workload']['kind'] == 'gameplay_scripted_v1':
+        if args.mode not in ('single', 'compare'):
+            raise ValueError('Scripted gameplay supports single and compare only')
+        if args.scenario == 'baseline' and args.mode == 'single' and resolved['workload']['baseline_rate_per_second'] not in (1, legacy['workload']['medium_rate_per_second']):
+            raise ValueError('Scripted baseline must select Light (1) or the configured Medium rate')
     args.baseline_rate = resolved['workload']['baseline_rate_per_second']
     evidence = dict(schema_version=VERSION, requested_config=requested, resolved_config=resolved,
                     requested_cli={option: getattr(args, option) for option in

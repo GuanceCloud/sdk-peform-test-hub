@@ -102,6 +102,9 @@ def environment_card(index, conditions, *, case_label=None):
     if framework and framework != platform:
         context_parts.append(framework)
     context = ' / '.join(str(value) for value in context_parts)
+    creator = conditions.get('creator_version')
+    framework_version = ('<p class="environment-context">Cocos Creator: ' + display(creator) + '</p>'
+                         if creator not in (None, '') else '')
     target_html = ' · '.join('<span>' + display(value) + '</span>' for value in target if value)
     versions = '<br>'.join(display(line) for line in sdk_versions_text(conditions).splitlines())
     build = conditions.get('build_identity')
@@ -109,7 +112,8 @@ def environment_card(index, conditions, *, case_label=None):
     return ('<article class="environment-card"><h3>' + display(case_label or chart_case_label(index, conditions))
             + '</h3><div class="environment-grid">'
             + '<div><h4>Device</h4><p class="environment-primary">' + target_html
-            + '</p><p class="environment-context">' + display(context or 'N/A') + '</p>' + device_detail + '</div>'
+            + '</p><p class="environment-context">' + display(context or 'N/A') + '</p>'
+            + framework_version + device_detail + '</div>'
             + '<div><h4>SDK versions</h4><p class="environment-versions">' + versions + '</p></div>'
             + '<div><h4>Build identity</h4><p><code>' + display(build_text) + '</code></p></div>'
             + '<div><h4>Collector version</h4><p>'
@@ -123,7 +127,7 @@ def matrix_environment_cards(groups):
     for index, group in enumerate(groups, 1):
         condition = group['conditions']
         identity = {key: condition.get(key) for key in
-                    ('device', 'platform', 'native_platform', 'framework', 'build_identity')}
+                    ('device', 'platform', 'native_platform', 'framework', 'creator_version', 'build_identity')}
         identity['sdk_versions'] = sdk_versions_text(condition)
         identity['collector_version'] = (condition.get('measurement_contract') or {}).get('collector_version')
         key = json.dumps(identity, sort_keys=True)
@@ -587,7 +591,7 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
 def workload_target(condition):
     definition = condition.get('workload_definition') or {}
     count, duration = definition.get('planned_sample_count'), definition.get('planned_duration_ms')
-    if definition.get('implementation_id') in ('android-native-browsing-v1', 'android-native-browsing-v2', 'android-native-browsing-v3', 'android-native-browsing-v4', 'ios-native-browsing-v4', 'android-native-browsing-v5', 'ios-native-browsing-v5'):
+    if definition.get('implementation_id') in ('cocos-gameplay-scripted-v1', 'android-native-browsing-v1', 'android-native-browsing-v2', 'android-native-browsing-v3', 'android-native-browsing-v4', 'ios-native-browsing-v4', 'android-native-browsing-v5', 'ios-native-browsing-v5'):
         return count * 1000 / duration if numeric(count) and numeric(duration) and duration > 0 else None
     return (condition.get('config') or {}).get('rate_per_second')
 
@@ -596,9 +600,11 @@ def condition_label(condition):
     config = condition.get('config') or {}
     engine = condition.get('requested_engine') or {}
     label = f"{condition.get('platform')} / {condition.get('scenario')} / {workload_target(condition)} samples/s"
-    if (condition.get('workload_definition') or {}).get('implementation_id') in ('android-native-browsing-v1', 'android-native-browsing-v2', 'android-native-browsing-v3', 'android-native-browsing-v4', 'ios-native-browsing-v4', 'android-native-browsing-v5', 'ios-native-browsing-v5'):
+    if (condition.get('workload_definition') or {}).get('implementation_id') in ('cocos-gameplay-scripted-v1', 'android-native-browsing-v1', 'android-native-browsing-v2', 'android-native-browsing-v3', 'android-native-browsing-v4', 'ios-native-browsing-v4', 'android-native-browsing-v5', 'ios-native-browsing-v5'):
         label += ' / scripted browsing' if condition['workload_definition'].get('tier') == 'light' else ' / mixed inputs with matched browsing'
     if condition.get('platform') == 'cocos':
+        if (condition.get('workload_definition') or {}).get('implementation_id') == 'cocos-gameplay-scripted-v1':
+            label = label.replace('scripted browsing', 'scripted gameplay').replace('matched browsing', 'matched gameplay')
         replay = (condition.get('sdk_config') or {}).get('replay') or {}
         state = 'on' if condition.get('replay_enabled') is True and condition.get('scenario') != 'baseline' else 'off' if condition.get('replay_enabled') is False or condition.get('scenario') == 'baseline' else 'unrecorded'
         label += f" / {engine.get('scene', '?')} / game {engine.get('target_fps', '?')} FPS {engine.get('quality', '?')} / Replay {state} · {replay.get('captureFps', '?')} FPS {replay.get('imagePolicy', {}).get('quality', '?')}"

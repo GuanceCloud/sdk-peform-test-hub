@@ -15,7 +15,7 @@ import shutil
 COCOS = Path(__file__).resolve().parents[1]
 SOURCE = COCOS / 'creator3/assets/scripts'
 PROJECT = COCOS / 'creator2'
-SCRIPTS = ('PerfProfile', 'LoadScheduler', 'GameSimulation', 'PerfRun',
+SCRIPTS = ('PerfProfile', 'LoadScheduler', 'GameWorkload', 'GameSimulation', 'PerfRun',
            'NativeHost', 'PerfScene', 'PerfController')
 
 
@@ -47,6 +47,7 @@ def adapt(name, text):
                             '    canvas.designResolution = cc.size(960, 1280); canvas.fitWidth = true; canvas.fitHeight = true;')
         text = text.replace('this.camera.projection = Camera.ProjectionType.ORTHO', 'this.camera.ortho = true')
         text = text.replace('this.camera.orthoHeight = 640', 'this.camera.orthoSize = 640')
+        text = text.replace('Camera.ClearFlag.SOLID_COLOR', '(Camera.ClearFlags.COLOR | Camera.ClearFlags.DEPTH | Camera.ClearFlags.STENCIL)')
         text = text.replace('this.camera.near =', 'this.camera.nearClip =').replace('this.camera.far =', 'this.camera.farClip =')
         text = text.replace('this.camera.visibility = Layers.Enum.UI_2D', 'this.camera.cullingMask = 1')
         text = text.replace('this.camera.clearColor', 'this.camera.backgroundColor')

@@ -7,7 +7,7 @@ const profile = () => JSON.parse(JSON.stringify(original));
 
 test('default profile and bundled profile stay in sync', () => {
   validateProfile(original);
-  assert.deepEqual(JSON.parse(fs.readFileSync('assets/resources/perf-profile.json', 'utf8')), original);
+  assert.deepEqual(JSON.parse(fs.readFileSync('assets/resources/perf-profile.json', 'utf8')), JSON.parse(fs.readFileSync('../configs/gameplay-scripted-creator3.json', 'utf8')));
 });
 test('render FPS cannot be used as Replay capture FPS', () => {
   const p = profile(); p.sdk_config.replay.captureFps = 60;

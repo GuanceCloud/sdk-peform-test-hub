@@ -1,4 +1,4 @@
-import { _decorator, Camera, Canvas, Color, Component, director, EditBox, EventTouch, Game, game, JsonAsset, Label, Layers, Node, resources, sys, UITransform, Vec3, view, ResolutionPolicy } from 'cc';
+import { _decorator, Camera, Canvas, Color, Component, director, EditBox, EventTouch, Game, game, Graphics, JsonAsset, Label, Layers, Node, resources, sys, UITransform, Vec3, view, ResolutionPolicy } from 'cc';
 import { PerfProfile, Quality, Scenario, setReplayQuality, validateProfile } from './PerfProfile';
 import { PerfRun, RunStatus } from './PerfRun';
 import { PerfScene } from './PerfScene';
@@ -54,6 +54,11 @@ export class PerfController extends Component {
   private configLabels: Label[] = [];
   private mainPanel!: Node;
   private settingsPanel!: Node;
+  private testPanel!: Node;
+  private connectionPanel!: Node;
+  private activeTab = 'test';
+  private overview?: Label;
+  private sceneLabel?: Label;
   private uiParent?: Node;
   private commonFields: Partial<Record<SettingKey, EditBox>> = {};
   private processUsed = false;
@@ -81,6 +86,7 @@ export class PerfController extends Component {
     const cameraNode = new Node('PerformanceCamera'); this.canvas.addChild(cameraNode); cameraNode.setPosition(0, 0, 1000);
     this.camera = cameraNode.addComponent(Camera); this.camera.projection = Camera.ProjectionType.ORTHO;
     this.camera.orthoHeight = 640; this.camera.near = 1; this.camera.far = 2000;
+    this.camera.clearFlags = Camera.ClearFlag.SOLID_COLOR;
     this.camera.visibility = Layers.Enum.UI_2D; this.camera.clearColor = new Color(242, 246, 252, 255); canvas.cameraComponent = this.camera;
     this.label(this.gameScene ? 'SPACE PATROL' : 'Cocos SDK Performance', 0, 585, 34);
     this.status = this.label('Loading profile…', 0, 525, 20);
@@ -90,8 +96,11 @@ export class PerfController extends Component {
     this.mainPanel = new Node('Run controls'); this.canvas.addChild(this.mainPanel);
     this.mainPanel.layer = Layers.Enum.UI_2D; this.mainPanel.addComponent(UITransform).setContentSize(960, 1280);
     this.uiParent = this.mainPanel;
-    this.scene = new PerfScene(this.mainPanel); this.scene.root.setPosition(0, this.gameScene ? 50 : 110); this.scene.root.layer = Layers.Enum.UI_2D;
+    this.scene = new PerfScene(this.mainPanel); this.scene.root.setPosition(0, this.gameScene ? 70 : -90); this.scene.root.layer = Layers.Enum.UI_2D;
     this.scene.onGameEvent = event => this.runner.gameEvent(event);
+    this.runner.onGameStep = step => this.scene.applyGameStep(step);
+    this.runner.onGamePhase = () => { this.gamePhase = this.runner.gameplayPhase; this.scene.resetGameplay(); };
+
     const touch = (event: EventTouch, fire: boolean) => {
       const at = event.getUILocation();
       const local = this.scene.root.getComponent(UITransform)!.convertToNodeSpaceAR(new Vec3(at.x, at.y, 0));
@@ -100,7 +109,10 @@ export class PerfController extends Component {
     this.scene.root.on(Node.EventType.TOUCH_MOVE, (e: EventTouch) => touch(e, false));
     this.scene.root.on(Node.EventType.TOUCH_END, (e: EventTouch) => touch(e, true));
     if (this.gameScene) {
-      this.label('Drag to move · tap to fire · automatic play follows the same rules', 0, -355, 20);
+      this.overview = this.label('Loading game configuration…', 0, 450, 20);
+      this.label('Deterministic play during testing · touch input in idle preview', 0, -325, 18);
+      this.label('8 projectile slots · 12 hit effects · collision and pool counters recorded', 0, -365, 18);
+      this.label('One run per process · use the host runner for paired comparisons', 0, -515, 17);
       this.cycle('Start', -280, -415, () => { this.startSelected(); return 'Start'; }, false, 250);
       this.cycle('Stop', 0, -415, () => { this.stopAll(); return 'Stop'; }, true, 250);
       this.cycle('Settings', 280, -415, () => { this.returnToSettings(); return 'Settings'; }, false, 250);
@@ -111,60 +123,67 @@ export class PerfController extends Component {
       this.http = this.field('Workload URL', -220, 'https://example.com/');
       this.workloadID = this.field('Fixture ID', -300, '');
     } else {
-    this.configLabels.push(this.cycle('Scenario: baseline', -240, 435, () => {
+    this.cycle('Test settings', -225, 435, () => { this.showTab('test'); return 'Test settings'; }, false, 430);
+    this.cycle('Connection', 225, 435, () => { this.showTab('connection'); return 'Connection'; }, false, 430);
+    this.testPanel = this.panel('Test settings content'); this.uiParent = this.testPanel;
+    this.card('Configuration card', 0, 255, 900, 310);
+    this.card('Preview card', 0, -85, 900, 310);
+    this.overview = this.label('Loading workload…', 0, 140, 16);
+    this.overview.node.getComponent(UITransform)!.setContentSize(860, 30);
+    this.label('SCENE PREVIEW', 0, 52, 16).node.getComponent(UITransform)!.setContentSize(880, 24);
+    this.configLabels.push(this.cycle('Scenario: baseline', -225, 365, () => {
       if (!this.profile) return 'Loading…';
       this.scenarioIndex = (this.scenarioIndex + 1) % 4;
       this.scenario = (['baseline', 'sdk_light', 'baseline', 'sdk_medium'] as Scenario[])[this.scenarioIndex];
       this.baselineRate = this.scenarioIndex >= 2 ? this.profile.workload.medium_rate_per_second : this.profile.workload.light_rate_per_second;
       return this.scenarioLabel();
     }, false, 430, true));
-    this.configLabels.push(this.cycle('Replay: on', 240, 435, () => { this.replayEnabled = !this.replayEnabled; return `Replay: ${this.replayEnabled ? 'on' : 'off'}`; }, false, 430, true));
-    this.configLabels.push(this.cycle('Game FPS: 60', -240, 365, () => {
+    this.configLabels.push(this.cycle('Replay: on', 225, 365, () => { this.replayEnabled = !this.replayEnabled; return `Replay: ${this.replayEnabled ? 'on' : 'off'}`; }, false, 430, true));
+    this.configLabels.push(this.cycle('Game FPS: 60', -225, 285, () => {
       if (!this.profile) return 'Loading…'; const values = [30,60,90,120];
       this.profile.engine.target_fps = values[(values.indexOf(this.profile.engine.target_fps)+1)%values.length];
       return `Game FPS: ${this.profile.engine.target_fps}`;
     }, false, 430, true));
-    this.configLabels.push(this.cycle('Game quality: medium', 240, 365, () => {
+    this.configLabels.push(this.cycle('Game quality: medium', 225, 285, () => {
       if (!this.profile) return 'Loading…'; this.profile.engine.quality = this.nextQuality(this.profile.engine.quality);
       return `Game quality: ${this.profile.engine.quality}`;
     }, false, 430, true));
-    this.configLabels.push(this.cycle('Replay FPS: 1', -240, 295, () => {
+    this.configLabels.push(this.cycle('Replay FPS: 1', -225, 205, () => {
       const replay = this.profile?.sdk_config.replay; if (!replay) return 'Replay unavailable';
       const values = [1,2,3,5]; replay.captureFps = values[(values.indexOf(replay.captureFps ?? 1)+1)%values.length];
       return `Replay FPS: ${replay.captureFps}`;
     }, false, 430, true));
-    this.configLabels.push(this.cycle('Image quality: medium', 240, 295, () => {
+    this.configLabels.push(this.cycle('Image quality: medium', 225, 205, () => {
       if (!this.profile) return 'Loading…'; const quality = this.nextQuality(this.profile.sdk_config.replay?.imagePolicy?.quality ?? 'medium');
       setReplayQuality(this.profile, quality); return `Image quality: ${quality}`;
     }, false, 430, true));
-    this.datakit = this.field('Datakit URL', -60, '');
-    this.rum = this.field('RUM app ID', -140, ''); this.rum.inputFlag = EditBox.InputFlag.PASSWORD;
-    this.http = this.field('Workload URL', -220, 'https://example.com/');
-    this.workloadID = this.field('Fixture ID', -300, '');
-    this.cycle('Scene: switch gameplay / moving / static', 0, -355, () => {
+    this.sceneLabel = this.cycle('Scene: switch gameplay / moving / static', -145, -285, () => {
       if (!this.profile) return 'Loading…';
+      if (this.profile.scenario_workload?.kind === 'gameplay_scripted_v1') throw new Error('Scripted gameplay uses the gameplay_2d scene; import a legacy profile for other scenes');
       const scenes: PerfProfile['engine']['scene'][] = ['gameplay_2d', 'moving_2d', 'static_ui', 'node_churn'];
       this.profile.engine.scene = scenes[(scenes.indexOf(this.profile.engine.scene)+1)%scenes.length];
-      this.scene.apply(this.profile, this.camera); return `Scene: ${this.profile.engine.scene}`;
-    }, false, 560, true).node.setPosition(-145, -355);
-    this.cycle('Open game', 320, -355, () => { this.openGame(); return 'Open game'; }, false, 280);
-    this.cycle('Start', -280, -415, () => { this.startSelected(); return 'Start'; }, false, 250);
-    this.cycle('Stop', 0, -415, () => { this.stopAll(); return 'Stop'; }, true, 250);
-    this.cycle('History / path', 280, -415, () => {
+      this.scene.apply(this.profile, this.camera); this.layoutPreview(); return `Scene: ${this.profile.engine.scene}`;
+    }, false, 560, true);
+    this.cycle('Open game', 320, -285, () => { this.openGame(); return 'Open game'; }, false, 280);
+    this.buildConnection(); this.uiParent = this.mainPanel;
+    this.cycle('Start', -280, -365, () => { this.startSelected(); return 'Start'; }, false, 250);
+    this.cycle('Stop', 0, -365, () => { this.stopAll(); return 'Stop'; }, true, 250);
+    this.cycle('History / path', 280, -365, () => {
       try { const result = host<{ root: string; runs: unknown[] }>('history'); this.status.string = `${result.runs.length} runs · ${result.root}`; }
       catch (error) { this.showError(error); } return 'History / path';
     }, false, 250);
-    this.cycle('Import next case', -320, -485, () => { this.importCase(true); return 'Import next case'; }, false, 280);
-    this.cycle('Common settings', 0, -485, () => { this.openSettings(); return 'Common settings'; }, false, 280);
-    this.cycle('Export latest run', 320, -485, () => {
+    this.cycle('Import next case', -320, -445, () => { this.importCase(true); return 'Import next case'; }, false, 280);
+    this.cycle('Common settings', 0, -445, () => { this.openSettings(); return 'Common settings'; }, false, 280);
+    this.cycle('Export latest run', 320, -445, () => {
       const history = host<{ runs: { run_id: string }[] }>('history');
       if (!history.runs.length) throw new Error('No run available to export');
       const exported = host<{ path: string }>('export', { run_id: history.runs[0].run_id });
       this.status.string = `Exported · ${exported.path}`; return 'Export latest run';
     }, false, 280);
-    this.label('One case per process · run full comparisons with host --mode compare', 0, -555, 17);
-    this.label('Exploratory runs · physical performance acceptance tracked separately', 0, -590, 17);
+    this.label('One case per process · run full comparisons with host --mode compare', 0, -525, 17);
+    this.label('Exploratory runs · physical performance acceptance tracked separately', 0, -565, 17);
     this.buildSettings();
+    this.scene.root.removeFromParent(); this.mainPanel.addChild(this.scene.root);
     }
     this.uiParent = this.mainPanel;
     resources.load('perf-profile', JsonAsset, (error, asset) => {
@@ -194,7 +213,8 @@ export class PerfController extends Component {
       try { host('upload_recovery_poll'); } catch { /* Recovery errors remain in host evidence. */ }
     }
     const phase = this.runner?.gameplayPhase ?? 'idle';
-    if (phase !== this.gamePhase) { this.gamePhase = phase; this.scene?.resetGameplay(); }
+    this.gamePhase = phase;
+    if (this.scene) this.scene.inputLocked = this.runner.running && this.profile?.scenario_workload?.kind === 'gameplay_scripted_v1';
     const engine = this.scene?.update(dt);
     // SDK telemetry and artifact I/O are outside the measured scene update.
     this.scene?.dispatchGameEvents(); this.runner?.update(dt, engine);
@@ -222,7 +242,7 @@ export class PerfController extends Component {
     if (profile.execution?.native_platform && profile.execution.native_platform !== nativePlatform)
       throw new Error('Matrix case targets another native platform');
     this.scene.apply(profile, this.camera);
-    this.profile = profile;
+    this.profile = profile; this.layoutPreview();
     this.scenario = profile.execution?.scenario ?? 'baseline';
     this.baselineRate = profile.execution?.baseline_rate_per_second ?? profile.workload.light_rate_per_second;
     this.scenarioIndex = this.scenario === 'sdk_medium' ? 3 : this.scenario === 'sdk_light' ? 1 : this.baselineRate === profile.workload.medium_rate_per_second ? 2 : 0;
@@ -232,11 +252,16 @@ export class PerfController extends Component {
   }
   private scenarioLabel(): string {
     const rate = this.scenario === 'baseline' ? this.baselineRate : this.scenario === 'sdk_medium' ? this.profile?.workload.medium_rate_per_second : this.profile?.workload.light_rate_per_second;
+    if (this.profile?.scenario_workload?.kind === 'gameplay_scripted_v1' && rate === 1) return `${this.scenario} · 30 steps/min`;
     return `${this.scenario} · ${rate}/s`;
   }
   private refreshConfigLabels(): void {
     if (!this.profile) return;
     const replay = this.profile.sdk_config.replay;
+    if (this.sceneLabel) this.sceneLabel.string = `Scene: ${this.profile.engine.scene}`;
+    if (this.overview) this.overview.string = this.gameScene
+      ? `${this.scenarioLabel()} · Replay ${this.scenario !== 'baseline' && this.replayEnabled ? 'on' : 'off'} · ${this.profile.engine.target_fps} FPS`
+      : `${this.profile.workload.duration_seconds}s measured · ${this.profile.workload.warmup_seconds}s warmup · ${this.profile.scenario_workload?.kind === 'gameplay_scripted_v1' ? '45s battle / 15s results · 4 KiB HTTP' : 'legacy uniform load'}`;
     const labels = [this.scenarioLabel(), this.scenario === 'baseline' ? 'Replay: off (baseline)' : `Replay: ${this.replayEnabled ? 'on' : 'off'}`,
       `Game FPS: ${this.profile.engine.target_fps}`, `Game quality: ${this.profile.engine.quality}`,
       `Replay FPS: ${replay?.captureFps ?? 'unavailable'}`, `Image quality: ${replay?.imagePolicy?.quality ?? 'unavailable'}`];
@@ -297,7 +322,7 @@ export class PerfController extends Component {
     if (this.profile) this.loadScene('Performance', this.profile, false);
   }
   private runCompleted(status: RunStatus, runID?: string): void {
-    this.restoreCaptureInputs();
+    this.restoreCaptureInputs(); this.layoutPreview();
     this.hostLaunchID = undefined;
     this.status.string = `${status} · ${runID ?? 'run'} · restart the process for another case`;
   }
@@ -313,6 +338,10 @@ export class PerfController extends Component {
       if (this.profile.engine.scene === 'gameplay_2d' && !this.gameScene) {
         this.loadScene('Gameplay', this.profile, true); return true;
       }
+      this.scene.root.setScale(1, 1, 1); this.scene.root.setPosition(0, this.gameScene ? 70 : 110); this.scene.root.active = true;
+      if (this.testPanel) this.testPanel.active = false;
+      if (this.connectionPanel) this.connectionPanel.active = false;
+      this.scene.inputLocked = this.profile.scenario_workload?.kind === 'gameplay_scripted_v1';
       const effective = { ...this.scene.apply(this.profile, this.camera), loaded_scene: this.node.scene.name };
       for (const field of [this.datakit, this.rum, this.http, this.workloadID]) field.node.active = false;
       this.detachCaptureInputs();
@@ -325,12 +354,44 @@ export class PerfController extends Component {
       }, this.hostLaunchID);
       this.processUsed = true;
       return true;
-    } catch (error) { this.restoreCaptureInputs(); this.showError(error); this.hostLaunchID = undefined; return false; }
+    } catch (error) { this.restoreCaptureInputs(); this.layoutPreview(); this.showError(error); this.hostLaunchID = undefined; return false; }
+  }
+  private panel(name: string): Node {
+    const node = new Node(name); this.mainPanel.addChild(node); node.layer = Layers.Enum.UI_2D;
+    node.addComponent(UITransform).setContentSize(960, 1280); return node;
+  }
+  private card(name: string, x: number, y: number, width: number, height: number, fill = new Color(255, 255, 255, 255)): Node {
+    const node = new Node(name); (this.uiParent ?? this.canvas).addChild(node); node.layer = Layers.Enum.UI_2D;
+    node.setPosition(x, y); node.addComponent(UITransform).setContentSize(width, height);
+    const graphics = node.addComponent(Graphics); graphics.fillColor = fill;
+    graphics.roundRect(-width/2, -height/2, width, height, 14); graphics.fill(); return node;
+  }
+  private showTab(tab: string): void {
+    this.activeTab = tab; this.layoutPreview();
+  }
+  private layoutPreview(): void {
+    if (this.gameScene) return;
+    if (this.testPanel) this.testPanel.active = this.activeTab === 'test';
+    if (this.connectionPanel) this.connectionPanel.active = this.activeTab === 'connection';
+    this.scene.root.active = this.activeTab === 'test';
+    this.scene.root.setScale(.36, .36, 1); this.scene.root.setPosition(0, -90);
+  }
+  private buildConnection(): void {
+    this.connectionPanel = this.panel('Connection content'); this.uiParent = this.connectionPanel;
+    this.card('Connection card', 0, 150, 900, 500);
+    this.datakit = this.field('Datakit URL', 325, '');
+    this.rum = this.field('RUM app ID', 225, ''); this.rum.inputFlag = EditBox.InputFlag.PASSWORD;
+    this.http = this.field('Workload URL', 125, 'https://example.com/');
+    this.workloadID = this.field('Fixture ID', 25, '');
+    this.label('Private connection values stay in memory and outside Replay captures.', 0, -140, 18);
+    this.label('Scripted gameplay requires a controlled 4 KiB ASCII response fixture.', 0, -185, 18);
+    this.connectionPanel.active = false;
   }
   private buildSettings(): void {
     this.settingsPanel = new Node('Common settings panel'); this.canvas.addChild(this.settingsPanel);
     this.settingsPanel.layer = Layers.Enum.UI_2D; this.settingsPanel.addComponent(UITransform).setContentSize(960, 1280);
     this.uiParent = this.settingsPanel;
+    this.card('Common settings card', 0, 60, 920, 860);
     settings.forEach((setting, index) => {
       this.commonFields[setting.key] = this.field(setting.label, 435-index*70, '');
     });
@@ -350,12 +411,12 @@ export class PerfController extends Component {
       else value = this.profile.workload[key];
       if (key.endsWith('_percent') && value !== undefined) value = Number((value*100).toFixed(8));
       this.commonFields[key]!.string = value === undefined ? 'disabled' : String(value);
-      this.commonFields[key]!.enabled = value !== undefined;
+      this.commonFields[key]!.enabled = value !== undefined && !(key === 'light_rate_per_second' && this.profile.scenario_workload?.kind === 'gameplay_scripted_v1');
     }
     this.mainPanel.active = false; this.settingsPanel.active = true;
     this.status.string = 'Common workload settings · values use the shared native contract';
   }
-  private closeSettings(): void { this.settingsPanel.active = false; this.mainPanel.active = true; }
+  private closeSettings(): void { this.settingsPanel.active = false; this.mainPanel.active = true; this.layoutPreview(); }
   private applySettings(): void {
     if (!this.profile) throw new Error('Load a valid profile before changing settings');
     const candidate = validateProfile(this.profile);
@@ -386,11 +447,15 @@ export class PerfController extends Component {
     node.addComponent(UITransform).setContentSize(880, 50);
     const label = node.addComponent(Label); label.string = text; label.fontSize = size; label.lineHeight = size+6;
     label.color = new Color(28, 44, 70); label.overflow = Label.Overflow.SHRINK;
+    label.horizontalAlign = Label.HorizontalAlign.CENTER; label.verticalAlign = Label.VerticalAlign.CENTER;
+    // Creator 2 Label can resize its node when attached; set final geometry last.
+    node.getComponent(UITransform)!.setContentSize(880, 50);
     return label;
   }
   private cycle(text: string, x: number, y: number, action: () => string, whileRunning = false, width = 430, changesConfig = false): Label {
-    const label = this.label(text,x,y,24); label.node.getComponent(UITransform)!.setContentSize(width,56);
-    label.color = new Color(30,88,185);
+    this.card(`Button background ${text}`, x, y, width, 56, text === 'Start' ? new Color(31, 102, 223, 255) : new Color(228, 237, 250, 255));
+    const label = this.label(text,x,y,22); label.node.getComponent(UITransform)!.setContentSize(width,56);
+    label.color = text === 'Start' ? new Color(255,255,255) : new Color(30,88,185);
     label.node.on(Node.EventType.TOUCH_END, () => {
       if (this.runner.running && !whileRunning) return;
       try {
@@ -404,14 +469,20 @@ export class PerfController extends Component {
     return label;
   }
   private field(title: string, y: number, value: string): EditBox {
+    this.card(`Input background ${title}`, 110, y, 590, 55, new Color(238, 243, 250, 255));
     const titleLabel = this.label(title,-315,y,20); titleLabel.node.getComponent(UITransform)!.setContentSize(230,55);
     const node = new Node(title); (this.uiParent ?? this.canvas).addChild(node); node.layer = Layers.Enum.UI_2D; node.setPosition(110,y);
     node.addComponent(UITransform).setContentSize(590,55);
     const labelNode = new Node('Text'); node.addChild(labelNode); labelNode.layer = Layers.Enum.UI_2D;
     labelNode.addComponent(UITransform).setContentSize(580,50);
     const label = labelNode.addComponent(Label); label.fontSize = 20; label.color = new Color(35,55,80);
+    label.overflow = Label.Overflow.SHRINK; label.horizontalAlign = Label.HorizontalAlign.LEFT;
+    label.verticalAlign = Label.VerticalAlign.CENTER;
+    labelNode.getComponent(UITransform)!.setContentSize(560, 50);
     const edit = node.addComponent(EditBox); edit.textLabel = label; edit.string = value;
     edit.inputMode = EditBox.InputMode.SINGLE_LINE; edit.maxLength = 1024;
+    // EditBox anchors custom text at the top left in both engine generations.
+    labelNode.setPosition(-280, 25);
     return edit;
   }
 }

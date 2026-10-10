@@ -29,6 +29,7 @@ export interface PerfProfile {
   measurement: { sample_interval_ms: number };
   engine: { target_fps: number; quality: Quality; scene: 'static_ui' | 'moving_2d' | 'node_churn' | 'gameplay_2d' | 'battle_3d'; seed: number; dynamic_resolution: boolean };
   sdk_config: FTCocosReplayConfig;
+  scenario_workload?: { kind: 'legacy' | 'gameplay_scripted_v1' };
   execution?: PerfExecution;
 }
 
@@ -69,6 +70,18 @@ export function validateProfile(value: unknown): PerfProfile {
   integer(p.engine.seed, 0, 2147483647, 'seed');
   integer(p.workload.light_rate_per_second, 1, 500, 'light_rate_per_second');
   integer(p.workload.medium_rate_per_second, 1, 500, 'medium_rate_per_second');
+  const kind = p.scenario_workload?.kind ?? 'legacy';
+  if (!['legacy', 'gameplay_scripted_v1'].includes(kind) ||
+      (p.scenario_workload && Object.keys(p.scenario_workload).join(',') !== 'kind')) throw new Error('Unknown scenario workload');
+  if (kind === 'gameplay_scripted_v1') {
+    if (p.engine.scene !== 'gameplay_2d') throw new Error('Scripted gameplay requires gameplay_2d');
+    if (p.workload.light_rate_per_second !== 1 || p.workload.medium_rate_per_second < 2)
+      throw new Error('Scripted Light uses selector 1; Medium requires at least 2 samples/s');
+    if (p.workload.duration_seconds % 60 || ![0, 60].includes(p.workload.warmup_seconds))
+      throw new Error('Scripted gameplay requires full 60-second cycles and warmup 0 or 60');
+    if (p.execution && ![1, p.workload.medium_rate_per_second].includes(p.execution.baseline_rate_per_second))
+      throw new Error('Scripted baseline must select Light (1) or the configured Medium rate');
+  }
   integer(p.measurement.sample_interval_ms, 1000, 5000, 'sample_interval_ms');
   if (![30, 60, 90, 120].includes(p.engine.target_fps)) throw new Error('Unsupported render FPS');
   if (!Object.hasOwnProperty.call(scenePresets, p.engine.quality)) throw new Error('Unknown game quality');

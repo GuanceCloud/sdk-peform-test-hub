@@ -82,7 +82,19 @@ test('engine adapter forwards FPS, UI geometry and jsb reflection to Creator 2',
 });
 
 test('profile bundled in the editor matches the maintained default', () => {
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(__dirname,'assets/resources/perf-profile.json'))),profile());
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(__dirname,'assets/resources/perf-profile.json'))),
+    JSON.parse(fs.readFileSync(path.join(__dirname,'../configs/gameplay-scripted-creator2.json'))));
+});
+
+test('Creator 2 runs the shared scripted Medium budget through its SDK bindings', async () => {
+  const h = harness(false, options({httpDelay: 1}));
+  Object.assign(h.profile, JSON.parse(fs.readFileSync(path.join(__dirname,'../configs/gameplay-scripted-creator2.json'))));
+  Object.assign(h.profile.workload,{duration_seconds:60,warmup_seconds:0});
+  h.runner.onGameStep=()=>true; h.start('sdk_medium',50,true); await h.advance(61000);
+  const row=h.files['summary.json'].stress;
+  assert.equal(row.sample_completed_count,3000); assert.equal(row.rum_action_count,2970);
+  assert.equal(row.rum_error_count,30); assert.equal(row.workload_budgets.views.completed,2);
+  assert.equal(h.files['run.json'].workload_definition.implementation_id,'cocos-gameplay-scripted-v1');
 });
 
 test('JSB helpers preserve zero, symbol keys and an own __proto__ property', () => {

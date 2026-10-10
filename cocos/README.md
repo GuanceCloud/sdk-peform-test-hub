@@ -12,6 +12,102 @@ preserved SDK storage and a local synthetic intake; physical acceptance remains
 pending. The existing default host and the completed
 campaigns described below are Creator 3.8.8.
 
+## Scripted gameplay Light and Medium
+
+The bundled manual UI profile now uses `gameplay_scripted_v1`. Select
+[`gameplay-scripted-creator3.json`](configs/gameplay-scripted-creator3.json) or
+[`gameplay-scripted-creator2.json`](configs/gameplay-scripted-creator2.json)
+explicitly in the shared runner. Existing `standalone-default.json`,
+`creator2-default.json` and runner profiles retain their legacy uniform workloads;
+historical evidence is not relabeled.
+
+Both tiers repeat the same 60-second game: battle for 45 seconds, results for
+15 seconds. The business script enters battle, executes six moves and five shots,
+and enters results. Enemies, collisions, score, projectile slots and hit-effect
+slots use the shared bounded game simulation. Touch input is disabled throughout
+an automated run, including warmup. Actual collisions remain separate telemetry
+in `gameplay.jsonl`; they do not add unplanned SDK logs or Actions.
+
+| Measured input budget per minute | Light | Medium (default 50/s) |
+| --- | ---: | ---: |
+| Scheduled steps / HTTP requests | 30 | 3,000 |
+| Prepared 256-byte ASCII logs | 23 | 3,000 |
+| Prepared RUM Actions | 13 business | 2,970, including 13 business |
+| Safe RUM errors | 0 | 30 |
+| View entries | 2 | 2 |
+| Moves / shots | 6 / 5 | 6 / 5 |
+| HTTP response bytes | 122,880 | 12,288,000 |
+
+Medium replaces every 100th synthetic Action with a safe error input and protects
+business commands. It preserves the Light UI cadence rather than multiplying
+visual movement with the telemetry rate. The fixed Light script uses the shared
+integer rate field **1 as a tier selector**, with an actual target of 30/60 =
+0.5 steps/s. Explicit `--light-rate` overrides are rejected. Medium remains a total
+rate across logical lanes, with a minimum of two samples/s.
+
+Defaults are 180 measured seconds, 60 seconds of warmup, 15 seconds of cooldown,
+three independent repetitions, one engine thread, eight logical lanes and a
+maximum of 256 in-flight requests. Duration must contain complete 60-second cycles;
+warmup is zero or 60 seconds. All SDK sampling defaults are 100%; Replay has
+separate off/on cases, default 1 FPS and the existing medium image policy.
+
+Unlike native browsing, this Cocos workload draws procedural game assets and
+fetches no network images. Every HTTP step requests and verifies exactly 4,096
+ASCII response bytes, including result synchronization. SDK-off baselines prepare
+the same inputs, execute the same game and HTTP, and never initialize the SDK.
+The Android/iOS Cocos adapters share these semantics; manual Resource and Trace
+APIs are used when their configured SDK groups are present. The local fixture is
+`local-cocos-state-4k-v1`; an external fixture must implement the same response
+contract. Request headers, protocol bytes and SDK uploads are outside the table's
+response-body budget.
+
+Each phase restarts the script clock and simulation. Admission stays bounded to
+32 inputs per engine turn. Inputs over 250 ms late are skipped and recorded rather
+than replayed in a catch-up burst. `stress.jsonl` records planned/completed budgets
+for steps, logs, Actions, safe errors, views, HTTP, moves, shots and transitions;
+`workload-inputs.jsonl` preserves admitted input identity and phase. Prepared input
+counts are separate from SDK API counters and delivery evidence. Shared report
+throughput is the minimum of duration-adjusted completed-step throughput and each
+operation budget ratio, so a missed business command cannot be hidden by the
+Medium synthetic rate. Creator version, workload revision and fixture identity
+remain part of baseline matching. SDK upload settlement rules remain unchanged.
+
+The settings screen separates **Test settings** and **Connection** tabs. Engine
+and Replay controls occupy three aligned rows above a scaled scene preview.
+Private inputs have their own tab and are detached before Replay starts. The
+separate Gameplay scene shows a full arena, configuration summary and grouped
+Start/Stop/Settings controls. Common settings validate a candidate atomically and
+keep the fixed Light selector read-only.
+
+Example (use an existing Release APK and one existing virtual device):
+
+```sh
+python3 tools/perf/run.py --platform android --framework cocos --target simulator \
+  --device emulator-5554 --app /absolute/path/FTPerfCocos249-release.apk \
+  --profile cocos/configs/gameplay-scripted-creator2.json --mode compare \
+  --duration-seconds 60 --warmup-seconds 0 --repetitions 1 \
+  --output perf-results/cocos/scripted-gameplay-smoke
+```
+
+Provide SDK connection values through the ignored root runtime environment file,
+as described below. The example is an exploratory functional campaign; physical
+performance acceptance still requires the repository's device and repetition gates.
+Scripted gameplay supports `single` and `compare`; import a legacy profile for
+static/moving/churn scenes or matrix planning.
+
+On 2026-10-09, one Creator 2.4.9 Android ARM64 Release APK completed all six
+scripted cases (Light/Medium × baseline, Replay off, Replay on) on the existing
+Android 12 emulator. Each used one measured 60-second cycle, zero warmup and a
+local synthetic SDK intake. All Light cases completed 30/30 inputs; all Medium
+cases completed 3,000/3,000. Every operation budget matched, with zero HTTP
+failures, expired inputs or pool misses. All cases recorded 60 frame windows,
+five actual hits and ten slot acquisitions/releases. Both Replay cases saved
+53 images and encoded 21,680 segment bytes; image bodies totaled 1,063,264 bytes
+for Light and 1,051,744 bytes for Medium. All four SDK queues settled. These are
+functional observations, not physical-device performance acceptance or production
+ingestion proof. New scripted iOS runtime and Creator 3 native runtime were not
+rerun in this pilot; their shared logic, profile resolution and typechecks pass.
+
 The Creator 3.8.8 project is implemented using **both** official npm packages,
 `@cloudcare/cocos-sdk` and `@cloudcare/cocos-session-replay`, pinned to
 `0.1.0-alpha.7`. Native dependency versions are independently pinned in
@@ -410,6 +506,12 @@ are installed API35, build tools 35.0.0 and NDK26.1.10909125. Override these wit
 `--creator`, `--node` and `--cmake` select existing executables; the builder does
 not install tools or create/start devices. Configure the Android SDK in Creator
 or through `ANDROID_HOME`.
+
+For both Creator versions, Android native integration adds `FLAG_KEEP_SCREEN_ON`
+to `AppActivity.onCreate()`, matching the native Android test host. The foreground
+app stays awake during configuration, warmup, measurement and upload drain without
+changing the device's screen timeout or charging settings. Manually locking the
+device or moving the app to the background can still interrupt a run.
 
 Every build writes commands, complete logs, export input hash, native pins and
 artifact identity to `perf-results/cocos/build-<timestamp>-<platform>-<target>/`.

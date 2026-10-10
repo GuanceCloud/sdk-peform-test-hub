@@ -1,6 +1,7 @@
 import { Camera, Color, director, game, Graphics, Label, Node, UITransform, view } from 'cc';
 import { GameEvent, GameSimulation } from './GameSimulation';
 import { PerfProfile, scenePresets } from './PerfProfile';
+import type { GameStep } from './GameWorkload';
 
 /** Deterministic procedural 2D workload. 3D-specific features fail explicitly. */
 export class PerfScene {
@@ -14,14 +15,23 @@ export class PerfScene {
     for (const event of events) this.onGameEvent(event);
   }
   private gameEnabled = false;
+  private scripted = false;
+  inputLocked = false;
   private hud?: Label;
   onGameEvent: (event: GameEvent) => void = () => {};
 
   resetGameplay(): void {
     this.pendingGameEvents = [];
-    if (this.gameEnabled) this.gameplay = new GameSimulation(Math.ceil(this.particles.length/4), this.seed, e => this.pendingGameEvents.push(e));
+    if (this.gameEnabled) this.gameplay = new GameSimulation(Math.ceil(this.particles.length/4), this.seed, e => this.pendingGameEvents.push(e), this.scripted);
+  }
+  applyGameStep(step: GameStep): boolean {
+    if (!this.gameplay) return false;
+    if (step.command === 'battle' || step.command === 'results') this.gameplay.transition(step.command, step.cycle + 1);
+    else if (step.command) this.gameplay.command(step.command, step.y, 'script');
+    this.dispatchGameEvents(); return true;
   }
   touch(y: number, fire: boolean): void {
+    if (this.inputLocked) return;
     this.gameplay?.command('move', y/2, 'touch');
     if (fire) this.gameplay?.command('fire', y/2, 'touch');
   }
@@ -50,6 +60,7 @@ export class PerfScene {
     this.seed = profile.engine.seed; this.moving = profile.engine.scene !== 'static_ui';
     this.churn = profile.engine.scene === 'node_churn'; this.nextChurn = 1; this.cursor = 0;
     this.gameEnabled = profile.engine.scene === 'gameplay_2d'; this.gameplay = undefined; this.hud = undefined;
+    this.scripted = profile.scenario_workload?.kind === 'gameplay_scripted_v1';
     const particles = this.gameEnabled ? Math.ceil(preset.particles * 1.25) : preset.particles;
     this.root.getComponent(UITransform)!.setContentSize(880, this.gameEnabled ? 700 : 280);
     this.createArena();
@@ -66,6 +77,9 @@ export class PerfScene {
       }
       const hud = this.drawable('Game status', 830, 40); hud.setPosition(0, 300);
       this.hud = hud.addComponent(Label); this.hud.fontSize = 17; this.hud.color = new Color(224, 241, 255, 255);
+      this.hud.lineHeight = 24; this.hud.overflow = Label.Overflow.SHRINK;
+      this.hud.horizontalAlign = Label.HorizontalAlign.CENTER; this.hud.verticalAlign = Label.VerticalAlign.CENTER;
+      hud.getComponent(UITransform)!.setContentSize(830, 40);
       this.resetGameplay();
     }
 
@@ -83,12 +97,13 @@ export class PerfScene {
     return {
       target_fps: profile.engine.target_fps, configured_fps: Number(game.frameRate),
       actual_render_fps: null, quality: profile.engine.quality, scene: profile.engine.scene,
-      scene_workload_revision: this.gameEnabled ? 'space-patrol-gameplay-v3' : 'space-patrol-2d-v2',
-      gameplay: this.gameEnabled ? { version: 3, input: 'automatic_and_touch_shared_commands', physics_step_seconds: 1/60,
-        battle_seconds: 12, results_seconds: 3, move_interval_seconds: .5, fire_interval_seconds: .25,
+      scene_workload_revision: this.scripted ? 'space-patrol-scripted-v1' : this.gameEnabled ? 'space-patrol-gameplay-v3' : 'space-patrol-2d-v2',
+      gameplay: this.gameEnabled ? { version: this.scripted ? 4 : 3, input: this.scripted ? 'fixed_business_script_touch_disabled_during_run' : 'automatic_and_touch_shared_commands', physics_step_seconds: 1/60,
+        battle_seconds: this.scripted ? 45 : 12, results_seconds: this.scripted ? 15 : 3,
+        move_interval_seconds: this.scripted ? null : .5, fire_interval_seconds: this.scripted ? null : .25,
         max_projectiles: 8, max_hit_effects: 12, hit_effect_seconds: .25, node_reuse: 'preallocated_fixed_slots',
         max_physics_seconds_per_update: .1333333333,
-        network: 'configured_rate_HTTP_actual_game_state_query_fixed_response_fixture', telemetry: 'actual_commands_collisions_rounds' } : null,
+        network: 'configured_rate_HTTP_actual_game_state_query_fixed_response_fixture', telemetry: this.scripted ? 'versioned_script_inputs_with_separate_actual_collision_evidence' : 'actual_commands_collisions_rounds' } : null,
       visual_content: 'starfield_enemy_drones_player_ship_projectiles',
       arena_size: { width: 880, height: this.gameEnabled ? 700 : 280 },
       drawable_node_count: this.root.children.length,

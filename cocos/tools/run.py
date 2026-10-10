@@ -1136,19 +1136,20 @@ def main(argv=None, shared=False):
                 callback = lambda child, selected_profile, source_environment: collect_case(
                     adapter, child, selected_profile, gate, source_environment)
                 if args.platform == 'android':
-                    fixture_context = lambda path: device_fixture(args.device, path)
+                    fixture_context = lambda path: device_fixture(args.device, path, kind=profile.get('scenario_workload', {}).get('kind', 'legacy'))
                 elif args.target == 'simulator':
-                    fixture_context = None  # Shared loopback HTTP fixture.
+                    from http_fixture import workload_fixture
+                    fixture_context = lambda path: workload_fixture(path, kind=profile.get('scenario_workload', {}).get('kind', 'legacy'))
                 else:
                     fixture_context = lambda _path: nullcontext(runtime_environment(run_spec, os.environ))
                 return execute_compare(args, profile, callback,
                                        fixture_context=fixture_context, case_factory=cocos_cases)
             if local_fixture and not (os.environ.get('FT_PERF_HTTP_URL') and os.environ.get('FT_PERF_HTTP_WORKLOAD_ID')):
                 if args.platform == 'android':
-                    fixture = device_fixture(args.device, directory / 'http-workload.jsonl')
+                    fixture = device_fixture(args.device, directory / 'http-workload.jsonl', kind=profile.get('scenario_workload', {}).get('kind', 'legacy'))
                 else:
                     from http_fixture import workload_fixture
-                    fixture = workload_fixture(directory / 'http-workload.jsonl')
+                    fixture = workload_fixture(directory / 'http-workload.jsonl', kind=profile.get('scenario_workload', {}).get('kind', 'legacy'))
             else:
                 fixture = nullcontext({})
             with fixture as fields:

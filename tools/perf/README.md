@@ -238,7 +238,17 @@ Paths under the configured OSS prefix retain the platform/framework layout:
 
 - Native: `<platform>/<run>/archive-<hash>/<original-relative-path>`.
 - Framework integration: `<framework>/<platform>/<run>/archive-<hash>/<original-relative-path>`
-  (including existing `cocos/<native-platform>/...` archives).
+  (including historical `cocos/<native-platform>/...` archives).
+- Cocos: `cocos/<native-platform>/<creator-version>/<run>/archive-<hash>/<original-relative-path>`.
+
+The publisher reads Cocos `creator_version` from recorded report conditions;
+it does not infer the engine version from a batch name or SDK package version.
+For example, Creator 2.4.9 Android reports use `cocos/android/2.4.9/`, while
+Creator 3.8.8 reports use `cocos/android/3.8.8/`. iOS uses the corresponding
+`cocos/ios/2.4.9/` or `cocos/ios/3.8.8/` prefix. Matrices mixing Creator versions,
+or recorded and missing versions, fail preflight. Historical reports with no
+Creator version retain the unversioned `cocos/<native-platform>/<run>/` layout
+and appear under `Version not recorded`; existing archives are not moved.
 
 For example, the final report for the Pixel 10 batch is at
 `android/device-light-replay-20261009-154318/archive-<hash>/compare/matrix_report.html`.
@@ -279,12 +289,15 @@ report-only and SDK/version paths remain linked with platform/framework/run
 labels; existing objects are retained without relocation or deletion.
 The homepage uses a compact responsive grid: multiple operating-system sections
 on desktop and one column on phones. Sections and framework filters are discovered
-from published reports, rather than a fixed Android/iOS list. Search, OS and
-framework filters combine locally in the page; without JavaScript every report
+from published reports. Cocos has a separate section with Android and iOS
+subsections, plus any additional recorded operating systems. Its reports are
+grouped and labeled by recorded Creator version; an empty Cocos platform displays
+`No published reports yet.` until its first publication. Search, OS and framework
+filters combine locally across these sections; without JavaScript every report
 remains accessible. Framework badges and batch creation times accompany each run,
-sorted newest first. Archive hashes remain in URLs but are omitted from visible
-labels. Rebuilding the index follows current OSS paths, including manually renamed
-report-only directories.
+sorted newest first within each platform/version. Archive hashes remain in URLs
+but are omitted from visible labels. Rebuilding the index follows current OSS
+paths, including manually renamed report-only directories.
 
 The publisher accepts safe OS/framework identifiers from recorded metadata.
 HarmonyOS, Windows and macOS are operating systems; Flutter, React Native and
@@ -800,6 +813,10 @@ throughput/duration, then measured-phase timelines in Core Performance. Identica
 displayed environments share one card, while configuration and statistical groups
 remain separate. Tables in the reading flow add configuration, pairing, completion,
 delivery or disk context; chart values are not repeated in adjacent summary tables.
+Cocos environment cards show the recorded Creator engine version alongside the
+device and framework identity. SDK package versions remain in the adjacent SDK
+inventory; reports never infer dependencies from the current checkout. Different
+Creator versions keep separate environment cards.
 Historical Creator 2.4.9 runs can establish workload/engineering execution
 provenance from an identity-matched runner `launch.json`, the recorded
 `cocos2-source-sha256:` fingerprint, and the same run's caller-process PID in
@@ -1410,3 +1427,12 @@ automatic HTTP probes. Legacy console Log and automatic-resource cases retain
 their original identities and status, and do not acquire public-API proof.
 Observed/pending cases retain those statuses. Each API/module case has unknown
 delivery status: use separate upload evidence rather than inferring ingestion.
+
+Cocos adds explicit `extensions.cocos.scenario_workload.kind=gameplay_scripted_v1`
+profiles for Creator 2.4.9 and 3.8.8. Light's integer rate 1 selects a fixed 30-step
+minute; `--light-rate` is rejected before device operations. The shared report uses
+recorded script and operation budgets, including game commands and safe errors.
+Medium defaults to 50 total inputs/s with matched game cadence. The local fixture
+serves 4 KiB ASCII state responses without network images. See
+[`cocos/README.md`](../../cocos/README.md#scripted-gameplay-light-and-medium) for
+profiles, payload scope, baseline mapping, default timing and UI behavior.

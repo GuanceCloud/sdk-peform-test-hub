@@ -107,7 +107,8 @@ SDK uploads used a host loopback synthetic intake with a test RUM app ID.
 The shared matrix report retains raw-backed metrics and marks the result
 inconclusive under the default three-repetition policy. This pilot establishes
 Android baseline/Light execution and collection, not physical performance
-acceptance, Replay runtime, iOS runtime or production backend ingestion.
+acceptance, iOS runtime or production backend ingestion. Replay runtime now has
+separate evidence from the scripted pilot described below.
 
 The 2026-10-09 Android ARM64 Release build passed on Apple Silicon using the
 existing NDK `26.1.10909125`, Gradle `7.6`, JDK 11 and Android SDK 35. The adapter
@@ -213,3 +214,19 @@ Formal native runtime, Replay capture/transport, physical-device performance and
 in-app report geometry checks remain pending until complete app artifacts exist.
 Shared reports keep the eight standard sections, N/A reasons and separate
 workload achievement/evidence validity assessments.
+
+The bundled UI now starts with the explicit
+[`gameplay-scripted-creator2.json`](../configs/gameplay-scripted-creator2.json)
+profile. Its Light business script, Medium mixed inputs and UI layout are shared
+with Creator 3.8.8. See the
+[scripted gameplay contract](../README.md#scripted-gameplay-light-and-medium).
+`creator2-default.json` and existing runner profiles retain legacy behavior.
+
+A subsequent 2026-10-09 Android ARM64 emulator pilot completed the six scripted
+Light/Medium baseline/Replay-off/Replay-on cases with one Release APK and one
+60-second measured cycle each. All input budgets completed without HTTP failures
+or expired inputs. Both Replay cases saved 53 images and all four SDK upload
+boundaries settled. Object-pool activity was recorded in every case. This uses
+local synthetic intake and retained SDK storage; iOS runtime, physical acceptance
+and production ingestion remain unverified. See the shared host README for the
+input scope and detailed counts.

@@ -10,6 +10,7 @@
   "include": [
     "assets/scripts/PerfProfile.ts",
     "assets/scripts/LoadScheduler.ts",
-    "assets/scripts/GameSimulation.ts"
+    "assets/scripts/GameSimulation.ts",
+    "assets/scripts/GameWorkload.ts"
   ]
 }

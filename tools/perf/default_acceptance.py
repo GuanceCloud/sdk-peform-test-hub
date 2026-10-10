@@ -14,7 +14,7 @@ def metric_definition(metric, condition):
     definition = CATALOG.get(metric)
     if not definition:
         return None
-    if (condition.get('workload_definition') or {}).get('implementation_id') in ('android-native-browsing-v1', 'android-native-browsing-v2', 'android-native-browsing-v3', 'android-native-browsing-v4', 'ios-native-browsing-v4', 'android-native-browsing-v5', 'ios-native-browsing-v5'):
+    if (condition.get('workload_definition') or {}).get('implementation_id') in ('cocos-gameplay-scripted-v1', 'android-native-browsing-v1', 'android-native-browsing-v2', 'android-native-browsing-v3', 'android-native-browsing-v4', 'ios-native-browsing-v4', 'android-native-browsing-v5', 'ios-native-browsing-v5'):
         return definition.get('variants', {}).get('scripted_budget_v1', definition)
     return definition
 

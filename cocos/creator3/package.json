@@ -9,7 +9,7 @@
   "scripts": {
     "sdk:install": "guance-cocos install --project . --creator 3 --replay",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "tsc -p tsconfig.tests.json && node --test profile.test.cjs runner.test.cjs controller.test.cjs scene.test.cjs scheduler.test.cjs export-validation.test.cjs gameplay.test.cjs"
+    "test": "tsc -p tsconfig.tests.json && node --test --test-concurrency=1 profile.test.cjs runner.test.cjs controller.test.cjs scene.test.cjs scheduler.test.cjs export-validation.test.cjs gameplay.test.cjs game-workload.test.cjs"
   },
   "dependencies": {
     "@cloudcare/cocos-sdk": "0.1.0-alpha.7",
