@@ -16,7 +16,8 @@ spec.loader.exec_module(planner)
 
 class CocosMatrixTests(unittest.TestCase):
     def setUp(self):
-        self.profile = planner.bounded_json(planner.DEFAULT)
+        self.fixture_profile = ROOT / 'tools/perf/fixtures/cocos-legacy-profile.json'
+        self.profile = planner.bounded_json(self.fixture_profile)
 
     def test_core_pairs_preserve_workload_and_independent_repetitions(self):
         matrix, files = planner.build_plan(self.profile, tiers=('light', 'medium'))
@@ -62,7 +63,7 @@ class CocosMatrixTests(unittest.TestCase):
         values = [json.loads(contents) for contents in files.values()]
         self.assertEqual({p['engine']['target_fps'] for p in values}, {30, 60})
         self.assertTrue(all(p['sdk_config']['replay'] == self.profile['sdk_config']['replay'] for p in values))
-        self.assertEqual(self.profile, planner.bounded_json(planner.DEFAULT))
+        self.assertEqual(self.profile, planner.bounded_json(self.fixture_profile))
 
     def test_cocos_scene_suite_preserves_controls_and_concurrency(self):
         matrix, files = planner.build_plan(self.profile, suite='cocos', platforms=('ios',), tiers=('light','medium'), repetitions=1)
@@ -97,11 +98,28 @@ class CocosMatrixTests(unittest.TestCase):
             output = Path(tmp) / 'android-full'
             subprocess.run([
                 sys.executable, str(ROOT / 'cocos/tools/plan_matrix.py'), 'plan',
+                '--profile', str(self.fixture_profile),
                 '--suite', 'full', '--platforms', 'android', '--output', str(output),
             ], check=True, capture_output=True, text=True)
             matrix = json.loads((output / 'matrix.json').read_text())
             self.assertEqual(matrix['workload_tiers'], ['light', 'medium'])
             self.assertEqual(len(matrix['cases']), 666)
+
+    def test_planner_requires_explicit_legacy_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'plan'
+            command = [sys.executable, str(ROOT / 'cocos/tools/plan_matrix.py'),
+                       'plan', '--output', str(output)]
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('--profile', result.stderr)
+            self.assertFalse(output.exists())
+            result = subprocess.run(command + ['--profile', str(
+                ROOT / 'cocos/configs/gameplay-scripted-creator3.json')],
+                capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('single and compare only', result.stderr)
+            self.assertFalse(output.exists())
 
     def test_stage_preserves_identity_and_rejects_modified_profile(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -19,7 +19,7 @@ function sceneHarness() {
     compilerOptions: {module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2019}}).outputText,
     {exports, performance: {now:()=>0}, require: n => n==='cc' ? cc : require(n==='./GameSimulation' ? './build/tests/GameSimulation' : './build/tests/PerfProfile')});
   const scene = new exports.PerfScene(Object.assign(new Node('root'),{layer:33554432}));
-  const p = JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'../configs/standalone-default.json')));
+  const p = JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'../../tools/perf/fixtures/cocos-legacy-profile.json')));
   return {scene,p};
 }
 

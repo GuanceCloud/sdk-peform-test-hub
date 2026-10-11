@@ -276,11 +276,16 @@ The native collector owners and metric scope tables above also apply to Creator 
 
 All common parameter mappings and precedence remain unchanged. Engine selection
 is `extensions.cocos.creator_version` in v2 profiles and `creator_version` in the
-legacy host resource. Maintained defaults are in `cocos/configs/creator2-default.json`
-and explicit OS runner profiles; credentials use the shared environment contract.
-CLI overrides, one actual engine thread, 8 logical lanes, capacity 256, 60 measured
-seconds, 10 warmup seconds, 15 cooldown seconds, three repetitions and rate-matched
-20/80 samples/s cases retain shared semantics. Scenario seed and workload contents
+legacy host resource. The maintained Creator 2 profile is now
+`cocos/configs/gameplay-scripted-creator2.json` for either operating system;
+credentials use the shared environment contract. The earlier default and OS runner
+profiles have been retired; historical run bundles retain their complete profiles.
+Current scripted defaults use 180 measured seconds, 60 warmup seconds, a fixed
+30-input/minute Light script and 50 mixed inputs/s for Medium. CLI overrides, one
+actual engine thread, 8 logical lanes, capacity 256, 15 cooldown seconds and three
+repetitions retain shared semantics. Saved uniform-workload runs keep their original
+60-second measurements, 10-second warmup and 20/80 samples/s rates. Scenario seed
+and workload contents
 must match controls. Unsupported versions, adaptive resolution and `battle_3d`
 are rejected by the shared resolution path. Creator 2 reports unsupported rendering
 features with unavailable effective values rather than inventing measurements.

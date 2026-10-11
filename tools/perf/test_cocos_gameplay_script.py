@@ -16,6 +16,32 @@ from validate_configs import validate
 
 
 class CocosGameplayScriptTests(unittest.TestCase):
+    def test_shared_runner_defaults_match_bundled_scripted_workload(self):
+        for platform in ('ios', 'android'):
+            host, evidence = resolve_profile(arguments('cocos', platform=platform))
+            bundled = json.loads((ROOT / 'cocos/creator3/assets/resources/perf-profile.json').read_text())
+            self.assertEqual(host['scenario_workload'], bundled['scenario_workload'])
+            self.assertEqual(host['engine'], bundled['engine'])
+            for key in ('duration_seconds', 'warmup_seconds', 'light_rate_per_second', 'medium_rate_per_second'):
+                self.assertEqual(host['workload'][key], bundled['workload'][key])
+                self.assertEqual(evidence['config_sources'][f'workload.{key}'], 'project_default')
+            self.assertEqual(evidence['resolved_config']['workload']['baseline_rate_per_second'], 1)
+
+    def test_retained_legacy_snapshot_keeps_its_original_workload(self):
+        path = ROOT / 'tools/perf/fixtures/cocos-legacy-profile.json'
+        args = arguments('cocos', ['--profile', str(path), '--scenario', 'baseline'])
+        host, _ = resolve_profile(args)
+        self.assertEqual(host['scenario_workload']['kind'], 'legacy')
+        self.assertEqual(host['engine']['scene'], 'moving_2d')
+        self.assertEqual(host['workload']['medium_rate_per_second'], 80)
+        self.assertEqual(host['workload']['warmup_seconds'], 10)
+        self.assertEqual(args.baseline_rate, 20)
+
+    def test_defaults_reject_old_warmup_and_matrix_before_device_work(self):
+        for options in (['--warmup-seconds', '10'], ['--mode', 'matrix', '--plan-only']):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                resolve_profile(arguments('cocos', options))
+
     def test_both_creators_resolve_on_both_operating_systems(self):
         for version in (2, 3):
             path = ROOT / f'cocos/configs/gameplay-scripted-creator{version}.json'

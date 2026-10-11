@@ -61,7 +61,8 @@ npm test
 ```
 
 Open this directory using **Creator 2.4.9** after preparation. The standalone
-profile is `../configs/creator2-default.json`; the bundled profile must match it.
+profile is `../configs/gameplay-scripted-creator2.json`; the bundled profile must
+match it.
 Engine declarations are copied from the selected local editor into ignored
 `temp/creator.d.ts`. No editor binaries or declaration stubs are checked in.
 
@@ -189,19 +190,16 @@ transition during the configured cooldown is expected.
 Use an explicit Creator 2 profile; the existing default continues to select 3.8.8:
 
 ```sh
-python3 tools/perf/run.py --platform android --framework cocos --target device \
-  --profile cocos/configs/creator2-runner-android.json --mode matrix \
-  --suite core --tiers light medium --plan-only \
-  --output perf-results/cocos/creator2-core-plan
-
 # Once a complete integrated APK has been verified:
 . ./.env.local
 python3 tools/perf/run.py --platform android --framework cocos --target device \
-  --profile cocos/configs/creator2-runner-android.json \
+  --profile cocos/configs/gameplay-scripted-creator2.json \
   --device "$ANDROID_SERIAL" --app /path/to/verified.apk --mode compare
 ```
 
-Use `creator2-runner-ios.json` for iOS. Common CLI values override the explicit
+Use the same `gameplay-scripted-creator2.json` profile for iOS. Scripted gameplay
+supports single/compare; legacy matrix planning requires an explicit retained
+legacy profile. Common CLI values override the explicit
 profile, then shared/project defaults. Duration, warmup, cooldown, repetitions,
 total samples/second and integer sampling percentages retain the existing
 [parameter mappings](../configs/parameter-mappings.json). The engine version is
@@ -266,7 +264,8 @@ The bundled UI now starts with the explicit
 profile. Its Light business script, Medium mixed inputs and UI layout are shared
 with Creator 3.8.8. See the
 [scripted gameplay contract](../README.md#scripted-gameplay-light-and-medium).
-`creator2-default.json` and existing runner profiles retain legacy behavior.
+The old uniform-workload defaults and OS-specific runner profiles have been
+removed. Historical result bundles retain their profiles and original semantics.
 
 A subsequent 2026-10-09 Android ARM64 emulator pilot completed the six scripted
 Light/Medium baseline/Replay-off/Replay-on cases with one Release APK and one

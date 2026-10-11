@@ -166,14 +166,14 @@ class CocosRunTests(unittest.TestCase):
         self.assertEqual(calls, ['observer closed'])
 
     def setUp(self):
-        self.profile = runner.read_json(ROOT / 'cocos/configs/standalone-default.json')
+        self.profile = runner.read_json(ROOT / 'tools/perf/fixtures/cocos-legacy-profile.json')
 
     def test_shared_core_matrix_plans_both_native_style_workload_tiers(self):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / 'plan'
             command = [sys.executable, str(ROOT / 'tools/perf/run.py'),
                        '--platform', 'android', '--framework', 'cocos', '--target', 'simulator',
-                       '--profile', str(ROOT / 'cocos/configs/runner-android.json'),
+                       '--profile', str(ROOT / 'tools/perf/fixtures/cocos-legacy-profile.json'),
                        '--mode', 'matrix', '--suite', 'core', '--tiers', 'light', 'medium',
                        '--plan-only', '--output', str(output)]
             result = subprocess.run(command, capture_output=True, text=True)

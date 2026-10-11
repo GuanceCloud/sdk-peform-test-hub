@@ -15,7 +15,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/perf'))
 from validate_configs import validate
 
-DEFAULT = ROOT / 'cocos/configs/standalone-default.json'
 PRESETS = ROOT / 'cocos/configs/replay-presets.json'
 SUITES = ('core', 'replay', 'engine', 'cocos', 'extended')
 
@@ -77,6 +76,8 @@ def variants(profile, suite):
 def build_plan(profile, suite='core', platforms=('ios', 'android'), tiers=None, repetitions=None,
                upload_drain=None):
     validate(profile)
+    if profile.get('scenario_workload', {}).get('kind') == 'gameplay_scripted_v1':
+        raise ValueError('Scripted gameplay supports single and compare only; matrix planning requires an explicit retained legacy profile')
     from drain_policy import validate as validate_drain_policy, DEFAULT as DRAIN_DEFAULT
     upload_drain = validate_drain_policy(upload_drain or DRAIN_DEFAULT)
     if tiers is None:
@@ -218,7 +219,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     plan = commands.add_parser('plan', help='Write profiles and a pending manifest; no device operations')
-    plan.add_argument('--profile', type=Path, default=DEFAULT)
+    plan.add_argument('--profile', type=Path, required=True,
+                      help='Explicit retained legacy profile; scripted gameplay uses single/compare')
     plan.add_argument('--suite', choices=SUITES + ('full',), default='core')
     plan.add_argument('--platforms', nargs='+', choices=('ios', 'android'), default=['ios', 'android'])
     plan.add_argument('--tiers', nargs='+', choices=('light', 'medium'))

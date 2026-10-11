@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const fs = require('node:fs');
 const { validateProfile, setReplayQuality } = require('./build/tests/PerfProfile.js');
-const original = JSON.parse(fs.readFileSync('../configs/standalone-default.json', 'utf8'));
+const original = JSON.parse(fs.readFileSync('../configs/gameplay-scripted-creator3.json', 'utf8'));
 const profile = () => JSON.parse(JSON.stringify(original));
 
 test('default profile and bundled profile stay in sync', () => {
@@ -39,7 +39,7 @@ test('requires the pinned pair and the iOS prerequisite', () => {
 });
 test('execution metadata rejects invalid baselines and case identities', () => {
   const p = profile();
-  p.execution = { scenario: 'baseline', replay_enabled: false, baseline_rate_per_second: 80, matrix_case_id: 'medium-base-1' };
+  p.execution = { scenario: 'baseline', replay_enabled: false, baseline_rate_per_second: 50, matrix_case_id: 'medium-base-1' };
   validateProfile(p);
   for (const patch of [{ replay_enabled: true }, { baseline_case_id: 'another' }, { matrix_case_id: 123 }, { baseline_rate_per_second: 0 }]) {
     const invalid = structuredClone(p); Object.assign(invalid.execution, patch);
@@ -57,7 +57,7 @@ test('logical concurrency is independent from the single engine thread', () => {
 
 test('forced continuation records retained carryover without claiming settlement', () => {
   const p = profile();
-  p.execution = {scenario:'sdk_light', replay_enabled:false, baseline_rate_per_second:20,
+  p.execution = {scenario:'sdk_light', replay_enabled:false, baseline_rate_per_second:1,
     process_boundary:{version:1, policy:'forced_preserved_process_v1', launch_id:'launch',
       history_settled:false, sdk_storage_retained:true, previous_run_id:'prior',
       pending_upload_policy:'force', carryover_run_ids:['prior']}};

@@ -24,7 +24,6 @@ from validate_configs import validate
 from runner_cli import add_common_arguments, add_cocos_arguments, normalize
 from profile_contract import resolve_profile, validate_capability, write_resolution
 
-DEFAULT_PROFILE = ROOT / 'cocos/configs/standalone-default.json'
 DEFAULT_OUTPUT = ROOT / 'perf-results/cocos-runs'
 BUNDLE = 'com.ft.perftest.cocos'
 ANDROID_COMPONENT = BUNDLE + '/com.cocos.game.AppActivity'

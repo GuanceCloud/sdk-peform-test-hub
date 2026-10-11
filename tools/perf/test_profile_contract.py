@@ -213,7 +213,8 @@ class ProfileContractTests(unittest.TestCase):
             legacy, evidence = resolve_profile(arguments(project))
             work = evidence['resolved_config']['workload']
             for key, value in WORKLOAD_DEFAULTS.items():
-                self.assertEqual(work[key], 1 if project == 'cocos' and key == 'thread_count' else value)
+                expected = legacy_default(project)['workload'].get(key, value)
+                self.assertEqual(work[key], expected)
             self.assertIsNone(evidence['applied_config'])
             self.assertEqual(legacy['schema_version'], 1)
             self.assertEqual(evidence['resolved_config']['platform'], 'ios')
@@ -230,32 +231,36 @@ class ProfileContractTests(unittest.TestCase):
                     path.write_text(json.dumps(value))
                     resolved.append(resolve_profile(arguments(project, ['--profile', str(path)]))[0])
                 self.assertEqual(resolved[0], resolved[1])
-                self.assertEqual(resolved[0], legacy)
+                expected = {**legacy, 'workload': dict(legacy['workload'])}
+                expected['workload'].pop('baseline_rate_per_second', None)
+                self.assertEqual(resolved[0], expected)
 
     def test_precedence_sampling_conversion_and_sources(self):
         for project, scale, log_group in [('ios', 1, 'FTLoggerConfig'), ('cocos', .01, 'logger')]:
             with tempfile.TemporaryDirectory() as temporary:
+                profile_duration, cli_duration = (120, 240) if project == 'cocos' else (75, 90)
                 path = Path(temporary) / 'profile.json'
-                path.write_text(json.dumps({'schema_version': 2, 'workload': {'duration_seconds': 75},
+                path.write_text(json.dumps({'schema_version': 2, 'workload': {'duration_seconds': profile_duration},
                                             'sampling': {'log_percent': 50}}))
                 host, evidence = resolve_profile(arguments(project, ['--profile', str(path),
-                    '--duration-seconds', '90', '--trace-sample-rate', '25']))
-                self.assertEqual(host['workload']['duration_seconds'], 90)
+                    '--duration-seconds', str(cli_duration), '--trace-sample-rate', '25']))
+                self.assertEqual(host['workload']['duration_seconds'], cli_duration)
                 self.assertEqual(host['sdk_config'][log_group]['sampleRate'], 50 * scale)
                 trace_group = 'FTTraceConfig' if project == 'ios' else 'trace'
                 self.assertEqual(host['sdk_config'][trace_group]['sampleRate'], 25 * scale)
-                self.assertEqual(evidence['requested_config']['workload']['duration_seconds'], 75)
+                self.assertEqual(evidence['requested_config']['workload']['duration_seconds'], profile_duration)
                 self.assertEqual(evidence['config_sources']['workload.duration_seconds'], 'cli')
                 self.assertEqual(evidence['config_sources']['sampling.log_percent'], 'profile')
-                self.assertEqual(evidence['config_sources']['workload.warmup_seconds'], 'shared_default')
+                self.assertEqual(evidence['config_sources']['workload.warmup_seconds'],
+                                 'project_default' if project == 'cocos' else 'shared_default')
 
     def test_profile_baseline_rate_is_not_replaced_by_cli_default(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'profile.json'
-            path.write_text('{"schema_version":2,"workload":{"baseline_rate_per_second":75}}')
+            path.write_text('{"schema_version":2,"workload":{"baseline_rate_per_second":50}}')
             args = arguments('cocos', ['--profile', str(path), '--scenario', 'baseline'])
             resolve_profile(args)
-            self.assertEqual(args.baseline_rate, 75)
+            self.assertEqual(args.baseline_rate, 50)
 
     def test_legacy_fractional_sampling_round_trips_integer_percentages(self):
         profile = legacy_default('cocos')
@@ -266,7 +271,9 @@ class ProfileContractTests(unittest.TestCase):
             path.write_text(json.dumps(profile))
             host, evidence = resolve_profile(arguments('cocos', ['--profile', str(path)]))
             self.assertEqual(evidence['resolved_config']['sampling'], {'log_percent': 29, 'trace_percent': 57})
-            self.assertEqual(host, profile)
+            expected = {**profile, 'workload': dict(profile['workload'])}
+            expected['workload'].pop('baseline_rate_per_second', None)
+            self.assertEqual(host, expected)
 
     def test_unknown_private_unsupported_and_wrong_identity_fields_fail(self):
         cases = [dict(schema_version=1.0), dict(schema_version=2.0),
@@ -332,6 +339,7 @@ class ProfileContractTests(unittest.TestCase):
                 result = subprocess.run([sys.executable, str(ROOT / 'tools/perf/run.py'),
                     '--platform', platform, '--framework', 'cocos', '--target', 'device',
                     '--mode', 'matrix', '--suite', 'core', '--plan-only', '--repetitions', '1',
+                    '--profile', str(ROOT / 'tools/perf/fixtures/cocos-legacy-profile.json'),
                     '--duration-seconds', '75', '--log-sample-rate', '25', '--threads', '1',
                     '--output', str(Path(temporary) / platform)], text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr)

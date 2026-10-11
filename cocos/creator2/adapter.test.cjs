@@ -6,10 +6,11 @@ const vm = require('node:vm');
 const ts = require('typescript');
 const { harness } = require('../creator3/runner-harness.cjs');
 const { validateProfile } = require('./build/tests/PerfProfile.js');
-const profile = () => JSON.parse(fs.readFileSync(path.join(__dirname, '../configs/creator2-default.json')));
+const fixture = path.join(__dirname, '../../tools/perf/fixtures/cocos-legacy-profile.json');
+const profile = () => ({...JSON.parse(fs.readFileSync(fixture)), creator_version: '2.4.9'});
 const options = extra => ({projectRoot: __dirname, typescript: ts,
   scriptsDirectory: path.join(__dirname, 'assets/scripts/shared'),
-  profilePath: path.join(__dirname, '../configs/creator2-default.json'), ...extra});
+  profilePath: fixture, creatorVersion: '2.4.9', ...extra});
 
 test('Creator 2 profile rejects a profile for another engine and unsupported threads', () => {
   assert.equal(validateProfile(profile()).creator_version, '2.4.9');

@@ -6,7 +6,7 @@ const ts = require('typescript');
 const source = ts.transpileModule(fs.readFileSync('assets/scripts/PerfController.ts', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2019, experimentalDecorators: true },
 }).outputText;
-const original = JSON.parse(fs.readFileSync('../configs/standalone-default.json', 'utf8'));
+const original = JSON.parse(fs.readFileSync('../../tools/perf/fixtures/cocos-legacy-profile.json', 'utf8'));
 
 // UI state tests use fake scene/native adapters. They never start Cocos or SDKs.
 function harness(imported, launchOptions = {}, runnerOptions = {}) {

@@ -118,7 +118,7 @@ def validate_capability(args):
 
 
 def legacy_default(project):
-    name = 'standalone-default.json' if project == 'cocos' else 'native-default.json'
+    name = 'gameplay-scripted-creator3.json' if project == 'cocos' else 'native-default.json'
     return read_object(ROOT / project / 'configs' / name)
 
 
@@ -257,6 +257,10 @@ def resolve_profile(args):
         kind = resolved['extensions'][project]['scenario_workload']['kind']
         if kind not in ('legacy', 'gameplay_scripted_v1'):
             raise ValueError('Unknown Cocos scenario_workload.kind')
+        if kind == 'legacy' and 'workload.baseline_rate_per_second' not in supplied:
+            # Retained uniform profiles predate the scripted Light selector.
+            # Their implicit SDK-off baseline follows the recorded Light rate.
+            resolved['workload']['baseline_rate_per_second'] = resolved['workload']['light_rate_per_second']
         if kind == 'gameplay_scripted_v1' and getattr(args, 'light_rate', None) is not None:
             raise ValueError('Scripted Light uses a fixed business script; --light-rate is unsupported')
     if project in ('android', 'ios'):

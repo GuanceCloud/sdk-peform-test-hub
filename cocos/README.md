@@ -3,7 +3,7 @@
 The [Creator 2.4.9 host](creator2/README.md) adapts this Creator 3.8.8 example using
 the same maintained workload, settlement, native collectors and shared reports.
 Build it with `tools/build.py --creator-version 2.4.9` and select an explicit
-`configs/creator2-runner-android.json` or `configs/creator2-runner-ios.json` profile.
+`configs/gameplay-scripted-creator2.json` profile for either operating system.
 Creator 2 Android/iOS Release compilation and native export/integration
 are verified; the iOS device app also passed local signing checks on 2026-10-11.
 An Android 12 ARM64 emulator baseline/Light pilot completed on
@@ -18,9 +18,10 @@ campaigns described below are Creator 3.8.8.
 The bundled manual UI profile now uses `gameplay_scripted_v1`. Select
 [`gameplay-scripted-creator3.json`](configs/gameplay-scripted-creator3.json) or
 [`gameplay-scripted-creator2.json`](configs/gameplay-scripted-creator2.json)
-explicitly in the shared runner. Existing `standalone-default.json`,
-`creator2-default.json` and runner profiles retain their legacy uniform workloads;
-historical evidence is not relabeled.
+explicitly in the shared runner. Creator 3 scripted gameplay is also the shared
+runner default. The former uniform-workload default and runner files have been
+removed from `configs/`. Historical run profiles and reports retain their original
+workload; pass a retained full profile explicitly when reproducing an older run.
 
 Both tiers repeat the same 60-second game: battle for 45 seconds, results for
 15 seconds. The business script enters battle, executes six moves and five shots,
@@ -93,8 +94,9 @@ python3 tools/perf/run.py --platform android --framework cocos --target simulato
 Provide SDK connection values through the ignored root runtime environment file,
 as described below. The example is an exploratory functional campaign; physical
 performance acceptance still requires the repository's device and repetition gates.
-Scripted gameplay supports `single` and `compare`; import a legacy profile for
-static/moving/churn scenes or matrix planning.
+Scripted gameplay supports `single` and `compare`; import an explicitly retained
+legacy run profile for static/moving/churn scenes or matrix planning. The planner
+requires `--profile` and never supplies a legacy default.
 
 On 2026-10-09, one Creator 2.4.9 Android ARM64 Release APK completed all six
 scripted cases (Light/Medium × baseline, Replay off, Replay on) on the existing
@@ -178,23 +180,21 @@ test artifacts, not SDK cache size, allocated disk blocks or bytes written.
 Historical runs without these fields require new collection.
 
 Use the shared runner with `--framework cocos` and an operating-system
-`--platform ios|android`. Version 2 examples are
-[runner-ios.json](configs/runner-ios.json) and
-[runner-android.json](configs/runner-android.json). SDK/engine settings belong
-under `extensions.cocos`; common workload and sampling fields stay outside that
-namespace. [Capabilities](configs/capabilities.json),
+`--platform ios|android`. The maintained profiles are
+[Creator 3 scripted gameplay](configs/gameplay-scripted-creator3.json) (default)
+and [Creator 2 scripted gameplay](configs/gameplay-scripted-creator2.json). Each
+profile supports both operating systems. V2 partial inputs remain supported;
+SDK/engine settings belong under `extensions.cocos`, while common workload and
+sampling fields stay outside that namespace. [Capabilities](configs/capabilities.json),
 [parameter mappings](configs/parameter-mappings.json), and the
 [adoption record](../docs/adoption/ios-cocos-standard-adoption.md) distinguish implemented
 interfaces from pending native acceptance.
 
 ```sh
-# Plan without a device, app or acceptance gate.
+# Legacy matrix planning requires a retained full profile, without device access.
 python3 tools/perf/run.py --platform android --framework cocos --target device \
-  --profile cocos/configs/runner-android.json --mode matrix --suite full \
+  --profile /absolute/path/to/retained/profiles/core.json --mode matrix --suite full \
   --plan-only --output perf-results/cocos/android-full-plan
-python3 tools/perf/run.py --platform ios --framework cocos --target device \
-  --profile cocos/configs/runner-ios.json --mode matrix --suite full \
-  --plan-only --output perf-results/cocos/ios-full-plan
 
 # Execute exploratory cases with runtime SDK connection values supplied.
 python3 tools/perf/run.py --platform android --framework cocos --target device \
@@ -213,9 +213,10 @@ physical performance acceptance.
 The direct `cocos/tools/run.py` shortcut retains its physical-device default and
 legacy `--full-comparison` alias; use canonical `--mode compare` in new commands.
 
-For a native-style campaign, use the shared CLI and the version 2 profiles above.
-The full plan includes 20/s light and 80/s medium workloads, 10-second warmup,
-60-second measurement, 15-second cooldown, and three repetitions by default.
+For current campaigns, use the scripted profiles above: Light has 30 fixed
+inputs/minute, Medium defaults to 50 mixed inputs/s, with 60-second warmup,
+180-second measurement, 15-second cooldown and three repetitions. Historical
+uniform-workload plans retain the rate and phase settings in their saved profiles.
 Cocos requires one actual producer thread; its logical lanes are separate extension
 settings. Within each tier and repetition, compare the SDK and Replay configurations
 with their matched SDK-off and no-Replay controls. Keep device, build, scene,
@@ -227,9 +228,10 @@ The full matrix is configuration-only and needs manual stage/register steps;
 `--mode compare` executes the current profile's core cases through the shared
 native scheduler. Physical Release evidence and the applicable acceptance gate
 remain required for formal performance conclusions.
-For a first-stage plan with both native-style load tiers and only the core variant,
-use `--suite core --tiers light medium`; this produces 18 cases per platform with
-the default three repetitions.
+For a first-stage comparison with both workload tiers,
+use `--mode compare --tiers light medium`; this produces 18 cases per platform
+with the default three repetitions. Legacy matrix planning uses `--suite core`
+and an explicit retained legacy profile.
 
 CLI > selected profile > shared/project defaults. `--threads` means actual
 producer threads and must be **1**. Logical lanes and capacity remain
@@ -314,7 +316,7 @@ Run the default 18-case campaign on one existing booted simulator:
 ```sh
 python3 tools/perf/run.py --platform ios --framework cocos --target simulator \
   --device "$IOS_SIMULATOR_UDID" --app /path/to/FTPerfCocos-mobile.app \
-  --profile cocos/configs/runner-ios.json --mode compare \
+  --profile cocos/configs/gameplay-scripted-creator3.json --mode compare \
   --output perf-results/cocos/single-device-verification
 python3 tools/perf/generate_word_report.py --matrix /path/to/matrix.json \
   --output /path/to/report.docx --lang zh
@@ -348,7 +350,8 @@ iOS baselines do not. Cross-OS absolute costs are not interchangeable.
 
 ## Configuration
 
-- [Standalone profile](configs/standalone-default.json)
+- [Creator 3 scripted profile](configs/gameplay-scripted-creator3.json)
+- [Creator 2 scripted profile](configs/gameplay-scripted-creator2.json)
 - [Replay presets](configs/replay-presets.json)
 - [iOS acceptance workflow](../ios/README.md#ios-acceptance-gate)
 - [Shared configuration and report requirements](../docs/standards/performance-project-standard.md)
@@ -369,7 +372,7 @@ Image quality switches replace both limits: low = 480px / 20KiB, medium = 720px 
 Game quality and Replay quality are independent.
 
 Use **Common settings** for workload and sampling controls, or edit a copy of
-`configs/standalone-default.json` and import it as `ft-perf/next-case.json`.
+the scripted profile for your Creator version and import it as `ft-perf/next-case.json`.
 Changed UI settings clear the staged matrix identity; unchanged settings retain
 it. Repetitions and cooldown are retained in the exported configuration; automatic
 scheduling uses the profile passed to the host comparison command. The app
@@ -386,15 +389,24 @@ extensions. Native lifecycle, recording and export behavior require device check
 
 ## Plan and import a matrix
 
-The planner can run before G1 because it only writes configurations. Each variant
+Legacy matrix planning requires an explicit retained full legacy profile. The
+current scripted profiles support single/compare and are rejected by the matrix
+planner. Historical saved plans remain stageable. The planner can run before G1
+because it only writes configurations. Each variant
 has three cases per repetition: SDK off, SDK without Replay, SDK with Replay.
 SDK cases link to their same-rate SDK-off baseline; Replay cases also identify
 their no-Replay control. Nothing launches automatically.
 
 ```sh
-python3 cocos/tools/plan_matrix.py plan --suite core --output perf-results/cocos-core-plan
-python3 cocos/tools/plan_matrix.py plan --suite replay --output perf-results/cocos-replay-plan
-python3 cocos/tools/plan_matrix.py plan --suite engine --output perf-results/cocos-engine-plan
+python3 cocos/tools/plan_matrix.py plan \
+  --profile /absolute/path/to/retained/profiles/core.json --suite core \
+  --output perf-results/cocos-core-plan
+python3 cocos/tools/plan_matrix.py plan \
+  --profile /absolute/path/to/retained/profiles/core.json --suite replay \
+  --output perf-results/cocos-replay-plan
+python3 cocos/tools/plan_matrix.py plan \
+  --profile /absolute/path/to/retained/profiles/core.json --suite engine \
+  --output perf-results/cocos-engine-plan
 ```
 
 Use `full` to combine every suite in one plan. Unlike the individual suites,
@@ -402,19 +414,20 @@ Use `full` to combine every suite in one plan. Unlike the individual suites,
 need only one command:
 
 ```sh
-python3 cocos/tools/plan_matrix.py plan --suite full --platforms android \
+python3 cocos/tools/plan_matrix.py plan --profile /absolute/path/to/retained/profiles/core.json --suite full --platforms android \
   --output perf-results/cocos-android-full
-python3 cocos/tools/plan_matrix.py plan --suite full --platforms ios \
+python3 cocos/tools/plan_matrix.py plan --profile /absolute/path/to/retained/profiles/core.json --suite full --platforms ios \
   --output perf-results/cocos-ios-full
 ```
 
-Each single-platform full plan contains 666 pending cases with the default three
-repetitions. Passing `--tiers light` explicitly narrows a full plan when a smaller
-preparation run is needed. These two commands only create immutable plans. The
+Each single-platform full plan contains 666 pending cases when the retained
+profile requests three repetitions. Passing `--tiers light` explicitly narrows a
+full plan when a smaller preparation run is needed. These two commands only create immutable plans. The
 native commands below run a separate current-profile full comparison; they do
 not consume this 666-case plan or provide automatic fresh-install matrix execution.
 
-Individual suites default to both native platforms, light workload and three repetitions.
+Individual suites default to both native platforms and Light; repetition counts
+come from the explicit profile.
 Core produces 18 cases. Replay scans 4 capture FPS values × 3 image presets
 (216 cases including the SDK-off reference for each variant). Engine scans
 30/60 game FPS × 3 game quality presets (108 cases). `extended` explicitly adds
@@ -647,7 +660,7 @@ Run Android on the selected existing device or emulator:
 python3 tools/perf/run.py \
   --platform android --framework cocos --target simulator \
   --device "$ANDROID_SERIAL" --app <path-to-integrated.apk> \
-  --profile cocos/configs/runner-android.json --mode compare --tiers light --repetitions 1
+  --profile cocos/configs/gameplay-scripted-creator3.json --mode compare --tiers light --repetitions 1
 ```
 
 Run iOS after the other virtual device has stopped, on one existing booted
@@ -657,7 +670,7 @@ simulator with a matching ARM64 build:
 python3 tools/perf/run.py \
   --platform ios --framework cocos --target simulator \
   --device "$IOS_SIMULATOR_UDID" --app <path-to-iphonesimulator.app> \
-  --profile cocos/configs/runner-ios.json --mode compare --tiers light --repetitions 1
+  --profile cocos/configs/gameplay-scripted-creator3.json --mode compare --tiers light --repetitions 1
 ```
 
 `--tiers light` selects the baseline, SDK Replay-off control, and SDK Replay-on
@@ -868,7 +881,7 @@ recording duration or unsupported render settings remain N/A/unsupported.
 Prepare the Cocos-specific suite (static UI, moving 2D and node churn at 30/60 FPS):
 
 ```sh
-python3 cocos/tools/plan_matrix.py plan --suite cocos --tiers light medium \
+python3 cocos/tools/plan_matrix.py plan --profile /absolute/path/to/retained/profiles/core.json --suite cocos --tiers light medium \
   --output perf-results/cocos-scene-plan
 ```
 
@@ -1059,7 +1072,8 @@ A successful build or capture counter alone does not verify image content.
 
 ## Game operation workload
 
-Use `configs/runner-ios-gameplay.json` for the `gameplay_2d` case. This is a
+The former `runner-ios-gameplay.json` configuration is retired. Its retained
+profiles and observations describe the earlier `gameplay_2d` workload. This is a
 scripted playable test scene, not recorded production-player behavior. Automatic
 and touch input share movement and firing commands; bounded projectile/enemy
 pools perform collision detection, update the score and alternate 12-second
@@ -1090,12 +1104,12 @@ retain separate measurement scopes.
 source .env.ios.local
 python3 tools/perf/run.py --platform ios --framework cocos --target simulator \
   --device "$IOS_SIMULATOR_UDID" --app "$COCOS_IOS_APP" \
-  --profile cocos/configs/runner-ios-gameplay.json --mode compare \
+  --profile /absolute/path/to/retained/gameplay-profile.json --mode compare \
   --repetitions 1 --output perf-results/cocos/gameplay
 ```
 
-The profile keeps the six baseline/SDK/Replay cases at two load tiers. Game
-operations use scene revision `space-patrol-gameplay-v2`, separate from the
+A retained legacy gameplay profile keeps the six baseline/SDK/Replay cases at two
+load tiers. Game operations use scene revision `space-patrol-gameplay-v2`, separate from the
 passive animation scene. Report the achieved gameplay counters and Replay
 observations instead of inferring recording success from the requested FPS.
 

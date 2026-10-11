@@ -23,7 +23,8 @@ from validate_configs import validate
 
 class Creator2Tests(unittest.TestCase):
     def setUp(self):
-        self.profile = json.loads((ROOT / 'cocos/configs/creator2-default.json').read_text())
+        self.profile = json.loads((ROOT / 'tools/perf/fixtures/cocos-legacy-profile.json').read_text())
+        self.profile['creator_version'] = '2.4.9'
 
     def test_creator2_scene_adoption_moves_engine_start_and_survives_reexport(self):
         original = ('@implementation AppController\n'
@@ -96,11 +97,11 @@ class Creator2Tests(unittest.TestCase):
             add_common_arguments(parser)
             add_cocos_arguments(parser)
             args = normalize(parser, parser.parse_args(['--platform', platform, '--framework', 'cocos',
-                '--target', 'device', '--profile', str(ROOT / f'cocos/configs/creator2-runner-{platform}.json'),
-                '--duration-seconds', '23']))
+                '--target', 'device', '--profile', str(ROOT / 'cocos/configs/gameplay-scripted-creator2.json'),
+                '--duration-seconds', '120']))
             legacy, _ = resolve_profile(args)
             self.assertEqual(legacy['creator_version'], '2.4.9')
-            self.assertEqual(legacy['workload']['duration_seconds'], 23)
+            self.assertEqual(legacy['workload']['duration_seconds'], 120)
             validate(legacy)
 
     def test_unsupported_version_is_rejected_before_planning(self):

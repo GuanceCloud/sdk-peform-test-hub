@@ -190,9 +190,9 @@ def main():
     args = parser.parse_args()
     paths = args.profiles or [ROOT / 'android/configs/native-default.json',
                              ROOT / 'ios/configs/native-default.json', ROOT / 'ios/configs/native-compatibility.json', ROOT / 'ios/configs/native-network.json', ROOT / 'ios/configs/native-rum-network.json',
-                             ROOT / 'cocos/configs/standalone-default.json',
-                             ROOT / 'ios/configs/runner-default.json',
-                             ROOT / 'cocos/configs/runner-ios.json', ROOT / 'cocos/configs/runner-android.json']
+                             ROOT / 'cocos/configs/gameplay-scripted-creator3.json',
+                             ROOT / 'cocos/configs/gameplay-scripted-creator2.json',
+                             ROOT / 'ios/configs/runner-default.json']
     for path in paths:
         try:
             from profile_contract import read_object, resolve_profile

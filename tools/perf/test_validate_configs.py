@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class ProfileContractTests(unittest.TestCase):
     def setUp(self):
         self.ios = json.loads((ROOT / 'ios/configs/native-default.json').read_text())
-        self.cocos = json.loads((ROOT / 'cocos/configs/standalone-default.json').read_text())
+        self.cocos = json.loads((ROOT / 'tools/perf/fixtures/cocos-legacy-profile.json').read_text())
 
     def test_checked_in_profiles(self):
         validate(self.ios)

@@ -19,6 +19,6 @@
   "host_mapping": {
     "android": {"sampling_unit": "fraction_at_intent_boundary", "profile": "android/configs/native-default.json", "capabilities": "android/configs/capabilities.json"},
     "ios": {"sampling_unit": "integer_percent", "profile": "ios/configs/native-default.json", "capabilities": "ios/configs/capabilities.json"},
-    "cocos": {"sampling_unit": "fraction", "profile": "cocos/configs/standalone-default.json", "capabilities": "cocos/configs/capabilities.json"}
+    "cocos": {"sampling_unit": "fraction", "profile": "cocos/configs/gameplay-scripted-creator3.json", "capabilities": "cocos/configs/capabilities.json"}
   }
 }

@@ -578,12 +578,21 @@ both resolve to the original Android intent fields. Existing run artifacts remai
 readable.
 
 Cocos accepts the registered Creator versions 3.8.8 and 2.4.9. Select 2.4.9 with
-`cocos/configs/creator2-runner-android.json` or `creator2-runner-ios.json`, whose
-`extensions.cocos.creator_version` selects the host contract; existing defaults
-remain 3.8.8. Build the matching example with `cocos/tools/build.py --creator-version
+`cocos/configs/gameplay-scripted-creator2.json` for either operating system.
+The shared runner defaults to `gameplay-scripted-creator3.json` (3.8.8), matching
+the bundled scripted UI workload: Light is 30 inputs/minute, Medium is 50/s,
+measurement is 180 seconds and warmup is 60 seconds. The old default and
+OS-specific Cocos runner profiles have been removed; historical run snapshots
+remain readable and may be passed explicitly. Legacy matrix planning requires an
+explicit retained full profile; the scripted profiles support single/compare. Build the matching example with `cocos/tools/build.py --creator-version
 2.4.9`. The app rejects a mismatched engine profile, and shared reports reject
 cross-version SDK-overhead baselines. See the [Creator 2 guide](../../cocos/creator2/README.md)
 for build evidence and pending runtime checks.
+
+`fixtures/cocos-legacy-profile.json` is a sanitized regression input for retained
+uniform workloads and matrix compatibility. It is test-owned and is never loaded
+as a production default. Python Cocos matrix/runner tests and the Creator JS
+harnesses use it to preserve historical semantics after retiring the old profiles.
 
 V2 separates `platform` (OS) and `framework`; SDK settings live under
 `extensions.android`, `extensions.ios` or `extensions.cocos`. Log/Trace sampling is

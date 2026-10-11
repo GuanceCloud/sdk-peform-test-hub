@@ -84,14 +84,14 @@ class CocosCompareTests(unittest.TestCase):
         args = normalize(parser, parser.parse_args([
             '--platform', 'ios', '--framework', 'cocos', '--target', 'device',
             '--mode', 'compare', '--compare-replay', '--tiers', 'light', '--repetitions', '1',
-            '--profile', str(Path(__file__).resolve().parents[2] / 'cocos/configs/creator2-runner-ios.json')]))
+            '--profile', str(Path(__file__).resolve().parents[2] / 'cocos/configs/gameplay-scripted-creator2.json')]))
         self.profile, args.resolution = resolve_profile(args)
         self.profile['workload']['cooldown_seconds'] = 0
         self.assertEqual(self.profile['creator_version'], '2.4.9')
         self.assertTrue(args.resolution['invocation']['compare_replay'])
         self.assertEqual(self.execute(['light'], compare_replay=True, resolution=args.resolution), 0)
         self.assertEqual([(s, r, replay) for s, r, replay, _ in self.calls], [
-            ('baseline', 20, False), ('sdk_light', 20, False), ('sdk_light', 20, True)])
+            ('baseline', 1, False), ('sdk_light', 1, False), ('sdk_light', 1, True)])
         self.assertEqual(self.calls[2][3]['FT_PERF_BASELINE_RUN_ID'], 'case-0')
         self.assertEqual(self.calls[2][3]['FT_PERF_REPLAY_CONTROL_RUN_ID'], 'case-1')
         self.assertEqual(json.loads((self.output / 'profiles/core.json').read_text()), self.profile)
