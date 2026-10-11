@@ -1153,7 +1153,8 @@ def _render(summary, paths=(), lang="en"):
         # from the configuration overview rather than assigning new labels.
         cocos_overview_rows = [overview_by_group[group['group_id']]
                                for panel in cocos for group in panel['selected']]
-        sections.append(cocos_scene_table(cocos_overview_rows))
+        sections.append(cocos_scene_table(cocos_overview_rows,
+                        [group['conditions'] for panel in cocos for group in panel['selected']]))
         sections.append(replay_table(cocos_overview_rows))
         for panel in cocos:
             for repetition, runs in comparison_run_sets(panel['selected'], evidence, panel['labels']):

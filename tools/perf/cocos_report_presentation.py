@@ -3,6 +3,7 @@ import json
 from collections import defaultdict
 from report_presentation import bars, chart_grid, finite, stress_chart_data
 from measurement_contract import uid_rates  # Compatibility import for existing report callers.
+from report_details import POOL_NOTE, cocos_pool_availability, cocos_scene_statistics
 
 SCENARIOS = ('baseline', 'sdk_light', 'sdk_medium')
 
@@ -141,7 +142,7 @@ def frame_specs(panel):
         return dict(title=title, unit=unit, labels=panel.get('labels', list(SCENARIOS)), note=note, series=[
             dict(label=label, color=color, values=[m.get(key)*scale if finite(m.get(key)) else None for m in metrics])
             for key, label, color, scale in series])
-    return [
+    specs = [
         spec('Frame Interval Tail', ' ms', [('frame_time_p95_ms', 'P95', '#d97706', 1),
                                          ('frame_time_p99_ms', 'P99', '#dc2626', 1)], FRAME_NOTE),
         spec('Slow Frame Ratio', '%', [('slow_frame_ratio', 'Slow frames', '#be123c', 100)],
@@ -154,10 +155,14 @@ def frame_specs(panel):
         spec('Scene Pool Activity', '', [('cocos_pool_acquire_count', 'Pool acquisitions', '#2563eb', 1),
                                        ('cocos_pool_release_count', 'Pool returns', '#059669', 1),
                                        ('cocos_pool_miss_count', 'Pool misses', '#be123c', 1)],
-             'Projectile and hit-effect fixed slots. Acquisitions and returns reuse nodes; they are not node creation or destruction. Missing observations are N/A.'),
+             POOL_NOTE),
         spec('Frame Callback FPS', ' FPS', [('render_fps', 'Observed callback FPS', '#16a34a', 1)],
              FRAME_NOTE),
     ]
+    pool = next(item for item in specs if item['title'] == 'Scene Pool Activity')
+    pool['availability'] = [cocos_pool_availability(group['conditions'] if group else {}, values)
+                            for group, values in zip(panel['selected'], metrics)]
+    return specs
 
 
 def frame_rows(rows):
@@ -205,13 +210,28 @@ def frame_timeline_specs():
         spec('Scene Pool Activity', '', [('pool_acquire_count', 'Pool acquisitions', '#2563eb', 1),
                                        ('pool_release_count', 'Pool returns', '#059669', 1),
                                        ('pool_miss_count', 'Pool misses', '#be123c', 1)],
-             'Projectile and hit-effect fixed slots. Acquisitions and returns reuse nodes; they are not node creation or destruction. Missing observations are N/A.'),
+             POOL_NOTE),
     ]
 
 
-def frame_timeline_grid(rows):
+def pool_availability_html(labels, availability):
+    import html
+    return ''.join('<p class="chart-note"><strong>' + html.escape(label) + '</strong>: <span>'
+                   + html.escape(item['reason']) + '</span></p>'
+                   for label, item in zip(labels, availability) if item['status'] != 'observed')
+
+
+def pool_empty_card(labels, availability):
+    return ('<div class="chart-card pool-availability"><h4>Scene Pool Activity</h4>'
+            + pool_availability_html(labels, availability) + '</div>')
+
+
+def frame_timeline_grid(rows, identity=None):
     from ios_report_presentation import chart
-    return chart_grid([chart(spec, rows, timeline=True) for spec in frame_timeline_specs()])
+    availability = cocos_pool_availability(identity or {}, cocos_scene_statistics(rows))
+    return chart_grid([pool_empty_card([(identity or {}).get('scenario', 'Scene Pool Activity')], [availability])
+                      if spec['title'] == 'Scene Pool Activity' and availability['status'] != 'observed'
+                      else chart(spec, rows, timeline=True) for spec in frame_timeline_specs()])
 
 
 def frame_comparison_timelines(runs):
@@ -229,8 +249,13 @@ def frame_comparison_timelines(runs):
             origin = rows[0]['elapsed_ms']
             rows = [{**row, 'elapsed_ms': row['elapsed_ms'] - origin} for row in rows]
         prepared.append((label, rows))
+    availability = [cocos_pool_availability(data['run'], cocos_scene_statistics(rows))
+                    for (_, data), (_, rows) in zip(runs, prepared)]
     charts = []
     for spec in frame_timeline_specs():
+        if spec['title'] == 'Scene Pool Activity' and all(item['status'] != 'observed' for item in availability):
+            charts.append(pool_empty_card([label for label, _ in prepared], availability))
+            continue
         series = [{**metric, 'label': label + ' · ' + metric['label'], 'rows': rows,
                    'color': palette[(run_index * len(spec['series']) + metric_index) % len(palette)],
                    'break_on_missing': True, 'legend_stat': 'Last observed window'}
@@ -245,6 +270,9 @@ def frame_comparison_timelines(runs):
             rendered = ('<div class="chart-card"><h4>' + html.escape(spec['title'])
                         + '</h4><p>N/A — no recorded measured frame windows.</p><p class="chart-note">'
                         + html.escape(spec['note']) + '</p></div>')
+        if spec['title'] == 'Scene Pool Activity':
+            content, closing = rendered.rsplit('</div>', 1)
+            rendered = content + pool_availability_html([label for label, _ in prepared], availability) + '</div>' + closing
         charts.append(rendered)
     return chart_grid(charts)
 
@@ -263,6 +291,10 @@ def _render_specs(specs):
         spec = dict(source)
         context = spec.pop('context', None)
         missing = spec.pop('missing_labels', ['N/A']*len(spec['labels']))
+        availability = spec.pop('availability', [])
+        if availability and all(item['status'] != 'observed' for item in availability):
+            charts.append(pool_empty_card(spec['labels'], availability))
+            continue
         # An empty metric still uses responsive shared axes. Never place six
         # case labels on the old fixed three-slot placeholder canvas.
         rendered = bars(**spec, show_missing=True, empty_axes=True)
@@ -277,6 +309,9 @@ def _render_specs(specs):
                         f'<p class="chart-note">{html.escape(spec["note"])}</p></div>')
         if context:
             rendered = rendered.replace('</h4>', '</h4><p class="chart-context muted">'+html.escape(context)+'</p>', 1)
+        if availability:
+            content, closing = rendered.rsplit('</div>', 1)
+            rendered = content + pool_availability_html(spec['labels'], availability) + '</div>' + closing
         charts.append(rendered)
     return chart_grid(charts)
 

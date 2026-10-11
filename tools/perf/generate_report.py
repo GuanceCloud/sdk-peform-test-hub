@@ -598,8 +598,8 @@ def _generate(path, baseline_path=None, lang="en"):
         from ios_report_presentation import align_samples
         segments = lambda rows: align_samples([(run.get('scenario'), run['run_id'], rows)])
         groups['specialized'] += ['<h3>Cocos Frame and Scene Timelines</h3>',
-                     frame_timeline_grid(segments(frame_rows(data['frame_samples'])))]
-        groups['specialized'].append(cocos_scene_table([{'label': run.get('scenario'), **evidence['cocos_scene_statistics']}]))
+                     frame_timeline_grid(segments(frame_rows(data['frame_samples'])), run)]
+        groups['specialized'].append(cocos_scene_table([{'label': run.get('scenario'), **evidence['cocos_scene_statistics']}], [run]))
         groups['specialized'].append(replay_table([{'label': run.get('scenario'), **evidence['replay_statistics']}]))
     if traffic is not None:
         if baseline_data and not compatibility_only:

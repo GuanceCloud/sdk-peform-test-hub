@@ -1,5 +1,6 @@
 """Cocos report regression fixtures are synthetic and never device evidence."""
 import copy
+import importlib.util
 import json
 import re
 from pathlib import Path
@@ -8,11 +9,85 @@ import unittest
 import xml.etree.ElementTree as ET
 from generate_report import generate, load_run, summarize_resources
 from generate_matrix_report import summarize, render
-from report_details import cocos_scene_statistics
+from report_details import cocos_scene_statistics, cocos_pool_availability, POOL_METRICS
 from test_report_details import write_fixture
 from measurement_contract import pairing_reasons
 
 class CocosReportTests(unittest.TestCase):
+    def test_pool_availability_requires_recorded_scope_and_preserves_zero(self):
+        identity = {'engine': {'scene': 'moving_2d', 'pool_activity_scope': 'not_applicable'}}
+        self.assertEqual(cocos_pool_availability(identity, {})['status'], 'not_applicable')
+        self.assertEqual(cocos_pool_availability({'applied_config': identity}, {})['status'], 'not_applicable')
+        self.assertEqual(cocos_pool_availability({'engine': {'scene': 'moving_2d'}}, {})['status'], 'unavailable')
+        self.assertEqual(cocos_pool_availability({'requested_engine': identity['engine']}, {})['status'], 'unavailable')
+        conflicting = {**identity, 'applied_config': {'engine': {'pool_activity_scope': 'projectile_and_hit_effect_slots'}}}
+        self.assertEqual(cocos_pool_availability(conflicting, {})['status'], 'unavailable')
+        for values in ({POOL_METRICS[0]: 0}, {POOL_METRICS[0]: {'median': 0}}):
+            self.assertEqual(cocos_pool_availability(identity, values)['status'], 'observed')
+
+    def test_pool_empty_and_mixed_charts_explain_each_case_without_inventing_data(self):
+        from cocos_report_presentation import frame_specs, render_specs, frame_comparison_timelines
+        def group(scope=None, values=None):
+            return {'conditions': {'engine': {'pool_activity_scope': scope}},
+                    'metrics': {key: {'median': value} for key, value in (values or {}).items()}}
+        selected = [group('not_applicable'), group()]
+        panel = {'selected': selected, 'labels': ['C1 baseline', 'C2 sdk_medium']}
+        def pool_chart():
+            return render_specs([spec for spec in frame_specs(panel) if spec['title'] == 'Scene Pool Activity'])
+        missing = pool_chart()
+        self.assertNotIn('<svg', missing)
+        self.assertIn('Not applicable:', missing)
+        self.assertIn('N/A: no measured pool counters', missing)
+        selected.append(group('projectile_and_hit_effect_slots', dict.fromkeys(POOL_METRICS, 0)))
+        panel['labels'].append('C3 sdk_medium')
+        original = copy.deepcopy(panel)
+        mixed = pool_chart()
+        chart = ET.fromstring(re.search(r'<svg.*?</svg>', mixed, re.S)[0])
+        bars = [node for node in chart.findall('rect') if 'data-case' in node.attrib]
+        self.assertEqual(len(bars), 3)
+        self.assertEqual({node.attrib['data-case'] for node in bars}, {'C3 sdk_medium'})
+        self.assertIn('Not applicable:', mixed)
+        self.assertIn('N/A: no measured pool counters', mixed)
+        self.assertEqual(panel, original)
+        runs = [(label, {'run': {'run_id': label, **item['conditions']}, 'frame_samples': []})
+                for label, item in zip(panel['labels'][:2], selected[:2])]
+        timeline = frame_comparison_timelines(runs)
+        pool = timeline.split('<h4>Scene Pool Activity</h4>')[1].split('</div>')[0]
+        self.assertNotIn('<svg', pool)
+        self.assertIn('Not applicable:', pool)
+        self.assertIn('N/A: no measured pool counters', pool)
+
+    def test_pool_availability_matches_single_matrix_and_word_reports(self):
+        from generate_word_report import render_docx, reason_text
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = write_fixture(root, 'no-pools')
+            run_path = directory / 'run.json'
+            run = json.loads(run_path.read_text())
+            run.update(platform='cocos', engine={'scene': 'moving_2d', 'pool_activity_scope': 'not_applicable'})
+            run_path.write_text(json.dumps(run))
+            (directory / 'frame_samples.jsonl').write_text(json.dumps({
+                'run_id': run['run_id'], 'phase': 'measured', 'elapsed_ms': 1000,
+                'frame_count': 60, 'foreground_duration_ms': 1000, 'slow_frame_count': 0}) + '\n')
+            raw = {path.name: path.read_bytes() for path in directory.iterdir()}
+            result = summarize([directory])
+            original = copy.deepcopy(result)
+            reason = cocos_pool_availability(run, {})['reason']
+            for lang in ('en', 'zh'):
+                expected = reason_text(reason, lang)
+                markup = render(result, [directory], lang=lang)
+                self.assertIn(expected, markup)
+                generate(directory, lang=lang)
+                self.assertIn(expected, (directory / 'report.html').read_text())
+                if importlib.util.find_spec('docx'):
+                    from docx import Document
+                    output = root / (lang + '.docx')
+                    render_docx(result, output, lang)
+                    self.assertIn(expected, [p.text for p in Document(output).paragraphs])
+            self.assertEqual(result, original)
+            self.assertTrue(all(result['groups'][0]['metrics'][key]['median'] is None for key in POOL_METRICS))
+            self.assertEqual(raw, {name: (directory / name).read_bytes() for name in raw})
+
     def test_scene_evidence_matches_chart_order_and_case_values(self):
         from test_svg_charts import large_panels
         # Distinct values expose a row/label swap that equal real pool counts

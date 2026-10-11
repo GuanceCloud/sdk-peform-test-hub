@@ -845,6 +845,14 @@ remain historical snapshots until explicitly regenerated. A platform can omit
 a chart when it has no corresponding measurement, but missing values retain
 the shared N/A semantics and its exact configuration remains in the overview.
 
+Cocos pool activity uses the recorded engine `pool_activity_scope`. When the
+recorded scope is `not_applicable` and no measured counters exist, single-run
+and matrix HTML retain a compact explanation in place of an empty pool chart.
+Scene evidence and Word use the same availability reason. Historical runs with
+no recorded scope remain unavailable; a scene name or requested profile does
+not establish applicability. Recorded counts, including zero, remain visible.
+This changes presentation only; raw counters and normalized statistics are preserved.
+
 The current Android and iOS/Cocos single-run HTML, iOS/Cocos matrix HTML, and
 iOS App comparison HTML and native `PerfReport` preview renderer use the eight-section order in
 `report_assets/sections.json` (`report_sections.py` loads the same catalog).

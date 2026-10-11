@@ -242,9 +242,38 @@ COCOS_SCENE_COLUMNS = [('label', 'Scenario / load'), ('cocos_active_nodes_peak',
     ('cocos_scene_update_window_p99_max_ms', 'Maximum window P99 ms', 1)]
 
 
-def cocos_scene_table(rows):
+POOL_METRICS = ('cocos_pool_acquire_count', 'cocos_pool_release_count', 'cocos_pool_miss_count')
+POOL_NOTE = ('For gameplay_2d, projectile and hit-effect slots reuse nodes; acquisitions and returns '
+             'are not node creation or destruction. Other scenes may declare pool activity not applicable. '
+             'Unrecorded counters remain N/A.')
+
+
+def cocos_pool_availability(identity, metrics):
+    """Use recorded engine scope, never infer availability from a scene preset."""
+    values = [metrics.get(key) for key in POOL_METRICS]
+    values = [value.get('median') if isinstance(value, dict) else value for value in values]
+    if any(finite(value) and value >= 0 for value in values):
+        return {'status': 'observed', 'reason': 'Recorded pool counters; unrecorded counters remain N/A.'}
+    engines = [identity.get('engine') or {}]
+    engines += [(identity.get(key) or {}).get('engine') or {}
+                for key in ('applied_config', 'effective_config')]
+    scopes = {engine.get('pool_activity_scope') for engine in engines
+              if engine.get('pool_activity_scope') is not None}
+    if scopes == {'not_applicable'}:
+        return {'status': 'not_applicable', 'reason':
+                'Not applicable: the recorded scene does not use projectile or hit-effect pools.'}
+    return {'status': 'unavailable', 'reason':
+            'N/A: no measured pool counters were recorded; not-applicable status is not established.'}
+
+
+def cocos_scene_table(rows, identities=None):
+    columns = COCOS_SCENE_COLUMNS
+    if identities is not None:
+        rows = [{**row, 'pool_availability': cocos_pool_availability(identity, row)['reason']}
+                for row, identity in zip(rows, identities)]
+        columns = columns + [('pool_availability', 'Pool activity availability')]
     return ('<h3>Cocos Scene Evidence</h3><p class="muted">Actual engine-thread scene operations. Scene update excludes rendering and SDK calls. Maximum window P99 is not a pooled run P99. Missing observations are N/A.</p>'
-            + grid(rows, COCOS_SCENE_COLUMNS))
+            + grid(rows, columns))
 
 
 PHASE_NOTE = ('Resource means and peaks are computed separately for each recorded phase. '

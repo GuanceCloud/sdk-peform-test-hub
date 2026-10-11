@@ -13,7 +13,7 @@ import re
 import sys
 
 from report_presentation import chart_unit, throughput_availability, REPLAY_CAPTURE_NOTE, UPLOAD_ACCEPTANCE_NOTE, sdk_versions_text
-from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows, CPU_PEAK_COLUMNS, cpu_peak_rows
+from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows, CPU_PEAK_COLUMNS, cpu_peak_rows, cocos_pool_availability
 from generate_matrix_report import THRESHOLDS, chart_case_label, collect_inputs, replay_state, summarize, traffic_repetition_groups, workload_target
 from generate_report import METRICS, load_run, numeric, read_json, redact
 from report_presentation import (ASSESSMENT_COLUMNS, DEFAULT_ACCEPTANCE_NOTE, assessment_details, assessment_validity_rows,
@@ -723,6 +723,7 @@ def render_docx(analysis, output, lang='en'):
                      'replay_image_payload_bytes', 'replay_segment_payload_bytes', 'replay_generated_observed_mib_per_min',
                      'replay_drain_image_payload_bytes', 'replay_drain_segment_payload_bytes']
             doc.add_heading(case_label + ' · ' + tr(lang, 'Cocos and Replay measurements', 'Cocos 与 Replay 指标'), 2)
+            doc.add_paragraph(reason_text(cocos_pool_availability(c, group['metrics'])['reason'], lang))
             doc.add_paragraph(reason_text(REPLAY_CAPTURE_NOTE, lang))
             doc.add_paragraph(tr(lang,
                 'Replay image and segment bytes are generated payload, not upload traffic. Observed rates use the measured observation window; drain bytes are separate. Transport diagnostics remain in the companion JSON.',

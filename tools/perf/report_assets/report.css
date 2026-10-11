@@ -15,6 +15,7 @@ pre{background:#f7f8fa;padding:12px;overflow:auto;white-space:pre-wrap;overflow-
 .chart-card{border:1px solid #dadce0;border-radius:8px;padding:14px 14px 10px;background:#fff;overflow-x:auto;min-width:0}.chart-card h4{margin:0 0 8px;font-size:15px}.chart-card svg{min-width:0;width:100%;height:auto;display:block}
 .chart-plot{overflow-x:auto;max-width:100%}
 .chart-card-wide{grid-column:1/-1}
+.chart-card.pool-availability{align-self:start}
 .chart-grid:has([data-bar-chart]){container:bar-report-grid/inline-size}
 .chart-card-compact{grid-column:1/-1}
 @container bar-report-grid (min-width:960px){.chart-card-compact{grid-column:auto}}
