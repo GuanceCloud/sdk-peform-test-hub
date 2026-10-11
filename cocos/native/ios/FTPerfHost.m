@@ -8,11 +8,58 @@
 #import "PerfSDKDiagnostics.h"
 
 static NSMutableDictionary<NSString *, PerfSDKDiagnostics *> *FTPerfMonitoring;
+static BOOL FTPerfOwnsIdleTimer;
+static BOOL FTPerfPreviousIdleTimerDisabled;
+static NSDictionary *FTPerfScreenState;
 
 @interface FTPerfHost : NSObject
 + (NSString *)invoke:(NSString *)message;
 @end
 @implementation FTPerfHost
++ (void)refreshTestScreenAwake {
+    // Scene-based startup may request monitoring before its window is active.
+    // Apply the outstanding request again once UIKit activates that scene.
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self refreshTestScreenAwake]; });
+        return;
+    }
+    @synchronized(self) {
+        UIApplication *application = UIApplication.sharedApplication;
+        if (FTPerfOwnsIdleTimer) application.idleTimerDisabled = YES;
+        FTPerfScreenState = @{@"owned_by_test":@(FTPerfOwnsIdleTimer),
+            @"idle_timer_disabled":@(application.idleTimerDisabled),
+            @"application_state":@(application.applicationState),
+            @"observed_time_ms":@((long long)(NSDate.date.timeIntervalSince1970 * 1000))};
+    }
+}
++ (NSDictionary *)testScreenState {
+    if (NSThread.isMainThread) {
+        UIApplication *application = UIApplication.sharedApplication;
+        FTPerfScreenState = @{@"owned_by_test":@(FTPerfOwnsIdleTimer),
+            @"idle_timer_disabled":@(application.idleTimerDisabled),
+            @"application_state":@(application.applicationState),
+            @"observed_time_ms":@((long long)(NSDate.date.timeIntervalSince1970 * 1000))};
+    }
+    return FTPerfScreenState ?: @{};
+}
++ (void)setTestScreenAwake:(BOOL)awake {
+    void (^update)(void) = ^{
+        UIApplication *application = UIApplication.sharedApplication;
+        if (awake) {
+            if (!FTPerfOwnsIdleTimer) {
+                FTPerfPreviousIdleTimerDisabled = application.idleTimerDisabled;
+                FTPerfOwnsIdleTimer = YES;
+            }
+            application.idleTimerDisabled = YES;
+        } else if (FTPerfOwnsIdleTimer) {
+            application.idleTimerDisabled = FTPerfPreviousIdleTimerDisabled;
+            FTPerfOwnsIdleTimer = NO;
+        }
+        [self testScreenState];
+    };
+    if (NSThread.isMainThread) update();
+    else dispatch_async(dispatch_get_main_queue(), update);
+}
 + (NSURL *)root {
     NSURL *documents = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
     NSURL *root = [documents URLByAppendingPathComponent:@"ft-perf" isDirectory:YES];
@@ -50,6 +97,7 @@ static NSMutableDictionary<NSString *, PerfSDKDiagnostics *> *FTPerfMonitoring;
                          @"thermal_state":@(NSProcessInfo.processInfo.thermalState), @"low_power_mode":@(NSProcessInfo.processInfo.lowPowerModeEnabled),
                          @"simulator":TARGET_OS_SIMULATOR ? @YES : @NO, @"network_process_rx_bytes":NSNull.null, @"network_process_tx_bytes":NSNull.null}];
                 metrics[@"network_device_interfaces"] = PerfSystemMetrics.networkInterfaces ?: @{};
+                metrics[@"screen_awake_state"] = [self testScreenState];
                 data = metrics;
             } else if ([@[@"monitoring_start", @"monitoring_status", @"monitoring_drain", @"monitoring_finish"] containsObject:action]) {
                 NSString *runID = request[@"run_id"];
@@ -63,6 +111,7 @@ static NSMutableDictionary<NSString *, PerfSDKDiagnostics *> *FTPerfMonitoring;
                 if ([action isEqual:@"monitoring_start"] && !monitor) {
                     if (FTPerfMonitoring.count) @throw [NSException exceptionWithName:@"InvalidRun" reason:@"A diagnostics run already owns this process; use a fresh process for the next case" userInfo:nil];
                     monitor = [PerfSDKDiagnostics new]; FTPerfMonitoring[runID] = monitor;
+                    [self setTestScreenAwake:YES];
                     [monitor startWithRunID:runID directory:directory sdkEnabled:[request[@"sdk_enabled"] boolValue] completion:nil];
                 }
                 if (!monitor) @throw [NSException exceptionWithName:@"InvalidRun" reason:@"Monitoring has not started for this run" userInfo:nil];
@@ -70,7 +119,9 @@ static NSMutableDictionary<NSString *, PerfSDKDiagnostics *> *FTPerfMonitoring;
                     NSDictionary *policy = [request[@"upload_drain"] isKindOfClass:NSDictionary.class] ? request[@"upload_drain"] : nil;
                     if (policy) [monitor beginDrainWithPolicy:policy]; else [monitor beginDrain];
                 }
-                if ([action isEqual:@"monitoring_finish"]) [monitor finishWithCompletion:nil];
+                if ([action isEqual:@"monitoring_finish"]) [monitor finishWithCompletion:^(NSDictionary *result) {
+                    [self setTestScreenAwake:NO];
+                }];
                 data = monitor.status;
             } else if ([action isEqual:@"upload_recovery_poll"]) {
                 data = @{@"state":@"idle"};
@@ -98,6 +149,7 @@ static NSMutableDictionary<NSString *, PerfSDKDiagnostics *> *FTPerfMonitoring;
             } else if ([action isEqual:@"launch_options"]) {
                 NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
                 BOOL autoRun = [arguments containsObject:@"--ft-perf-autostart"] || [arguments containsObject:@"--autostart"];
+                NSLog(@"FTPerfHost launch controls: autostart=%d", autoRun);
                 NSMutableDictionary *options = [@{ @"auto_run":@(autoRun),
                     @"mode":[arguments containsObject:@"--full-comparison"] ? @"full" : @"single" } mutableCopy];
                 for (NSUInteger index = 0; index < arguments.count; index++) {
@@ -209,6 +261,7 @@ static NSMutableDictionary<NSString *, PerfSDKDiagnostics *> *FTPerfMonitoring;
             }
             return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:@{@"ok":@YES, @"data":data ?: @{}} options:0 error:nil] encoding:NSUTF8StringEncoding];
         } @catch (NSException *exception) {
+            NSLog(@"FTPerfHost operation failed: %@", exception.name);
             return [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:@{@"ok":@NO, @"error":exception.reason ?: @"Native host error"} options:0 error:nil] encoding:NSUTF8StringEncoding];
         }
     }

@@ -7,7 +7,7 @@
   ],
   "creator_host_verification": {
     "3.8.8": "See cocos/README.md for recorded builds and exploratory campaigns",
-    "2.4.9": "Android ARM64 Release build and a six-case scripted Light/Medium emulator pilot verified with local SDK intake, Replay image/segment observations and settled upload boundaries; Android/iOS export/integration verified; iOS runtime and physical performance acceptance pending"
+    "2.4.9": "Android ARM64 Release build and a six-case scripted Light/Medium emulator pilot verified with local SDK intake, Replay image/segment observations and settled upload boundaries; Android/iOS export/integration and Release compilation verified; iOS local signing and a physical legacy Light baseline/Replay-off/Replay-on runtime pilot verified on 2026-10-11 with settled SDK upload boundaries; scripted iOS runtime and formal physical performance acceptance pending"
   },
   "adapters": {
     "ios": {

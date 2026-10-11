@@ -10,7 +10,7 @@ import statistics
 import subprocess
 import sys
 
-from report_presentation import throughput_availability, UPLOAD_ACCEPTANCE_NOTE, sdk_versions_text
+from report_presentation import throughput_availability, UPLOAD_ACCEPTANCE_NOTE, sdk_versions_text, ReportTranslations
 from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows
 from report_presentation import assessment_card, bars, byte_field, cards, chart_grid, document, format_bytes, status_cards, stress_charts, timelines
 from report_sections import SECTIONS, assemble_sections
@@ -431,6 +431,7 @@ def generate(path, baseline_path=None, lang="en"):
 
 
 def _generate(path, baseline_path=None, lang="en"):
+    localization = ReportTranslations(lang)
     data = load_run(path)
     run = data['run']; summary = data['summary']
     from upload_settlement import read_recovery_attempts, settled_v4
@@ -607,11 +608,12 @@ def _generate(path, baseline_path=None, lang="en"):
             baseline_record = traffic_record(baseline_path, baseline_data['run'], baseline_data['stress'],
                                             status_dimensions(baseline_data['run'], baseline_data['summary']))
             records = ([baseline_record] if baseline_record else []) + [traffic]
-            groups['performance'].append(render_matrix_report(records, lang,
+            groups['performance'].append(localization.html(lambda language: render_matrix_report(records, language,
                 case_labels={record['run_id']: record.get('scenario') or record['run_id'] for record in records},
-                baseline_pairs={run['run_id']: pair}))
+                baseline_pairs={run['run_id']: pair})))
         else:
-            groups['performance' if not compatibility_only else 'correctness'].append(sdk_traffic_report(traffic, lang))
+            groups['performance' if not compatibility_only else 'correctness'].append(
+                localization.html(lambda language: sdk_traffic_report(traffic, language)))
     from compatibility_evidence import compatibility_record, compatibility_html
     evidence['compatibility'] = [compatibility_record(data, path)] if data['compatibility'] else []
     groups['specialized'] += ['<h3 id="compatibility">Compatibility</h3>', compatibility_html(evidence['compatibility'])]
@@ -626,7 +628,8 @@ def _generate(path, baseline_path=None, lang="en"):
     groups['evidence'] += ['<h3 id="json">Raw JSON</h3>', '<p><a href="report_summary.json">Download complete report data</a></p>',
                  '<details><summary>Run</summary><pre>' + display(run) + '</pre></details>']
     rendered = document(title if compatibility_only else 'SDK Performance Report',
-                        [heading, *assemble_sections(groups)], lang=lang)
+                        [heading, *assemble_sections(groups)], lang=lang,
+                        fragment_translations=localization.fragments)
     (path / 'report_summary.json').write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + '\n')
     (path / 'report.html').write_text(rendered)
     return evidence

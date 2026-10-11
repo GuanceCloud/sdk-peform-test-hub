@@ -38,6 +38,18 @@ TERMINAL=('completed','failed','stopped','interrupted','upload_pending')
 class DeviceError(RuntimeError):pass
 
 
+def device_failure_message(document):
+    """Recognize actionable system codes without exposing the JSON environment."""
+    errors=[document.get('error')]
+    while errors:
+        item=errors.pop()
+        if not isinstance(item,dict):continue
+        if item.get('BSErrorCodeDescription')=={'string':'Locked'}:
+            return 'iOS device is locked; unlock it and keep the screen awake before launching the app'
+        errors.extend(value for value in item.values() if isinstance(value,dict))
+    return 'Device command failed; check device connection, trust, Developer Mode and signing'
+
+
 def launch_environment(source,launch_id,fresh):
     env={k:v for k,v in source.items() if not k.startswith(('DEVICECTL_CHILD_','SIMCTL_CHILD_','FT_PERF_'))}
     for key in RUNTIME_KEYS:
@@ -58,8 +70,9 @@ class CoreDevice:
             try:
                 process=subprocess.run(command,env=env if env is not None else base_env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=40)
             except subprocess.TimeoutExpired as error:raise DeviceError('Device command timed out; completion is unknown') from error
-            if process.returncode or not path.exists():raise DeviceError('Device command failed; check device connection, trust, Developer Mode and signing')
+            if not path.exists():raise DeviceError('Device command failed; check device connection, trust, Developer Mode and signing')
             document=json.loads(path.read_text())
+            if process.returncode:raise DeviceError(device_failure_message(document))
             if document.get('info',{}).get('outcome')!='success' or not isinstance(document.get('result'),dict):
                 raise DeviceError('Unsupported or unsuccessful devicectl JSON result')
             return document['result']
@@ -72,7 +85,14 @@ class CoreDevice:
 def _inventory_device(result,identifier):
     devices=result.get('devices')
     if not isinstance(devices,list):raise DeviceError('Unsupported device inventory schema')
-    matches=[v for v in devices if isinstance(v,dict) and v.get('identifier')==identifier]
+    def matches_identifier(device):
+        if not isinstance(device,dict):return False
+        if device.get('identifier')==identifier:return True
+        properties=device.get('properties')
+        current=properties.get('hardware') if isinstance(properties,dict) else None
+        return any(isinstance(hardware,dict) and hardware.get('udid')==identifier
+                   for hardware in (device.get('hardwareProperties'),current))
+    matches=[v for v in devices if matches_identifier(v)]
     if len(matches)!=1:raise DeviceError('The specified paired device was not found')
     device=dict(matches[0])
     properties=device.get('properties') or {}

@@ -37,10 +37,14 @@ def load_rvi_network(run_dir, run):
         if not number(metadata.get('monotonic_duration_ms')) or abs(elapsed-metadata['monotonic_duration_ms'])>100:
             raise ValueError('RVI host clock discontinuity')
         packets = [json.loads(line) for line in body.decode().splitlines() if line]
+        executable = metadata.get('executable', 'FTPerfTestApp')
+        if not isinstance(executable, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+', executable):
+            raise ValueError('Invalid RVI executable identity')
+        names = {executable, executable[:16], executable[:15]}
         if len(packets) != metadata.get('packet_count'):
             raise ValueError('RVI packet count differs from exported metadata')
         for packet in packets:
-            if (packet.get('pid') != metadata['pid'] or packet.get('process_name') != 'FTPerfTestApp'
+            if (packet.get('pid') != metadata['pid'] or packet.get('process_name') not in names
                     or packet.get('direction') not in ('rx','tx') or packet.get('ip_version') not in (4,6)
                     or not number(packet.get('time_ms')) or not start-500 <= packet['time_ms'] <= end+500
                     or type(packet.get('ip_bytes')) is not int or packet['ip_bytes'] < (20 if packet['ip_version']==4 else 40)
@@ -63,8 +67,17 @@ def rvi_network_window(evidence, stress, case_id, run_id, *, traffic_phase='meas
         metric['reason']=evidence['error'];return metric,rate
     events=[x for x in stress if x.get('run_id',run_id)==run_id and x.get('case_id',x.get('scenario'))==case_id]
     starts=[x for x in events if x.get('measurement_phase')=='measured' and x.get('phase')=='start']
+    def ends_drain(event):
+        if event.get('phase')=='drain_complete':return True
+        # Cocos writes one terminal diagnostic snapshot instead of drain_complete.
+        window=event.get('sdk_traffic_window')
+        if event.get('phase')!='diagnostics_window' or not isinstance(window,dict):return False
+        start,end=window.get('start'),window.get('end')
+        return (isinstance(start,dict) and isinstance(end,dict)
+                and number(start.get('elapsed_realtime_ms')) and number(end.get('elapsed_realtime_ms'))
+                and end['elapsed_realtime_ms']>=start['elapsed_realtime_ms'])
     ends=[x for x in events if x.get('measurement_phase')==('drain' if traffic_phase=='measured_and_drain' else 'measured')
-          and x.get('phase') in (('drain_complete',) if traffic_phase=='measured_and_drain' else ('complete',))]
+          and (ends_drain(x) if traffic_phase=='measured_and_drain' else x.get('phase')=='complete')]
     if len(starts)!=1 or len(ends)!=1 or not number(starts[0].get('time_ms')) or not number(ends[0].get('time_ms')) or ends[0]['time_ms']<=starts[0]['time_ms']:
         metric['reason']='Missing or invalid unambiguous RVI phase boundaries';return metric,rate
     start,end=starts[0]['time_ms'],ends[0]['time_ms'];meta=evidence['metadata']

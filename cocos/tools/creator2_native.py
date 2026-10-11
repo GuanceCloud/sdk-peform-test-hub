@@ -25,7 +25,7 @@ def build_identity():
              ROOT / 'tools/prepare_creator2.py', ROOT / 'tools/build.py',
              ROOT / 'tools/integrate_native.py', Path(__file__),
              ROOT / 'native/sdk-versions.json', *ROOT.joinpath('native').rglob('*.java'),
-             *ROOT.joinpath('native').rglob('*.m')]
+             *ROOT.joinpath('native').rglob('*.m'), *ROOT.joinpath('native').rglob('*.mm')]
     paths += [ANDROID_SHARED / name for name in ANDROID_FILES] + [IOS_SHARED / name for name in IOS_FILES]
     digest = hashlib.sha256()
     for path in sorted(paths):
@@ -111,6 +111,37 @@ def integrate_android(directory, identity, versions):
         rules.write_text(contents + '\n' + keep + '\n')
 
 
+def adopt_ios_scene_lifecycle(directory):
+    """Connect the pinned Creator 2 window and engine through one UIKit scene."""
+    path = directory / 'AppController.mm'
+    text = path.read_text()
+    marker = '// FT_PERF_SCENE_LIFECYCLE'
+    if marker not in text:
+        pattern = r'- \(BOOL\)application:\(UIApplication \*\)application didFinishLaunchingWithOptions:\(NSDictionary \*\)launchOptions \{(.*?)\n\}'
+        match = re.search(pattern, text, re.S)
+        setup = '    [[SDKWrapper getInstance] application:application didFinishLaunchingWithOptions:launchOptions];'
+        if (not match or setup not in match[1]
+                or 'window = [[UIWindow alloc] initWithFrame: bounds];' not in match[1]
+                or match[1].count('app->start();') != 1 or match[1].count('return YES;') != 1):
+            raise ValueError('Unrecognized Creator 2 window/engine startup; refusing an ambiguous migration')
+        body = match[1].replace(setup, '')
+        body = body.replace('[[UIScreen mainScreen] scale]', 'scene.screen.scale')
+        body = body.replace('[[UIScreen mainScreen] bounds]', 'scene.screen.bounds')
+        body = body.replace('[[UIWindow alloc] initWithFrame: bounds]', '[[UIWindow alloc] initWithWindowScene:scene]')
+        body = body.replace('    return YES;', '')
+        replacement = (marker + '\n'
+            '- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {\n'
+            + setup + '\n    return YES;\n}\n\n'
+            '- (void)ft_connectWindowScene:(UIWindowScene *)scene {\n'
+            '    if (window) { window.windowScene = scene; return; }'
+            + body + '\n}')
+        path.write_text(text[:match.start()] + replacement + text[match.end():])
+    # Reuse the existing lifecycle forwarding; Creator 2 names its UIKit delegate
+    # AppController, while AppDelegate is its C++ engine delegate.
+    source = (ROOT / 'native/ios/FTPerfSceneDelegate.mm').read_text()
+    (directory / 'FTPerfSceneDelegate.mm').write_text(source.replace('AppDelegate', 'AppController'))
+
+
 def integrate_ios(directory, build_root, identity, versions):
     projects = list(directory.glob('*.xcodeproj'))
     if len(projects) != 1 or not (directory / 'ios/Info.plist').is_file():
@@ -120,6 +151,8 @@ def integrate_ios(directory, build_root, identity, versions):
     (destination / 'FTPerfHost.m').write_text((ROOT / 'native/ios/FTPerfHost.m').read_text().replace('FT_PERF_BUILD_ID_UNRECORDED', identity))
     for name in IOS_FILES:
         shutil.copyfile(IOS_SHARED / name, destination / name)
+    adopt_ios_scene_lifecycle(directory / 'ios')
+    shutil.copyfile(directory / 'ios/FTPerfSceneDelegate.mm', destination / 'FTPerfSceneDelegate.mm')
     override_ios_dependencies(build_root / 'cocos-sdk-native', versions)
     override_ios_podfile(directory / 'Podfile', versions)
     # CocoaPods already requires xcodeproj; use its parser instead of regex-editing PBX source lists.
@@ -132,7 +165,7 @@ group = project.main_group.find_subpath('FTPerfCollectors', true)
 Dir.glob(File.join(ARGV.fetch(1), '*')).sort.each do |path|
   relative = Pathname.new(path).relative_path_from(project.path.parent).to_s
   reference = project.files.find { |f| f.path == relative } || group.new_file(relative)
-  if path.end_with?('.m') && !target.source_build_phase.files_references.include?(reference)
+  if path.end_with?('.m', '.mm') && !target.source_build_phase.files_references.include?(reference)
     target.source_build_phase.add_file_reference(reference).settings = {'COMPILER_FLAGS' => '-fobjc-arc'}
   end
 end
@@ -147,6 +180,13 @@ project.save
     settings.update(UIFileSharingEnabled=True, LSSupportsOpeningDocumentsInPlace=True,
                     UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait'],
                     **{'UISupportedInterfaceOrientations~ipad': ['UIInterfaceOrientationPortrait']})
+    settings['UIApplicationSceneManifest'] = {
+        'UIApplicationSupportsMultipleScenes': False,
+        'UISceneConfigurations': {'UIWindowSceneSessionRoleApplication': [{
+            'UISceneConfigurationName': 'FTPerf Cocos',
+            'UISceneDelegateClassName': 'FTPerfSceneDelegate',
+        }]},
+    }
     plist.write_bytes(plistlib.dumps(settings))
 
 

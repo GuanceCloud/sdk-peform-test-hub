@@ -205,8 +205,8 @@ export class PerfController extends Component {
     });
     game.on(Game.EVENT_HIDE, this.background, this);
   }
-  private background(): void { this.stopAll(); }
-  onDestroy(): void { game.off(Game.EVENT_HIDE, this.background, this); this.stopAll(); }
+  private background(): void { this.stopAll('background'); }
+  onDestroy(): void { game.off(Game.EVENT_HIDE, this.background, this); this.stopAll('scene_destroyed'); }
   update(dt: number): void {
     if (!this.runner?.running && performance.now()-this.lastRecoveryPoll >= 1000) {
       this.lastRecoveryPoll = performance.now();
@@ -270,7 +270,7 @@ export class PerfController extends Component {
   private showError(error: unknown): void { this.status.string = error instanceof Error ? error.message : String(error); }
   private applyLaunchOptions(supplied?: LaunchOptions): void {
     let options = supplied;
-    if (!options) { try { options = host<LaunchOptions>('launch_options'); } catch { return; } }
+    if (!options) { try { options = host<LaunchOptions>('launch_options'); } catch (error) { this.showError(error); return; } }
     if (typeof options.datakit_url === 'string') this.datakit.string = options.datakit_url;
     if (typeof options.dataway_url === 'string') this.datawayUrl = options.dataway_url;
     if (typeof options.client_token === 'string') this.clientToken = options.client_token;
@@ -326,8 +326,8 @@ export class PerfController extends Component {
     this.hostLaunchID = undefined;
     this.status.string = `${status} · ${runID ?? 'run'} · restart the process for another case`;
   }
-  private stopAll(): void {
-    this.runner?.stop();
+  private stopAll(reason = 'manual'): void {
+    this.runner?.stop('stopped', reason);
     this.hostLaunchID = undefined;
   }
   private startRun(): boolean {

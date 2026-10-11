@@ -90,7 +90,9 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
         raise RuntimeError('Comparison requires one resolved device identifier')
     if profile_variants is not None and (args.mode != 'matrix' or not profile_variants):
         raise ValueError('Suite variants require a nonempty matrix')
-    compare_replay = getattr(args, 'compare_replay', False)
+    # Cocos already schedules its baseline/SDK/Replay cases through cocos_cases.
+    # Its explicit flag retains that contract and does not use native module profiles.
+    compare_replay = getattr(args, 'compare_replay', False) and getattr(args, 'framework', 'native') == 'native'
     if compare_replay and (args.framework != 'native' or not profile['modules']['rum']):
         raise RuntimeError('Native Replay comparison requires RUM enabled')
     selected_device = args.device
@@ -211,6 +213,11 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
                 statistics = run_statistics(data)
                 if not statistics['valid']:
                     reason = 'Invalid measured case: ' + '; '.join(statistics['reasons'])
+                    stop_reason = data.get('summary', {}).get('stop_reason')
+                    if isinstance(stop_reason, str) and stop_reason:
+                        reason += '; host stop_reason=' + stop_reason
+                        if stop_reason == 'background':
+                            reason += '; keep the test app foreground and the device unlocked throughout the run'
                     complete = [row for row in data['stress'] if row.get('phase') == 'complete']
                     if len(complete) == 1:
                         counts = {key: complete[0][key] for key in ('http_failure_count', 'error_count')

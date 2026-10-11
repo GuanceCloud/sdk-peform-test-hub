@@ -155,7 +155,7 @@ a retained report; saved reports and raw evidence are not modified.
 
 ## Diagnostic network timeline semantics
 
-Physical native iOS performance runs default to `FT_PERF_IOS_NETWORK_CAPTURE=rvi`
+Physical native and Cocos iOS runs default to `FT_PERF_IOS_NETWORK_CAPTURE=rvi`
 (explicit `off` disables collection). `ios/tools/rvi_network.py` owns USB RVI and
 Apple PKTAP capture; authenticate with `sudo -v` in the caller's terminal first.
 The physical runner refreshes existing authorization with `sudo -n -v` every
@@ -421,7 +421,7 @@ Stop the collector after the uploader settles. Validate its protocol with
 | `--scenario` | Workload selected in single mode |
 | `--suite` | Configuration variants selected in matrix mode, default core |
 | `--tiers light` / `--tiers medium` | Restrict compare to selected workload tiers; also supported by Cocos matrix |
-| `--compare-replay` | Native compare: baseline → SDK Replay off → SDK Replay on per selected tier and repetition |
+| `--compare-replay` | Native/Cocos compare: baseline → SDK Replay off → SDK Replay on per selected tier and repetition |
 | `--profile` | Adapter configuration; SDK-specific settings remain here |
 | `--duration-seconds` | Measured duration per case, excluding warmup/cooldown |
 | `--warmup-seconds` | Warmup per case |
@@ -456,7 +456,10 @@ the Replay-on case also links to its immediately preceding Replay-off control.
 selecting both tiers schedules eighteen. Omitting the option retains the existing
 two-case pair per tier. The option is CLI scheduling metadata, recorded in the
 resolution and matrix; it is unavailable in single/matrix, preflight, fresh-install,
-or framework modes. Case profiles are retained under the comparison output.
+or unsupported framework modes. Case profiles are retained under the comparison output.
+Cocos also accepts `--compare-replay` to explicitly request its existing three-case
+schedule; omitting it retains the same Cocos schedule. Cocos uses its SDK configuration
+groups and does not acquire native independent module switching semantics.
 The shared HTML/Word model reports both SDK-versus-baseline differences and the
 validated Replay-on-versus-off difference, with independent per-round links.
 Missing applied configuration, different non-Replay settings or mismatched
@@ -1076,7 +1079,11 @@ Shared host HTML generated with `--lang zh` contains translated report text at
 generation time, including section and chart headings, so its initial Chinese
 view is readable without JavaScript. The offline language switch uses an
 embedded copy of the English presentation; it does not recalculate metrics or
-change the companion JSON. Technical metric IDs, units and raw evidence remain
+change the companion JSON. Network components and dynamic upload notes retain
+canonical English markup, including native Android/iOS and Cocos 2/3 reports
+on either operating system. Verify single, linked-baseline and matrix language
+switching with `python3 -m unittest test_report_language` from `tools/perf`.
+Technical metric IDs, units and raw evidence remain
 in their recorded form. Native iOS App report markup has its own presentation
 path and is not changed by this host HTML localization behavior.
 

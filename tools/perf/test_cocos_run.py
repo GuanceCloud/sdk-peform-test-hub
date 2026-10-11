@@ -19,6 +19,117 @@ spec.loader.exec_module(runner)
 
 
 class CocosRunTests(unittest.TestCase):
+    def test_ios_recovery_resolves_process_from_installed_bundle_without_local_app(self):
+        adapter = runner.IOSAdapter('device')
+        app_url = 'file:///private/var/containers/Bundle/Application/id/FTPerfCocos249-mobile.app/'
+        def inventory(*arguments, **kwargs):
+            if arguments[:3] == ('device', 'info', 'apps'):
+                return {'apps': [{'bundleIdentifier': runner.BUNDLE, 'url': app_url}]}
+            self.assertEqual(arguments, ('device', 'info', 'processes', '--device', 'device'))
+            return {'runningProcesses': [
+                {'executable': app_url + 'FTPerfCocos249-mobile', 'processIdentifier': 123},
+                {'executable': app_url.replace('/id/', '/other/') + 'FTPerfCocos249-mobile', 'processIdentifier': 456},
+                {'executable': app_url + 'PlugIns/helper.appex/helper', 'processIdentifier': 789}]}
+        with patch.object(adapter, 'json_call', side_effect=inventory) as calls:
+            self.assertEqual(adapter.current_process(), '123')
+            self.assertEqual(adapter.current_process(), '123')
+            self.assertEqual(sum(call.args[:3] == ('device', 'info', 'apps') for call in calls.call_args_list), 1)
+        self.assertFalse(adapter.prepared)
+        self.assertIsNone(adapter.owned_process)
+
+    def test_ios_recovery_rejects_ambiguous_bundle_and_invalid_matched_pid(self):
+        for apps in ([], [{'bundleIdentifier': runner.BUNDLE}] * 2,
+                     [{'bundleIdentifier': 'other.app', 'url': 'file:///test.app/'}],
+                     [{'bundleIdentifier': runner.BUNDLE, 'url': 'https://example.com/test.app/'}]):
+            with self.subTest(apps=apps):
+                adapter = runner.IOSAdapter('device')
+                with patch.object(adapter, 'json_call', return_value={'apps': apps}):
+                    with self.assertRaises(runner.RunError): adapter.current_process()
+        adapter = runner.IOSAdapter('device')
+        adapter.installed_app_path = Path('/test.app')
+        with patch.object(adapter, 'json_call', return_value={'runningProcesses': [
+                {'executable': 'file:///test.app/test', 'processIdentifier': True}]}):
+            with self.assertRaisesRegex(runner.RunError, 'process identity'): adapter.current_process()
+
+    def test_physical_ios_capture_starts_before_launch_binds_pid_and_exports_before_report(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / 'device/1234567890123-abcd'; source.mkdir(parents=True)
+            run = {'run_id': source.name, 'package': runner.BUNDLE,
+                   'device': {'simulator': False},
+                   'isolation_evidence': {'launch_id': 'launch', 'process_id': 123}}
+            (source / 'run.json').write_text(json.dumps(run))
+            (source / 'summary.json').write_text('{"status":"completed"}')
+            adapter = runner.IOSAdapter('device')
+            adapter.executable = 'FTPerfCocos249-mobile'
+            adapter.collection_output = root / 'capture'
+            order = []
+            device = {'hardwareProperties': {'udid': '00000000-0000000000000001'},
+                      'connectionProperties': {'transportType': 'wired'}}
+            def launched(*arguments, **kwargs):
+                order.append('launch'); return {'process': {'processIdentifier': 123}}
+            with patch.object(adapter, 'require_idle'), \
+                 patch.object(adapter, 'json_call', side_effect=launched), \
+                 patch('device_runner.require_device', return_value=device), \
+                 patch('rvi_network.RviNetworkCollector') as factory, \
+                 patch.object(adapter, 'snapshot', return_value=(Mock(), root / 'device')):
+                observer = factory.return_value
+                observer.start.side_effect = lambda: order.append('capture')
+                observer.stop.side_effect = lambda: order.append('stop')
+                observer.export.side_effect = lambda *_: order.append('export')
+                adapter.launch({'launch_id': 'launch', 'scenario': 'baseline', 'mode': 'single',
+                                'replay_enabled': False, 'baseline_rate': 20}, {})
+                factory.assert_called_once_with(root / 'capture', '00000000-0000000000000001',
+                    'launch', runner.BUNDLE, executable=adapter.executable)
+                observer.bind.assert_called_once_with(123)
+                paths = adapter.pull([source.name], root / 'results')
+                observer.export.assert_called_once_with(paths[0], run)
+                self.assertEqual(order, ['capture', 'launch', 'stop', 'export'])
+                adapter.close_observers()
+                self.assertIsNone(adapter.network_collector)
+                self.assertEqual(adapter.owned_process, '123')
+
+    def test_failed_physical_launch_closes_capture_and_keeps_process_storage(self):
+        adapter = runner.IOSAdapter('device')
+        adapter.executable = 'FTPerfCocos249-mobile'
+        adapter.collection_output = Path('/unused/capture')
+        with patch.object(adapter, 'require_idle'), \
+             patch.object(adapter, 'stage'), \
+             patch.object(adapter, 'summaries', return_value={}), \
+             patch('device_runner.require_device', return_value={}), \
+             patch('rvi_network.device_identity', return_value='udid'), \
+             patch('rvi_network.RviNetworkCollector') as factory, \
+             patch.object(adapter, 'json_call', side_effect=runner.RunError('Locked')), \
+             patch.object(adapter, 'finish_owned') as stop_app:
+            with self.assertRaisesRegex(runner.RunError, 'Locked'):
+                runner.run_workflow(adapter, {'launch_id': 'launch', 'scenario': 'baseline',
+                    'mode': 'single', 'replay_enabled': False, 'baseline_rate': 20}, {}, None,
+                    None, tempfile.gettempdir(), {}, None, prepared=True)
+            factory.return_value.stop.assert_called_once()
+            stop_app.assert_not_called()
+
+    def test_invalid_ios_app_path_fails_before_adapter_or_output_creation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            incomplete = root / 'incomplete.app'
+            incomplete.mkdir()
+            for app, reason in ((root, 'must point to a built iOS .app bundle'),
+                                (incomplete, 'missing Info.plist')):
+                for target in ('device', 'simulator'):
+                    with self.subTest(app=app, target=target), \
+                            patch.object(runner, 'IOSAdapter') as physical, \
+                            patch.object(runner, 'IOSSimulatorAdapter') as simulator, \
+                            patch('sys.stderr', new_callable=io.StringIO) as error:
+                        output = root / 'results'
+                        self.assertEqual(runner.main([
+                            '--platform', 'ios', '--target', target, '--device', 'existing-device',
+                            '--app', str(app), '--output', str(output)]), 1)
+                        self.assertIn(reason, error.getvalue())
+                        physical.assert_not_called()
+                        simulator.assert_not_called()
+                        self.assertFalse(output.exists())
+
     def test_simulator_pid_collection_covers_drain_and_exports_before_process_exit(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -308,7 +419,8 @@ class CocosRunTests(unittest.TestCase):
         run_spec = runner.build_run_spec(self.profile, runner.parser().parse_args(['--platform', 'ios']))
         runtime = {'FT_PERF_DATAWAY_URL': 'https://sentinel-dataway.invalid',
                    'FT_PERF_CLIENT_TOKEN': 'sentinel-client-token'}
-        adapter.launch(run_spec, runtime)
+        with patch.dict('os.environ', {'FT_PERF_IOS_NETWORK_CAPTURE': 'off'}):
+            adapter.launch(run_spec, runtime)
         command, options = adapter.launch_call
         self.assertEqual(options['env']['DEVICECTL_CHILD_FT_PERF_DATAWAY_URL'], runtime['FT_PERF_DATAWAY_URL'])
         self.assertEqual(options['env']['DEVICECTL_CHILD_FT_PERF_CLIENT_TOKEN'], runtime['FT_PERF_CLIENT_TOKEN'])
@@ -340,9 +452,10 @@ class CocosRunTests(unittest.TestCase):
         adapter = FakeIOS('ios-device')
         args = runner.parser().parse_args(['--platform', 'ios'])
         run_spec = runner.build_run_spec(self.profile, args)
-        adapter.launch(run_spec, {
-            'FT_PERF_DATAKIT_URL': 'https://datakit.test', 'FT_PERF_RUM_APP_ID': 'rum-id',
-        })
+        with patch.dict('os.environ', {'FT_PERF_IOS_NETWORK_CAPTURE': 'off'}):
+            adapter.launch(run_spec, {
+                'FT_PERF_DATAKIT_URL': 'https://datakit.test', 'FT_PERF_RUM_APP_ID': 'rum-id',
+            })
         command, options = calls[0]
         self.assertIn('--scenario', command)
         self.assertNotIn('--terminate-existing', command)

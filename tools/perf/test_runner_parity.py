@@ -21,10 +21,20 @@ def arguments(extra):
 
 
 class RunnerParityTests(unittest.TestCase):
+    def test_empty_application_argument_does_not_become_the_current_directory(self):
+        for value in ('', '   '):
+            with self.subTest(value=value), patch('sys.stderr', new_callable=io.StringIO) as error, \
+                    self.assertRaises(SystemExit):
+                arguments(['--app', value])
+            self.assertIn('--app requires a non-empty application path', error.getvalue())
+        self.assertEqual(arguments(['--app', '/tmp/a path/test.app']).app, Path('/tmp/a path/test.app'))
+
     def test_native_replay_comparison_rejects_unsupported_modes_and_profiles_before_adb(self):
         self.assertTrue(arguments(['--mode', 'compare', '--compare-replay']).compare_replay)
+        self.assertTrue(arguments(['--mode', 'compare', '--compare-replay', '--framework', 'cocos']).compare_replay)
         for extra in (['--compare-replay'], ['--mode', 'matrix', '--compare-replay'],
-                      ['--mode', 'compare', '--compare-replay', '--framework', 'cocos']):
+                      ['--mode', 'compare', '--compare-replay', '--framework', 'unity'],
+                      ['--mode', 'compare', '--compare-replay', '--framework', 'cocos', '--fresh-install']):
             with self.subTest(extra=extra), patch('sys.stderr', new_callable=io.StringIO), self.assertRaises(SystemExit):
                 arguments(extra)
         with tempfile.TemporaryDirectory() as temporary:

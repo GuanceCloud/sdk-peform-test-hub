@@ -15,7 +15,7 @@ import tempfile
 import time
 import sys
 import uuid
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/perf'))
@@ -294,6 +294,8 @@ class IOSAdapter:
         self.prepared = False
         self.owned_process = None
         self.executable = None
+        self.installed_app_path = None
+        self.network_collector = None
 
     def json_call(self, *arguments, timeout=40, env=None):
         if self.custom_invoke is None:
@@ -315,15 +317,35 @@ class IOSAdapter:
 
     def current_process(self):
         if not self.executable:
-            raise RunError('Cocos executable identity is unavailable')
-        result = self.json_call('device', 'info', 'processes', '--device', self.identifier,
-                               '--search', self.executable)
+            # Recovery has no local .app and must not install one. CoreDevice
+            # exposes the installed bundle URL and each process executable URL;
+            # match their paths rather than guessing a Creator executable name.
+            if self.installed_app_path is None:
+                apps = self.json_call('device', 'info', 'apps', '--device', self.identifier,
+                                      '--bundle-id', BUNDLE).get('apps')
+                if (not isinstance(apps, list) or len(apps) != 1
+                        or not isinstance(apps[0], dict) or apps[0].get('bundleIdentifier') != BUNDLE):
+                    raise RunError('Cocos installed app identity is unavailable or ambiguous')
+                url = urlparse(apps[0].get('url') or '')
+                path = Path(unquote(url.path))
+                if url.scheme != 'file' or url.netloc or not path.is_absolute() or path.suffix != '.app':
+                    raise RunError('Cocos installed app URL is unsupported')
+                self.installed_app_path = path
+            result = self.json_call('device', 'info', 'processes', '--device', self.identifier)
+        else:
+            result = self.json_call('device', 'info', 'processes', '--device', self.identifier,
+                                   '--search', self.executable)
         rows = result.get('runningProcesses')
         if not isinstance(rows, list):
             raise RunError('Unsupported iOS process inventory; refusing to replace a process')
         # The server filters by executable text; any match prevents an unowned launch.
         ids = []
         for row in rows:
+            if not self.executable:
+                url = urlparse(row.get('executable') or '') if isinstance(row, dict) else urlparse('')
+                if (url.scheme != 'file' or url.netloc
+                        or Path(unquote(url.path)).parent != self.installed_app_path):
+                    continue
             pid = row.get('processIdentifier') if isinstance(row, dict) else None
             if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
                 raise RunError('Unsupported iOS process identity; refusing to replace a process')
@@ -358,6 +380,7 @@ class IOSAdapter:
 
     def stage(self, profile, gate, run_spec, output):
         self.require_idle()
+        self.collection_output = Path(output) / 'network-capture'
         staged = write_staged_profile(profile, Path(output), run_spec)
         self.transfer('to', staged, IOS_ROOT + '/next-case.json')
         # A pending marker deliberately replaces an older gate only in the active
@@ -417,6 +440,15 @@ class IOSAdapter:
     def launch(self, run_spec, runtime):
         self.require_idle()
         from device_runner import launch_environment
+        from rvi_network import RviNetworkCollector, device_identity
+        if os.environ.get('FT_PERF_IOS_NETWORK_CAPTURE', 'rvi') == 'rvi':
+            from device_runner import require_device
+            from types import SimpleNamespace
+            device = require_device(SimpleNamespace(call=self.json_call), self.identifier)
+            self.network_collector = RviNetworkCollector(
+                self.collection_output, device_identity(device), run_spec['launch_id'], BUNDLE,
+                executable=self.executable)
+            self.network_collector.start()
         environment = launch_environment({**os.environ, **runtime}, run_spec['launch_id'], False)
         if runtime.get('FT_PERF_PROCESS_BOUNDARY'):
             environment['DEVICECTL_CHILD_FT_PERF_PROCESS_BOUNDARY'] = runtime['FT_PERF_PROCESS_BOUNDARY']
@@ -432,6 +464,16 @@ class IOSAdapter:
         if type(pid) is not int or pid <= 0:
             raise RunError('iOS launch did not return an owned process identifier; collect the retained run')
         self.owned_process = str(pid)
+        if self.network_collector:
+            self.network_collector.bind(pid)
+
+    def stop_observers(self, run_ids=()):
+        if self.network_collector:
+            self.network_collector.stop()
+
+    def close_observers(self):
+        self.stop_observers()
+        self.network_collector = None
 
     def finish_owned(self):
         current = self.current_process()
@@ -442,6 +484,7 @@ class IOSAdapter:
         self.owned_process = None
 
     def pull(self, run_ids, output):
+        self.stop_observers(run_ids)
         temporary, destination = self.snapshot()
         try:
             root = Path(output) / 'runs'; root.mkdir(parents=True, exist_ok=True)
@@ -453,7 +496,10 @@ class IOSAdapter:
                 target = root / run_id
                 if target.exists():
                     raise RunError(f'Local run already exists: {run_id}')
-                shutil.copytree(candidates[0], target); paths.append(target)
+                shutil.copytree(candidates[0], target)
+                if self.network_collector:
+                    self.network_collector.export(target, read_json(target / 'run.json'))
+                paths.append(target)
             return paths
         finally:
             temporary.cleanup()
@@ -1106,6 +1152,13 @@ def main(argv=None, shared=False):
         args.app = args.app.resolve()
         if not args.app.exists():
             raise RunError('app must exist')
+        if args.platform == 'ios':
+            if os.environ.get('FT_PERF_IOS_NETWORK_CAPTURE', 'rvi') not in ('rvi', 'off'):
+                raise RunError('FT_PERF_IOS_NETWORK_CAPTURE must be rvi or off')
+            if not args.app.is_dir() or args.app.suffix != '.app':
+                raise RunError('--app must point to a built iOS .app bundle, not the project directory')
+            if not (args.app / 'Info.plist').is_file():
+                raise RunError(f'The iOS .app bundle is missing Info.plist: {args.app}')
         gate = args.ios_gate.resolve() if args.ios_gate else None
         if gate:
             validate_gate(gate)
@@ -1122,19 +1175,28 @@ def main(argv=None, shared=False):
             args.device = resolve_device(args.device)
         adapter = (AndroidAdapter(args.device, target=args.target) if args.platform == 'android' else
                    IOSSimulatorAdapter(args.device) if args.target == 'simulator' else IOSAdapter(args.device))
-        lock = android_lock(args.device) if args.platform == 'android' else simulator_lock(args.device)
+        if args.platform == 'ios' and args.target == 'device':
+            from device_runner import device_lock
+            from rvi_network import network_authorization
+            lock = device_lock(args.device)
+            authorization_context = network_authorization(args)
+        else:
+            lock = android_lock(args.device) if args.platform == 'android' else simulator_lock(args.device)
+            authorization_context = nullcontext()
         # Shared native locks protect the target; the extra lock serializes Cocos
         # virtual sessions across both operating systems on this machine.
         session_lock = android_lock('cocos-single-virtual-session') if args.target == 'simulator' else nullcontext()
-        with session_lock, lock:
+        with session_lock, lock, authorization_context as authorization:
             if args.target == 'simulator':
                 require_single_virtual_device(args.platform, args.device)
             adapter.pending_args = args
             adapter.prepare(profile, gate, args.app, directory, fresh_install=args.fresh_install)
             if args.mode == 'compare':
                 from preserved_compare import execute_compare, cocos_cases
-                callback = lambda child, selected_profile, source_environment: collect_case(
-                    adapter, child, selected_profile, gate, source_environment)
+                def callback(child, selected_profile, source_environment):
+                    if authorization is not None:
+                        authorization.check()
+                    return collect_case(adapter, child, selected_profile, gate, source_environment)
                 if args.platform == 'android':
                     fixture_context = lambda path: device_fixture(args.device, path, kind=profile.get('scenario_workload', {}).get('kind', 'legacy'))
                 elif args.target == 'simulator':

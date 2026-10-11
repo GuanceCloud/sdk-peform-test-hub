@@ -10,6 +10,13 @@ from profile_contract import WORKLOAD_OPTIONS, WORKLOAD_RANGES, WORKLOAD_DEFAULT
 MODES = ('single', 'compare', 'matrix', 'compatibility', 'network', 'recover-uploads')
 
 
+def application_path(value):
+    if not value.strip():
+        raise argparse.ArgumentTypeError(
+            '--app requires a non-empty application path; check the shell variable passed to --app')
+    return Path(value)
+
+
 def add_ios_arguments(parser):
     parser.add_argument('--resume', type=Path, help='Physical launch.json (single) or matrix.json (matrix) checkpoint')
     parser.add_argument('--preflight', action='store_true', help='Read-only physical device/signing check')
@@ -43,7 +50,7 @@ def add_common_arguments(parser, default_platform=None, default_framework='nativ
                         default=None if require_target else 'device',
                         help='Physical device or virtual device (including Android emulator)')
     parser.add_argument('--device', help='Device identifier; interpreted by the selected platform adapter')
-    parser.add_argument('--app', type=Path, help='Built application artifact for this platform/framework/target')
+    parser.add_argument('--app', type=application_path, help='Built application artifact for this platform/framework/target')
     parser.add_argument('--mode', choices=MODES,
                         help='single: one workload; compare: SDK off/on; matrix: suite variants; compatibility/network: functional checks')
     parser.add_argument('--profile', type=Path)
@@ -51,7 +58,7 @@ def add_common_arguments(parser, default_platform=None, default_framework='nativ
     parser.add_argument('--tiers', nargs='+', choices=('light', 'medium'),
                         help='Workload tiers for compare; also supported by Cocos matrix (default: both)')
     parser.add_argument('--compare-replay', action='store_true',
-                        help='Native compare: baseline, SDK Replay off and SDK Replay on per tier/repetition')
+                        help='Native/Cocos compare: baseline, SDK Replay off and SDK Replay on per tier/repetition')
     parser.add_argument('--scenario', choices=('baseline', 'sdk_light', 'sdk_medium'),
                         help='Workload for single mode')
     parser.add_argument('--duration-seconds', '--seconds', dest='seconds', type=int,
@@ -108,9 +115,9 @@ def normalize(parser, args):
         parser.error('--run-id requires --mode recover-uploads')
     if args.suite and args.mode != 'matrix':
         parser.error('--suite requires --mode matrix')
-    if args.compare_replay and (args.mode != 'compare' or args.framework != 'native'
+    if args.compare_replay and (args.mode != 'compare' or args.framework not in ('native', 'cocos')
                                or args.fresh_install or getattr(args, 'preflight', False)):
-        parser.error('--compare-replay requires native compare with preserved storage, without preflight')
+        parser.error('--compare-replay requires native or Cocos compare with preserved storage, without preflight')
     if args.tiers:
         if args.mode not in ('compare', 'matrix'):
             parser.error('--tiers requires --mode compare or Cocos matrix')

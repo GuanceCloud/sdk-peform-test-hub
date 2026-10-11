@@ -1361,7 +1361,7 @@ def main(argv=None):
         "correctness": [log_signal_html,
                         f'<h3>{html.escape(local_text(lang, "Upload boundary", "上传边界"))}</h3>',
                         f'<pre>{html.escape(json.dumps(summary.get("upload_completion", {"status": summary.get("delivery_status", "unknown"), "reason": "No whole-round receipt recorded"}), ensure_ascii=False, indent=2))}</pre>'],
-        "evidence": [f'<details><summary>Measurement contract / 指标口径</summary><pre>{html.escape(json.dumps(measurement, ensure_ascii=False, indent=2))}</pre></details>',
+        "evidence": [f'<details><summary>{html.escape(local_text(lang, "Measurement contract", "指标口径"))}</summary><pre>{html.escape(json.dumps(measurement, ensure_ascii=False, indent=2))}</pre></details>',
                      f'<h3>{html.escape(tr(lang, "raw_tables"))}</h3>',
                      f'<h4>{html.escape(tr(lang, "stress_raw_rows"))}</h4>',
                      scroll_table([tr(lang, "scenario"), tr(lang, "phase"), tr(lang, "metric"), tr(lang, "value"), tr(lang, "logs"), tr(lang, "rum_actions"), tr(lang, "rum_resources"), tr(lang, "rum_errors"), tr(lang, "errors"), tr(lang, "actual_per_s"), tr(lang, "p95_ns"), tr(lang, "p99_ns")], stress_rows, lang),

@@ -5,6 +5,10 @@
 - (void)ft_connectWindowScene:(UIWindowScene *)scene;
 @end
 
+@interface FTPerfHost : NSObject
++ (void)refreshTestScreenAwake;
+@end
+
 /** One UIKit scene owns the existing Creator window and C++ engine lifecycle. */
 @interface FTPerfSceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(nonatomic, strong) UIWindow *window;
@@ -20,18 +24,23 @@
 }
 
 - (void)sceneWillResignActive:(UIScene *)scene {
+    NSLog(@"FTPerfScene lifecycle: willResignActive");
     if (self.window) [UIApplication.sharedApplication.delegate applicationWillResignActive:UIApplication.sharedApplication];
 }
 
 - (void)sceneDidBecomeActive:(UIScene *)scene {
+    NSLog(@"FTPerfScene lifecycle: didBecomeActive");
     if (self.window) [UIApplication.sharedApplication.delegate applicationDidBecomeActive:UIApplication.sharedApplication];
+    [FTPerfHost refreshTestScreenAwake];
 }
 
 - (void)sceneDidEnterBackground:(UIScene *)scene {
+    NSLog(@"FTPerfScene lifecycle: didEnterBackground");
     if (self.window) [UIApplication.sharedApplication.delegate applicationDidEnterBackground:UIApplication.sharedApplication];
 }
 
 - (void)sceneWillEnterForeground:(UIScene *)scene {
+    NSLog(@"FTPerfScene lifecycle: willEnterForeground");
     if (self.window) [UIApplication.sharedApplication.delegate applicationWillEnterForeground:UIApplication.sharedApplication];
 }
 @end

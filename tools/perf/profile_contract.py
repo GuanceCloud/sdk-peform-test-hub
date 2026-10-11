@@ -99,10 +99,12 @@ def validate_capability(args):
         raise ValueError('Unsupported suite; choose ' + ', '.join(capability['suites']))
     if args.fresh_install and not capability['fresh_install']:
         raise ValueError('Fresh installation is unavailable: SDK upload preservation is unverified')
-    if getattr(args, 'compare_replay', False) and (
-            registry['sdk'].get('replay') is not True
-            or registry['sdk'].get('independent_module_switches') is not True):
-        raise ValueError('Replay comparison requires independently switchable Replay capability')
+    if getattr(args, 'compare_replay', False):
+        if registry['sdk'].get('replay') is not True:
+            raise ValueError('Replay comparison requires Replay capability')
+        # Cocos compares complete SDK configurations through its existing adapter.
+        if project != 'cocos' and registry['sdk'].get('independent_module_switches') is not True:
+            raise ValueError('Replay comparison requires independently switchable Replay capability')
     preserved_execution = (project == 'android' and args.mode in ('compare', 'matrix')
                            or project == 'ios' and args.mode == 'compare') and not args.fresh_install
     if (project in ('ios', 'android') and args.mode in ('compare', 'matrix') and not args.plan_only and not preserved_execution
@@ -316,8 +318,11 @@ def resolve_profile(args):
         else 'profile' if 'pending_upload_policy' in supplied else 'shared_default')
     resolved['pending_upload_policy'] = args.pending_upload_policy = policy
     legacy = legacy_from_canonical(resolved)
-    if getattr(args, 'compare_replay', False) and legacy['modules']['rum'] is not True:
-        raise ValueError('Replay comparison requires RUM enabled in the selected profile')
+    if getattr(args, 'compare_replay', False):
+        rum_enabled = (legacy['sdk_config']['rum']['sampleRate'] > 0 if project == 'cocos'
+                       else legacy['modules']['rum'] is True)
+        if not rum_enabled:
+            raise ValueError('Replay comparison requires RUM enabled in the selected profile')
     if project == 'android':
         validate_android_legacy(legacy)
     else:

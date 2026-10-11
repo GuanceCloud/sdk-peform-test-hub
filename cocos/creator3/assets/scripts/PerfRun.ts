@@ -61,6 +61,7 @@ export class PerfRun {
   private trafficStart: Row | null = null;
   private uploadCompletion: Row | null = null;
   private monitorFinishing = false;
+  private stopReason?: string;
   private runsInProcess = 0;
   constructor(private readonly notify: (message: string) => void,
               private readonly completed: (status: RunStatus, runID?: string) => void = () => {}) {}
@@ -105,7 +106,7 @@ export class PerfRun {
     this.resetCounters(); this.frameTimes = []; this.replayCounters = {}; this.resourceRows = []; this.drainStarted = undefined; this.diagnosticSeen = false; this.replayBytesKnown = true; this.replaySegmentBytesKnown = true;
     this.running = true; this.stopping = false; this.sequence = 0; this.generation++; this.finalStress = {};
     this.requests.clear(); this.scheduler = undefined; this.engineWindow = {}; this.engineDurations = new DurationHistogram();
-    this.trafficStart = null; this.uploadCompletion = null; this.monitorFinishing = false;
+    this.trafficStart = null; this.uploadCompletion = null; this.monitorFinishing = false; this.stopReason = undefined;
     const sdkConfig = JSON.parse(JSON.stringify(p.sdk_config)) as PerfProfile['sdk_config'];
     if (!replayEnabled) delete sdkConfig.replay;
     this.activeReplay = scenario !== 'baseline' && !!sdkConfig.replay;
@@ -478,8 +479,9 @@ export class PerfRun {
     if (event.type === 'segment_encoded') { if (typeof event.byteSize === 'number' && Number.isFinite(event.byteSize) && event.byteSize >= 0) increment('segment_payload_bytes', event.byteSize); else this.replaySegmentBytesKnown = false; }
     if (event.type === 'capture_skipped') increment(`skip_${String(event.reason)}`);
   }
-  stop(status: RunStatus = 'stopped'): void {
+  stop(status: RunStatus = 'stopped', reason?: string): void {
     if (!this.running || this.stopping) return;
+    this.stopReason = reason;
     this.stopping = true; this.scheduler?.close();
     if (status !== 'completed') for (const cancel of [...this.requests.values()]) {
       try { cancel(); } catch { /* The one-shot settle still runs in finally. */ }
@@ -543,6 +545,7 @@ export class PerfRun {
       }
       this.store?.write('resource_summary.json', { run_id: this.store.runID, scenario_summaries: { [this.scenario]: resourceSummary } });
       this.store?.write('summary.json', { run_id: this.store.runID, host_launch_id: this.hostLaunchID ?? null, status, duration_ms: performance.now()-this.started,
+        ...(this.stopReason ? { stop_reason: this.stopReason } : {}),
         workload_status: workloadStatus, workflow_status: settled ? workloadStatus : 'failed', upload_completion: this.uploadCompletion,
         measurement_status: workloadStatus === 'completed' ? 'exploratory' : 'invalid',
         delivery_status: this.scenario === 'baseline' ? 'not_required' : 'unknown', verdict: 'inconclusive',

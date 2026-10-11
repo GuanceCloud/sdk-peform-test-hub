@@ -17,7 +17,14 @@ PROCESS = 'FTPerfTestApp'
 HEADER = re.compile(r'^(\d+\.\d+) \((.*?)\) (IP6?) \(')
 
 
-def parse_packet(line):
+def process_names(executable):
+    """PKTAP may carry the full executable or its Darwin command-name prefix."""
+    if not isinstance(executable, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+', executable):
+        raise ValueError('Unsupported RVI executable name')
+    return tuple(dict.fromkeys((executable, executable[:16], executable[:15])))
+
+
+def parse_packet(line, executable=PROCESS):
     """Read only the packet's first metadata/IP-header line, never its payload."""
     match = HEADER.match(line)
     if not match:
@@ -26,7 +33,7 @@ def parse_packet(line):
         return None
     metadata, version = match[2], match[3]
     identity = re.search(r'(?:^|, )proc ([^,:]+):(\d+)(?:,|$)', metadata)
-    if not identity or identity[1] != PROCESS:
+    if not identity or identity[1] not in process_names(executable):
         raise ValueError('RVI packet has no expected process identity')
     direction = re.search(r'(?:^|, )(in|out)(?:,|$)', metadata)
     if not direction:
@@ -121,9 +128,11 @@ def network_authorization(args):
 
 
 class RviNetworkCollector:
-    def __init__(self, directory, udid, launch_id, bundle):
+    def __init__(self, directory, udid, launch_id, bundle, *, executable=PROCESS):
         self.directory = Path(directory)
         self.udid, self.launch_id, self.bundle = udid, launch_id, bundle
+        self.executable = executable
+        self.process_names = process_names(executable)
         self.pid = self.process = self.interface = None
         self.owns_interface = False
         self.error = None
@@ -154,8 +163,9 @@ class RviNetworkCollector:
             if result.returncode or not match:
                 raise RuntimeError('RVI attachment failed; verify the selected USB device and trust')
             self.interface, self.owns_interface = match[1], True
+        process_filter = ' or '.join('proc=' + name for name in self.process_names)
         self.command = prefix + [tcpdump, '-i', self.interface, '-n', '-q', '-tt', '-v',
-                                 '-k', 'NPDI', '-l', '-Q', 'proc=FTPerfTestApp', 'ip or ip6']
+                                 '-k', 'NPDI', '-l', '-Q', process_filter, 'ip or ip6']
         self.started_ms, self.started_mono = time.time_ns()/1e6, time.monotonic_ns()/1e6
         try:
             self.process = subprocess.Popen(self.command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -178,7 +188,7 @@ class RviNetworkCollector:
                         self.invalid_lines += 1
                         continue
                     try:
-                        packet = parse_packet(line)
+                        packet = parse_packet(line, self.executable)
                     except ValueError:
                         self.invalid_lines += 1
                         continue
@@ -243,6 +253,7 @@ class RviNetworkCollector:
             'byte_layer': 'ip_packet', 'interfaces': 'physical_en_pdp_ip',
             'packet_timestamp_source': 'RVI PKTAP packet timestamp', 'payload_saved': False,
             'udid': self.udid, 'launch_id': self.launch_id, 'bundle_id': self.bundle, 'pid': self.pid,
+            'executable': self.executable,
             'interface': self.interface, 'owns_interface': self.owns_interface,
             'started_ms': getattr(self, 'capture_started_ms', None), 'ended_ms': ended_ms,
             'monotonic_duration_ms': ended_mono-self.started_mono,

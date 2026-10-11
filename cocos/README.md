@@ -4,8 +4,9 @@ The [Creator 2.4.9 host](creator2/README.md) adapts this Creator 3.8.8 example u
 the same maintained workload, settlement, native collectors and shared reports.
 Build it with `tools/build.py --creator-version 2.4.9` and select an explicit
 `configs/creator2-runner-android.json` or `configs/creator2-runner-ios.json` profile.
-Creator 2 Android Release compilation and Android/iOS native export/integration
-are verified. An Android 12 ARM64 emulator baseline/Light pilot completed on
+Creator 2 Android/iOS Release compilation and native export/integration
+are verified; the iOS device app also passed local signing checks on 2026-10-11.
+An Android 12 ARM64 emulator baseline/Light pilot completed on
 2026-10-09: one matched pair, 60 measured seconds, 20 samples/s, Replay off,
 1,200 completed samples per case and a drained Light upload boundary. It used
 preserved SDK storage and a local synthetic intake; physical acceptance remains
@@ -286,6 +287,17 @@ boundary. The native bridge records PID and bundle identity for normalization.
 These process totals and SDK HTTP body bytes retain distinct scopes. Historical
 runs without this identity evidence remain unavailable for process traffic.
 
+Physical iOS runs default to the shared RVI/PKTAP tcpdump collector. Run `sudo -v`
+in the same terminal before testing and keep the USB-connected phone unlocked.
+Capture starts before launch, filters the built app's executable name (including
+Darwin command-name prefixes), binds the launched PID and covers measurement plus
+upload drain. The shared runner refreshes cached authorization throughout all
+comparison repetitions. Raw packet metadata and coverage evidence are retained in
+each run's `rvi-network/`; packet payloads are not saved. Only attributed physical
+interface IP bytes contribute to application totals, baseline deltas and bandwidth.
+`FT_PERF_IOS_NETWORK_CAPTURE=off` explicitly disables this collection. Historical
+runs without captured evidence remain N/A and must be rerun to measure traffic.
+
 Build using the existing Creator installation and one build job:
 
 ```sh
@@ -505,7 +517,13 @@ are installed API35, build tools 35.0.0 and NDK26.1.10909125. Override these wit
 `--android-compile-sdk`, `--android-build-tools` and `--android-ndk` when needed.
 `--creator`, `--node` and `--cmake` select existing executables; the builder does
 not install tools or create/start devices. Configure the Android SDK in Creator
-or through `ANDROID_HOME`.
+or through `ANDROID_HOME` (with `ANDROID_SDK_ROOT` as a fallback). Creator 3
+exports receive that SDK path and its selected `--android-ndk` directory explicitly;
+set `JAVA_HOME` to select the existing JDK for export and Gradle.
+
+Physical iOS builds rearchive the bundled ARM64 WebP objects into the build's
+`ios-compat/` evidence directory for current Xcode archive alignment requirements.
+Both Creator versions use this scoped copy; the installed engine remains unchanged.
 
 For both Creator versions, Android native integration adds `FLAG_KEEP_SCREEN_ON`
 to `AppActivity.onCreate()`, matching the native Android test host. The foreground
@@ -644,10 +662,17 @@ python3 tools/perf/run.py \
 
 `--tiers light` selects the baseline, SDK Replay-off control, and SDK Replay-on
 cases at light load. Omit it to run both light and medium tiers.
+Add `--compare-replay` to explicitly select this existing Cocos schedule. The flag
+is accepted only in compare mode with preserved storage; it does not change the
+schedule when omitted or introduce native module profiles.
 
 Use `--target device` and a signed `iphoneos` app for physical iOS. Add
 `--ios-gate <verified-ios-gate.json>` when verified acceptance evidence is
 available; exploratory runs remain ineligible for formal acceptance.
+When passing an app path through a shell variable, set it to the absolute path of
+the signed Cocos `.app` bundle and check it before launch, for example
+`test -f "$COCOS_IOS_APP/Info.plist"`. An unset variable is not an app path;
+the repository directory and the native iOS host cannot substitute for a Cocos app.
 Use `--mode single` for one case, selected by
 `--scenario baseline|sdk_light|sdk_medium`, `--replay on|off`, and an optional
 `--baseline-rate` for a baseline. Single Android/iOS simulator cases reuse the
@@ -826,8 +851,9 @@ Android Cocos UID network totals and rates use the same shared normalization of
 adjacent raw counter samples with matching intervals; counter resets, missing
 samples and gaps remain N/A.
 This is total application UID traffic, including workload and SDK traffic, not
-SDK-only traffic. iOS Cocos has no workload byte collector yet, so its network
-chart retains three explicit N/A slots. Raw run files are never rewritten.
+SDK-only traffic. Physical iOS Cocos uses PID-attributed RVI IP packet totals;
+the simulator uses PID-scoped nettop. Missing capture evidence remains N/A.
+Raw run files are never rewritten.
 The native reference reports are unchanged by Cocos comparison grouping.
 
 Cocos-specific coverage adds `node_churn`: every second, replace 10% of the
@@ -932,8 +958,9 @@ bytes. These transport bytes exclude headers and TLS/TCP overhead and do not
 prove backend ingestion.
 Android UID traffic includes the entire application's network activity; Cocos iOS
 simulator traffic uses the shared PID-scoped observer, including loopback, with
-verified run and launch identity. Physical Cocos iOS process traffic remains
-unavailable. Replay HTTP body bytes remain separate native SDK diagnostics.
+verified run and launch identity. Physical Cocos iOS uses the shared RVI/PKTAP
+collector and its IP-packet byte scope. Replay HTTP body bytes remain separate
+native SDK diagnostics.
 
 
 ## Report diagnostics and phase coverage

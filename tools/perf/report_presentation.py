@@ -254,7 +254,27 @@ def byte_field(name):
                                       or name == 'frame_byte_limit')
 
 
-def document(title, sections, lang='en', language_switch=True):
+class ReportTranslations:
+    """Keep generated HTML English and retain its localized presentation.
+
+    Whole markup fragments supplement the shared text catalog for components
+    with dynamic notes or labels. Both views render the same normalized facts.
+    """
+
+    def __init__(self, lang):
+        if lang not in ('en', 'zh'):
+            raise ValueError('Language must be en or zh')
+        self.lang = lang
+        self.fragments = {}
+
+    def html(self, render):
+        english = render('en')
+        if self.lang == 'zh' and english:
+            self.fragments[english] = render('zh')
+        return english
+
+
+def document(title, sections, lang='en', language_switch=True, *, fragment_translations=None):
     if lang not in ('en', 'zh'):
         raise ValueError('Language must be en or zh')
     translations_source = (ASSETS / 'translations.json').read_text()
@@ -264,7 +284,13 @@ def document(title, sections, lang='en', language_switch=True):
     if lang == 'zh':
         dictionary = json.loads(translations_source)
         visible_title = _translate_report_text(title, dictionary)
-        visible_content = '<div id="report-content">' + _localized_html(original_content, dictionary) + '</div>'
+        localized_content = original_content
+        # Replace complete generated components before text localization; raw
+        # evidence is HTML-escaped and cannot match their literal markup.
+        for english, localized in sorted((fragment_translations or {}).items(),
+                                         key=lambda item: len(item[0]), reverse=True):
+            localized_content = localized_content.replace(english, localized)
+        visible_content = '<div id="report-content">' + _localized_html(localized_content, dictionary) + '</div>'
         original = json.dumps({'title': title, 'content': original_content}, ensure_ascii=False).replace('<', '\\u003c')
         original_script = '<script type="application/json" id="report-original-content">' + original + '</script>'
     else:

@@ -63,6 +63,39 @@ def asset_identity(config: dict, project: Path = PROJECT) -> str:
     return digest.hexdigest()
 
 
+def sync_creator2_ios_resources(export: Path, app: Path) -> dict:
+    """Replace cached resource copies with one internally consistent export."""
+    names = ('main.js', 'project.json', 'src', 'assets', 'jsb-adapter')
+    for name in names:
+        if not (export / name).exists():
+            raise BuildError(f'Creator 2 export is missing the required iOS resource: {name}')
+    settings = re.findall(r"require\(['\"](src/settings[^'\"]*\.js)['\"]\)",
+                          (export / 'main.js').read_text())
+    if not settings or any(not (export / path).is_file() for path in settings):
+        raise BuildError('Creator 2 startup script references missing exported settings')
+    digests = {}
+    for name in names:
+        source, destination = export / name, app / name
+        if source.is_dir():
+            if destination.exists():
+                shutil.rmtree(destination)
+            shutil.copytree(source, destination)
+            files = sorted(path for path in source.rglob('*') if path.is_file())
+        else:
+            shutil.copyfile(source, destination)
+            files = [source]
+        digest = hashlib.sha256()
+        for path in files:
+            relative = path.relative_to(export)
+            contents = path.read_bytes()
+            if (app / relative).read_bytes() != contents:
+                raise BuildError(f'Creator 2 iOS resource copy differs from export: {relative}')
+            digest.update(str(relative).encode() + b'\0' + contents + b'\0')
+        digests[name] = digest.hexdigest()
+    return {'policy': 'exact_export_copy_before_signing', 'sha256': digests,
+            'settings': sorted(set(settings))}
+
+
 @contextmanager
 def project_lock(project: Path = PROJECT):
     directory = project / 'build'
@@ -180,6 +213,14 @@ class Build:
         config['debug'] = args.configuration == 'Debug'
         config['buildPath'] = f'project://build/{args.platform}'
         config['outputName'] = args.platform
+        if args.platform == 'android':
+            sdk = os.environ.get('ANDROID_HOME') or os.environ.get('ANDROID_SDK_ROOT')
+            if sdk:
+                android = config.setdefault('packages', {}).setdefault('android', {})
+                android['sdkPath'] = str(Path(sdk).expanduser())
+                android['ndkPath'] = str(Path(sdk).expanduser() / 'ndk' / args.android_ndk)
+                if os.environ.get('JAVA_HOME'):
+                    android['javaHome'] = os.environ['JAVA_HOME']
         config_path = self.output / 'creator-build.json'
         atomic_json(config_path, config)
         fingerprint = asset_identity(config)
@@ -312,6 +353,8 @@ class Build:
         pod_command = ([pod, 'update', 'GuanceSDK', 'FTCocosBridge', 'FTCocosReplayBridge', '--no-repo-update']
                        if (project / 'Podfile.lock').is_file() else [pod, 'install'])
         self.run('ios-pods', pod_command, project)
+        if args.target == 'device':
+            self.prepare_ios_webp(project)
         self.run('ios-build', [xcodebuild, '-workspace', str(project / 'FTPerfCocos.xcworkspace'),
                  '-scheme', 'FTPerfCocos-mobile', '-configuration', args.configuration, '-sdk', sdk,
                  '-destination', destination, '-jobs', str(args.jobs), '-derivedDataPath', str(derived),
@@ -319,6 +362,60 @@ class Build:
                  'CLANG_CXX_LANGUAGE_STANDARD=c++17', 'build'], project)
         self.manifest['signing'] = 'disabled; physical-device installation requires local signing'
         return derived / f'Build/Products/{args.configuration}-{sdk}/FTPerfCocos-mobile.app'
+
+
+    def prepare_ios_webp(self, native):
+        """Rearchive legacy ARM64 objects without modifying the installed engine."""
+        from creator2_native import cocoapods_ruby
+        creator = Path(require_tool(self.args.creator, f'Creator {self.args.creator_version}'))
+        legacy = self.args.creator_version == '2.4.9'
+        source = creator.parents[1] / ('Resources/cocos2d-x/external/ios/libs/libwebp.a' if legacy else
+                                      'Resources/resources/3d/engine/native/external/ios/libs/libwebp.a')
+        project_name = 'FTPerfCocos249' if legacy else 'FTPerfCocos'
+        compatibility = self.output / 'ios-compat'
+        objects = compatibility / 'webp-objects'
+        objects.mkdir(parents=True)
+        thin = compatibility / 'libwebp-original-arm64.a'
+        archive = compatibility / 'libwebp.a'
+        xcrun = require_tool('xcrun', 'Xcode tools')
+        self.run('ios-webp-thin', [xcrun, 'lipo', '-thin', 'arm64', str(source), '-output', str(thin)], native)
+        members = subprocess.check_output([xcrun, 'ar', '-t', str(thin)], text=True).splitlines()
+        members = [name for name in members if not name.startswith('__.SYMDEF')]
+        if not members or len(set(members)) != len(members) or any(
+                Path(name).name != name or not name.endswith('.o') for name in members):
+            raise BuildError('Unexpected ARM64 WebP archive members')
+        self.run('ios-webp-extract', [xcrun, 'ar', '-x', str(thin)], objects)
+        extracted = [path.name for path in objects.iterdir() if not path.name.startswith('__.SYMDEF')]
+        if sorted(extracted) != sorted(members):
+            raise BuildError('WebP extraction did not preserve every object')
+        self.run('ios-webp-repack', [xcrun, 'libtool', '-static', '-o', str(archive),
+                 *[str(objects / name) for name in members]], native)
+        repacked = subprocess.check_output([xcrun, 'ar', '-t', str(archive)], text=True).splitlines()
+        if sorted(name for name in repacked if not name.startswith('__.SYMDEF')) != sorted(members):
+            raise BuildError('WebP repacking did not preserve every object')
+        ruby, environment = cocoapods_ruby()
+        script = '''require 'xcodeproj'
+project = Xcodeproj::Project.open(ARGV.fetch(0))
+target = project.targets.find { |t| t.respond_to?(:product_type) && t.product_type == 'com.apple.product-type.application' && t.name.end_with?('-mobile') }
+raise 'Cocos iOS app target missing' unless target
+target.build_configurations.each do |config|
+  paths = Array(config.build_settings['LIBRARY_SEARCH_PATHS'] || ['$(inherited)'])
+  paths.reject! { |path| path.end_with?('/ios-compat') }
+  config.build_settings['LIBRARY_SEARCH_PATHS'] = [ARGV.fetch(1), *paths]
+  flags = config.build_settings['OTHER_LDFLAGS']
+  if flags.is_a?(Array)
+    config.build_settings['OTHER_LDFLAGS'] = flags.map { |flag| flag.end_with?('/libwebp.a') ? File.join(ARGV.fetch(1), 'libwebp.a') : flag }
+  end
+end
+project.save
+'''
+        self.run('ios-webp-search-path', [ruby, '-e', script,
+                 str(native / (project_name + '.xcodeproj')), str(compatibility)], native, env=environment)
+        self.manifest['ios_webp_compatibility'] = {
+            'architecture': 'arm64', 'object_count': len(members), 'source': str(source),
+            'source_sha256': hashlib.sha256(source.read_bytes()).hexdigest(),
+            'archive': str(archive), 'archive_sha256': hashlib.sha256(archive.read_bytes()).hexdigest()}
+        self.save()
 
 
 class Creator2Build(Build):
@@ -514,6 +611,8 @@ module.exports = { load() {
         args = self.args
         pod = require_tool('pod', 'CocoaPods')
         self.run('ios-pods', [pod, 'install'], native)
+        if args.target == 'device':
+            self.prepare_ios_webp(native)
         sdk = 'iphonesimulator' if args.target == 'simulator' else 'iphoneos'
         destination = 'generic/platform=iOS Simulator' if args.target == 'simulator' else 'generic/platform=iOS'
         derived = self.project / 'build' / f'{args.target}-derived'
@@ -522,7 +621,11 @@ module.exports = { load() {
                  '-destination', destination, '-jobs', str(args.jobs), '-derivedDataPath', str(derived),
                  'CODE_SIGNING_ALLOWED=NO', 'IPHONEOS_DEPLOYMENT_TARGET=15.0', 'build'], native)
         self.manifest['signing'] = 'disabled; physical-device installation requires local signing'
-        return derived / f'Build/Products/{args.configuration}-{sdk}/FTPerfCocos249-mobile.app'
+        app = derived / f'Build/Products/{args.configuration}-{sdk}/FTPerfCocos249-mobile.app'
+        self.manifest['ios_resource_export'] = sync_creator2_ios_resources(native.parents[2], app)
+        self.save()
+        return app
+
 
 
 def parse_args(argv=None):

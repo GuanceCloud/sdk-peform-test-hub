@@ -1,5 +1,6 @@
 """Same-device Cocos scheduling using synthetic artifacts, never a device."""
 from contextlib import nullcontext, redirect_stdout
+import argparse
 import io
 import json
 import unittest
@@ -8,6 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from preserved_compare import cocos_cases, execute_compare
+from profile_contract import resolve_profile
+from runner_cli import add_common_arguments, normalize
 import test_matrix_report
 import test_ios_upload_boundary
 from upload_settlement import require_settled_upload
@@ -48,9 +51,10 @@ class CocosCompareTests(unittest.TestCase):
         print(json.dumps({'run_dir': str(directory)}))
         return 0
 
-    def execute(self, tiers=None):
+    def execute(self, tiers=None, compare_replay=False, resolution=None):
         args = SimpleNamespace(fresh_install=False, device='existing-device', platform='ios',
-                               framework='cocos', target='simulator', output=self.output, tiers=tiers)
+                               framework='cocos', target='simulator', output=self.output, tiers=tiers,
+                               compare_replay=compare_replay, resolution=resolution)
         with redirect_stdout(io.StringIO()), patch('sys.stderr', new_callable=io.StringIO):
             return execute_compare(args, self.profile, self.case, lambda path: nullcontext({}), cocos_cases)
 
@@ -73,6 +77,38 @@ class CocosCompareTests(unittest.TestCase):
                          [('baseline', False), ('sdk_light', False), ('sdk_light', True)])
         self.assertEqual(matrix['cases'][2]['baseline_run_id'], matrix['cases'][0]['run_id'])
         self.assertEqual(matrix['cases'][2]['replay_control_run_id'], matrix['cases'][1]['run_id'])
+
+    def test_explicit_replay_comparison_uses_cocos_schedule_and_profile(self):
+        parser = argparse.ArgumentParser()
+        add_common_arguments(parser)
+        args = normalize(parser, parser.parse_args([
+            '--platform', 'ios', '--framework', 'cocos', '--target', 'device',
+            '--mode', 'compare', '--compare-replay', '--tiers', 'light', '--repetitions', '1',
+            '--profile', str(Path(__file__).resolve().parents[2] / 'cocos/configs/creator2-runner-ios.json')]))
+        self.profile, args.resolution = resolve_profile(args)
+        self.profile['workload']['cooldown_seconds'] = 0
+        self.assertEqual(self.profile['creator_version'], '2.4.9')
+        self.assertTrue(args.resolution['invocation']['compare_replay'])
+        self.assertEqual(self.execute(['light'], compare_replay=True, resolution=args.resolution), 0)
+        self.assertEqual([(s, r, replay) for s, r, replay, _ in self.calls], [
+            ('baseline', 20, False), ('sdk_light', 20, False), ('sdk_light', 20, True)])
+        self.assertEqual(self.calls[2][3]['FT_PERF_BASELINE_RUN_ID'], 'case-0')
+        self.assertEqual(self.calls[2][3]['FT_PERF_REPLAY_CONTROL_RUN_ID'], 'case-1')
+        self.assertEqual(json.loads((self.output / 'profiles/core.json').read_text()), self.profile)
+
+    def test_explicit_replay_comparison_rejects_zero_rum_sampling_before_execution(self):
+        path = self.fixture.root / 'rum-off.json'
+        path.write_text(json.dumps({'schema_version': 2, 'platform': 'ios', 'framework': 'cocos',
+            'extensions': {'cocos': {'creator_version': '2.4.9', 'sdk_config': {
+                'rum': {'sampleRate': 0}, 'replay': {'sampleRate': 0}}}}}))
+        parser = argparse.ArgumentParser()
+        add_common_arguments(parser)
+        args = normalize(parser, parser.parse_args([
+            '--platform', 'ios', '--framework', 'cocos', '--target', 'device',
+            '--mode', 'compare', '--compare-replay', '--profile', str(path)]))
+        with self.assertRaisesRegex(ValueError, 'requires RUM enabled'):
+            resolve_profile(args)
+        self.assertEqual(self.calls, [])
 
     def test_pending_upload_retains_measurement_and_stops_before_next_case(self):
         self.pending = 1
@@ -105,6 +141,26 @@ class CocosCompareTests(unittest.TestCase):
         self.assertFalse((self.output / 'matrix_summary.json').exists())
         self.assertFalse((self.output / 'matrix_report.html').exists())
         self.assertEqual(json.loads((self.output / 'matrix.json').read_text())['cases'][0]['status'], 'failed')
+
+    def test_background_stop_explains_invalid_case_and_does_not_start_next_case(self):
+        original = self.case
+        def stopped(args, profile, source_environment):
+            capture = io.StringIO()
+            with redirect_stdout(capture):
+                code = original(args, profile, source_environment)
+            result = json.loads(capture.getvalue())
+            path = Path(result['run_dir']) / 'summary.json'
+            summary = json.loads(path.read_text())
+            summary.update(status='stopped', workload_status='stopped', stop_reason='background')
+            path.write_text(json.dumps(summary))
+            print(json.dumps(result))
+            return code
+        with patch.object(self, 'case', side_effect=stopped):
+            self.assertEqual(self.execute(['light']), 1)
+        self.assertEqual(len(self.calls), 1)
+        matrix = json.loads((self.output / 'matrix.json').read_text())
+        self.assertIn('host stop_reason=background', matrix['cases'][0]['reason'])
+        self.assertIn('foreground', matrix['cases'][0]['reason'])
 
 
 if __name__ == '__main__': unittest.main()

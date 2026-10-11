@@ -41,6 +41,21 @@ class FakeDevice:
 class DeviceRunnerTests(unittest.TestCase):
     def manifest(self):return {'launch_id':LAUNCH,'device_id':DEVICE,'bundle_id':runner.BUNDLE,'phase':'launched'}
 
+    def test_locked_launch_reports_action_without_private_error_or_environment(self):
+        for reason,expected in [('Locked','iOS device is locked'),('Other','Device command failed')]:
+            def fail(command, **kwargs):
+                path=Path(command[command.index('--json-output')+1])
+                path.write_text(json.dumps({'info':{'environment':{'TOKEN':'SECRET'}},
+                    'error':{'userInfo':{'NSUnderlyingError':{'error':{'userInfo':{
+                        'BSErrorCodeDescription':{'string':reason},
+                        'NSLocalizedFailureReason':{'string':'private endpoint SECRET'}}}}}}}))
+                return argparse.Namespace(returncode=1)
+            with self.subTest(reason=reason),patch.object(runner.subprocess,'run',side_effect=fail):
+                with self.assertRaisesRegex(runner.DeviceError,expected) as failure:
+                    runner.CoreDevice().call('device','process','launch')
+                self.assertNotIn('SECRET',str(failure.exception))
+                self.assertNotIn('private endpoint',str(failure.exception))
+
     def test_secrets_only_enter_child_environment_without_inherited_injection(self):
         source={'PATH':'/usr/bin','FT_PERF_CLIENT_TOKEN':'SECRET','DEVICECTL_CHILD_BAD':'NO','SIMCTL_CHILD_FT_PERF_HTTP_URL':'NO','FT_PERF_LAUNCH_ID':'stale','FT_PERF_UNKNOWN':'NO'}
         env=runner.launch_environment(source,LAUNCH,True)
@@ -66,6 +81,12 @@ class DeviceRunnerTests(unittest.TestCase):
             'connection':{'state':'connected','pairingState':'paired','transportType':'wired'}}}
         result=runner.select_device({'devices':[device]},DEVICE)
         self.assertEqual(device_identity(result),udid)
+        self.assertEqual(runner.select_device({'devices':[device]},udid)['identifier'],DEVICE)
+        legacy={'identifier':DEVICE,'hardwareProperties':{'platform':'iOS','udid':udid},
+                'connectionProperties':{'tunnelState':'connected','transportType':'wired'}}
+        self.assertEqual(runner.select_device({'devices':[legacy]},udid)['identifier'],DEVICE)
+        with self.assertRaises(runner.DeviceError):
+            runner.select_device({'devices':[device,legacy]},udid)
         self.assertNotIn('hardwareProperties',device)
 
     def test_current_properties_override_stale_deprecated_connection(self):

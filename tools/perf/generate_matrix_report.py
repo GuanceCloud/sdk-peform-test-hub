@@ -18,7 +18,7 @@ from generate_report import (METRICS, comparison, display, load_run, numeric,
                              read_json, redact, summarize_frames, summarize_resources, summarize_resource_phases, table)
 
 from report_presentation import (assessment_card, bars, cards, chart_grid, document,
-                                 comparison_timelines, resource_charts, stress_charts)
+                                 comparison_timelines, resource_charts, stress_charts, ReportTranslations)
 from ios_report_presentation import SCENARIOS, CHARTS as IOS_CHARTS, chart as ios_chart, align_samples, grid as ios_grid, scenario_rows
 from cocos_report_presentation import configuration_panels as cocos_panels, frame_specs, render_specs, frame_comparison_timelines
 
@@ -960,6 +960,7 @@ def render(summary, paths=(), lang="en"):
 
 
 def _render(summary, paths=(), lang="en"):
+    localization = ReportTranslations(lang)
     if not summary['runs']:
         raise ValueError('No completed runs with usable measurements')
     # Only accepted run identities can supply presentation evidence. Raw samples
@@ -1043,20 +1044,21 @@ def _render(summary, paths=(), lang="en"):
             traffic_labels[identifier] = base_label + (f' [r{repetition}]' if len(run_ids) > 1 else '')
     completed_traffic = [item for item in summary.get('sdk_traffic', []) if item['run_id'] in accepted]
     traffic_pairs = {row['run_id']: row['pair'] for row in summary['runs']}
-    traffic_chart = sdk_traffic_matrix_report(completed_traffic,
-                                              lang, summary.get('traffic_case_order'), part='chart',
+    traffic_chart = localization.html(lambda language: sdk_traffic_matrix_report(completed_traffic,
+                                              language, summary.get('traffic_case_order'), part='chart',
                                               case_labels=traffic_labels, baseline_pairs=traffic_pairs,
-                                              repetition_groups=traffic_repetition_groups(summary['groups'],chart_groups))
-    traffic_summary = sdk_traffic_matrix_report(completed_traffic,
-                                              lang, summary.get('traffic_case_order'), part='table',
+                                              repetition_groups=traffic_repetition_groups(summary['groups'],chart_groups)))
+    traffic_summary = localization.html(lambda language: sdk_traffic_matrix_report(completed_traffic,
+                                              language, summary.get('traffic_case_order'), part='table',
                                               case_labels=traffic_labels, baseline_pairs=traffic_pairs,
-                                              repetition_groups=traffic_repetition_groups(summary['groups'],chart_groups))
-    traffic_table = sdk_traffic_matrix_report(completed_traffic,
-                                              lang, summary.get('traffic_case_order'), part='table',
-                                              case_labels=traffic_labels, baseline_pairs=traffic_pairs)
+                                              repetition_groups=traffic_repetition_groups(summary['groups'],chart_groups)))
+    traffic_table = localization.html(lambda language: sdk_traffic_matrix_report(completed_traffic,
+                                              language, summary.get('traffic_case_order'), part='table',
+                                              case_labels=traffic_labels, baseline_pairs=traffic_pairs).replace(
+                                                  'id="sdk-traffic-matrix-evidence"', 'id="sdk-traffic-matrix-per-run"'))
     groups['evidence'].append(evidence_details('evidence-traffic', 'Total traffic and bandwidth values',
         traffic_summary + '<details><summary>Per-run traffic values</summary>'
-        + traffic_table.replace('id="sdk-traffic-matrix-evidence"', 'id="sdk-traffic-matrix-per-run"') + '</details>'))
+        + traffic_table + '</details>'))
     groups['evidence'].append(evidence_details('evidence-phases', 'Resource costs by phase',
         '<p class="muted">' + PHASE_NOTE + '</p>' + table(phase_resource_rows(summary['runs']), PHASE_COLUMNS)
         + '<h4>CPU peak window evidence</h4>' + table(cpu_peak_rows(summary['runs']), CPU_PEAK_COLUMNS)))
@@ -1166,10 +1168,13 @@ def _render(summary, paths=(), lang="en"):
     sections = groups['correctness']
     sections.append(browsing_budget_table(overview_rows))
     for item in completed_traffic:
-        notes = evidence_presentation({'upload_settlement': item.get('upload_settlement')}, lang)['notes']
-        if notes:
+        def settlement_notes(language):
+            notes = evidence_presentation({'upload_settlement': item.get('upload_settlement')}, language)['notes']
+            return ''.join('<p class="data-note">' + display(note) + '</p>' for note in notes)
+        notes_html = localization.html(settlement_notes)
+        if notes_html:
             sections.append('<h4>' + display(traffic_labels.get(item['run_id'], item['run_id'])) + '</h4>')
-            sections.extend('<p class="data-note">' + display(note) + '</p>' for note in notes)
+            sections.append(notes_html)
     sections += ['<h3>Per-run status dimensions</h3>',
                  '<p class="data-note">' + UPLOAD_ACCEPTANCE_NOTE + '</p>', table([
         {'run_id': row['run_id'], 'workflow_status': row.get('workflow_status'),
@@ -1275,14 +1280,17 @@ def _render(summary, paths=(), lang="en"):
                  stress_evidence_table(stress), '</details>',
                  '<h3 id="json">Raw JSON</h3>', '<p><a href="matrix_summary.json">Download complete report data</a></p>',
                  '<details><summary>Run configuration and environment</summary><pre>' + display([data['run'] for data in evidence.values()]) + '</pre></details>']
-    for key, blocks in review_html(summary.get('review_context'), lang).items():
-        groups[key].extend(blocks)
+    for key, blocks in review_html(summary.get('review_context'), 'en').items():
+        if blocks:
+            groups[key].append(localization.html(lambda language: '\n'.join(
+                review_html(summary.get('review_context'), language)[key])))
     navigation = '<nav class="report-nav" aria-label="Report sections">' + ''.join(
         f'<a href="#section-{key}"><span class="nav-number">{index:02}</span><span>{display(en)}</span></a>'
         for index, (key, en, _) in enumerate(SECTIONS, 1)) + '</nav>'
     return document('SDK Performance Report', ['<div class="matrix-report"><header class="report-header"><h1>SDK Performance Report</h1>'
         '<p class="muted">Repeated-run comparison</p></header>', navigation,
-        *assemble_sections(groups), '</div>'], lang=lang)
+        *assemble_sections(groups), '</div>'], lang=lang,
+        fragment_translations=localization.fragments)
 
 
 

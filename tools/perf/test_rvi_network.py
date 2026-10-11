@@ -12,12 +12,48 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'ios/tools'))
 from rvi_network import (parse_packet, export_capture, device_identity, RviNetworkCollector,
-                         SudoAuthorization, network_authorization)
+                         SudoAuthorization, network_authorization, process_names)
 from rvi_network_evidence import load_rvi_network,rvi_network_window
 from sdk_traffic import load_sdk_traffic,matrix_traffic_presentation
 
 
 class RviTests(unittest.TestCase):
+    def test_cocos_executable_prefixes_preserve_pid_and_reject_unrelated_packets(self):
+        executable = 'FTPerfCocos249-mobile'
+        for name in process_names(executable):
+            line = f'1.250000 (en0, proc {name}:42, out) IP (ttl 64, proto TCP (6), length 64)\n'
+            self.assertEqual(parse_packet(line, executable)['pid'], 42)
+            with self.assertRaises(ValueError):
+                parse_packet(line)
+        for executable in ('', 'app or pid=123', 'app/name', None):
+            with self.assertRaises(ValueError):
+                RviNetworkCollector('/unused', 'udid', 'launch', 'bundle', executable=executable)
+
+    def test_cocos_capture_enters_shared_report_with_native_identity_and_phase_digests(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); run, events = self.fixture(root)
+            run.update(platform='cocos', native_platform='ios', package='com.ft.perftest.cocos')
+            (root / 'run.json').write_text(json.dumps(run))
+            source = root / 'capture'; path = source / 'metadata.json'
+            meta = json.loads(path.read_text())
+            meta.update(bundle_id=run['package'], executable='FTPerfCocos249-mobile')
+            path.write_text(json.dumps(meta))
+            packet_path = source / 'packets.jsonl'
+            packet_path.write_text(packet_path.read_text().replace('FTPerfTestApp', 'FTPerfCocos249-m'))
+            import shutil
+            shutil.rmtree(root / 'rvi-network')
+            export_capture(source, root, run)
+            self.assertNotIn('error', load_rvi_network(root, run))
+            model = load_sdk_traffic(root, events)
+            group = next(g for g in model['scenario_totals'] if g['case_id'])
+            metric = group['metrics']['network_total']
+            self.assertEqual((metric['value'], metric['status'], metric['collector']),
+                             (1064, 'complete', 'ios_rvi_pktap_v1'))
+            meta_path = root / 'rvi-network/metadata.json'
+            meta = json.loads(meta_path.read_text()); meta['executable'] = 'OtherApp'
+            meta_path.write_text(json.dumps(meta))
+            self.assertIn('error', load_rvi_network(root, run))
+
     def test_refresh_keeps_cached_authorization_across_ten_simulated_minutes_and_stops(self):
         # A new capture would fail after five minutes without refresh. Advance
         # logical time per refresh so this regression needs no real long run.
@@ -128,6 +164,21 @@ class RviTests(unittest.TestCase):
             self.assertEqual(m['value'],1264);self.assertEqual(m['coverage_ms'],4000)
             e['packets']=[];m,r=rvi_network_window(e,events,'sdk_light','case')
             self.assertEqual((m['value'],m['status'],r['avg'],r['max']),(0,'complete',0,0))
+
+    def test_cocos_drain_diagnostic_boundary_requires_one_valid_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);run,events=self.fixture(root)
+            evidence=load_rvi_network(root,run)
+            events[-1].update(phase='diagnostics_window',sdk_traffic_window={
+                'start':{'elapsed_realtime_ms':4000},'end':{'elapsed_realtime_ms':5000}})
+            metric,_=rvi_network_window(evidence,events,'sdk_light','case',traffic_phase='measured_and_drain')
+            self.assertEqual((metric['value'],metric['status'],metric['coverage_ms']),(1264,'complete',4000))
+            for invalid in ({}, {'start':{'elapsed_realtime_ms':5000},'end':{'elapsed_realtime_ms':4000}}):
+                wrong=copy.deepcopy(events);wrong[-1]['sdk_traffic_window']=invalid
+                metric,_=rvi_network_window(evidence,wrong,'sdk_light','case',traffic_phase='measured_and_drain')
+                self.assertIsNone(metric['value'])
+            metric,_=rvi_network_window(evidence,events+[events[-1]],'sdk_light','case',traffic_phase='measured_and_drain')
+            self.assertIsNone(metric['value'])
 
     def test_identity_digest_and_clock_tampering_fail_closed(self):
         with tempfile.TemporaryDirectory() as tmp:

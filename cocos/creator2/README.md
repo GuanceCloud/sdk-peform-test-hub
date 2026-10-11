@@ -27,18 +27,18 @@ build products are ignored output.
 | Scenes | `Performance.fire`, `Gameplay.fire`; shared controller UUID | Scene-reference tests |
 | UI geometry | `cc.Node.setContentSize` and `convertToNodeSpaceAR` | Engine declaration typecheck and adapter tests |
 | FPS | `cc.game.setFrameRate/getFrameRate` | Adapter tests; measured callbacks retain their actual source |
-| Native reflection | `jsb.reflection` to the shared host bridge | Android ARM64 baseline/light runtime pilot; iOS runtime pending |
+| Native reflection | `jsb.reflection` to the shared host bridge | Android ARM64 and iOS physical legacy Light runtime pilots |
 | Android activity | `Cocos2dxActivity`; existing runner activity alias | Idempotent generated-project integration test |
-| iOS project | `proj.ios_mac`; shared Objective-C collectors and CocoaPods pins | Native export/integration verified; app compilation pending |
-| Reports | Existing shared single-run/matrix HTML and Word generators | Creator 2 synthetic model/section fixtures; physical measurements pending |
+| iOS project | `proj.ios_mac`; shared Objective-C collectors and CocoaPods pins | Release compilation, local signing and physical legacy Light three-case pilot verified |
+| Reports | Existing shared single-run/matrix HTML and Word generators | Synthetic model/section fixtures and exploratory iOS legacy Light report; formal acceptance pending |
 
-Status is **implemented, with Android Release compilation and Android/iOS native
+Status is **implemented, with Android/iOS Release compilation and native
 export/integration verified**.
 TypeScript checks and deterministic execution tests do not establish native
 runtime correctness or physical-device performance acceptance. Creator 2.4.9
 successfully exported both scenes and scripts to web, Android and iOS JSB outputs,
-then installed the pinned SDK bridge and shared native collectors. App compilation
-and device measurements remain separate checks. Retain build logs under
+then installed the pinned SDK bridge and shared native collectors. Device runtime
+and measurements remain separate checks. Retain build logs under
 `perf-results/cocos/`; never use a partially built directory as a runnable app.
 
 The Creator 2 CLI needs `platform=android` or `platform=ios` explicitly alongside
@@ -146,6 +146,43 @@ compatibility of the legacy engine remains unverified. There is no claim that
 the Creator 3 ARM64 simulator build establishes Creator 2 support. Integration
 reuses the CocoaPods Ruby interpreter and its gem environment, including the
 private runtime in Homebrew's launcher.
+Physical-device builds rearchive the installed engine's legacy ARM64 WebP objects
+under the build result's `ios-compat/` directory before linking. This preserves all
+objects while satisfying modern Xcode archive alignment requirements; the installed
+engine remains unchanged. The build manifest records both archive hashes and the
+object count. This does not establish simulator compatibility.
+Before signing, the build refreshes `main.js`, `project.json`, `src/`, `assets/`
+and `jsb-adapter/` from the same Creator export and verifies byte equality. Xcode
+incremental resource copies can otherwise leave an old entry script referring to
+a removed, content-hashed settings file, producing a black screen. The build
+manifest records the copied resource hashes and referenced settings files.
+
+The generated iOS project adopts a single UIKit scene. The adapter moves window
+creation and C++ engine startup from `AppController`'s application launch callback
+to the scene connection, and reuses the shared scene delegate to forward active
+and background transitions. Repeated integration and Creator reexports preserve
+this adaptation. This is required for apps built with the iOS 27 SDK: an unadapted
+Creator 2 project fails during UIKit startup with
+`UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`, before any test
+export. See [Apple's scene lifecycle migration guide](https://developer.apple.com/documentation/uikit/transitioning-to-the-uikit-scene-based-life-cycle).
+
+On 2026-10-11, the physical-device Release app compiled with Xcode 27.0 after
+this archive adaptation. A retained copy passed strict code-signature verification
+using an existing development certificate and a wildcard provisioning profile
+authorizing the connected iPhone. The unsigned build and signing evidence remain
+separate; no iOS workload or performance acceptance was established by that check.
+Keep the physical iPhone unlocked and awake for each host-initiated launch. A
+CoreDevice `Locked` launch rejection occurs before the case starts; the runner
+reports the required unlock action and retains existing app storage.
+The shared iOS host disables automatic screen locking when run monitoring starts,
+covering warmup, measurement and upload draining. Once monitoring finishes, it
+restores the prior idle-timer setting on the main thread. This does not unlock an
+already locked device or prevent an explicit manual lock.
+Interrupted runs retain an optional `stop_reason` in `summary.json`: `manual`,
+`background`, or `scene_destroyed` identifies the controller event that stopped
+the workload. Scene transition logs provide native lifecycle context. Completed
+cases still end their owned process after export and upload settlement; a desktop
+transition during the configured cooldown is expected.
 
 ## Shared runner
 
@@ -210,8 +247,17 @@ uploader to start another case. One measured case consumes one app process.
 `battle_3d`, dynamic resolution, shadows and postprocessing are unsupported by
 this 2D adapter. Compatibility/network modes, destructive Crash/ANR triggers,
 fresh-install automation and automatic matrix execution remain unsupported.
-Formal native runtime, Replay capture/transport, physical-device performance and
-in-app report geometry checks remain pending until complete app artifacts exist.
+Formal iOS runtime, Replay capture/transport, physical-device performance and
+in-app report geometry checks remain pending; a complete signed app alone does
+not establish these checks.
+An exploratory 2026-10-11 iPhone 17 Pro / iOS 27.0.1 pilot completed the legacy
+Light baseline, Replay-off and Replay-on cases with one repetition, 10-second
+warmup and 60-second measurement. Each case generated 1,200 measured samples;
+both SDK upload boundaries settled, and Replay-on observed 70 saved images across
+the run. The comparison batch is `device-light-replay-20261011-005858`, session
+`20261011-005858-ios-ee0d25`. This verifies the corrected startup/resource packaging
+and sustained runtime; it does not establish the scripted profile, strict physical
+performance acceptance or backend ingestion.
 Shared reports keep the eight standard sections, N/A reasons and separate
 workload achievement/evidence validity assessments.
 

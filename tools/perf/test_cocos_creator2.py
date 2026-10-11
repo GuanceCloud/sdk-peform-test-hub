@@ -25,6 +25,71 @@ class Creator2Tests(unittest.TestCase):
     def setUp(self):
         self.profile = json.loads((ROOT / 'cocos/configs/creator2-default.json').read_text())
 
+    def test_creator2_scene_adoption_moves_engine_start_and_survives_reexport(self):
+        original = ('@implementation AppController\n'
+            '- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {\n'
+            '    [[SDKWrapper getInstance] application:application didFinishLaunchingWithOptions:launchOptions];\n'
+            '    float scale = [[UIScreen mainScreen] scale];\n'
+            '    CGRect bounds = [[UIScreen mainScreen] bounds];\n'
+            '    window = [[UIWindow alloc] initWithFrame: bounds];\n'
+            '    app = new AppDelegate(bounds.size.width * scale, bounds.size.height * scale);\n'
+            '    [window makeKeyAndVisible];\n    app->start();\n    return YES;\n}\n@end\n')
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            path = directory / 'AppController.mm'
+            for _ in range(2):
+                path.write_text(original)
+                creator2_native.adopt_ios_scene_lifecycle(directory)
+                migrated = path.read_text()
+                creator2_native.adopt_ios_scene_lifecycle(directory)
+                self.assertEqual(path.read_text(), migrated)
+                launch, connect = migrated.split('- (void)ft_connectWindowScene:', 1)
+                self.assertNotIn('app->start()', launch)
+                self.assertIn('didFinishLaunchingWithOptions:launchOptions', launch)
+                self.assertIn('if (window)', connect)
+                self.assertIn('initWithWindowScene:scene', connect)
+                self.assertIn('scene.screen.scale', connect)
+                self.assertEqual(connect.count('app->start();'), 1)
+                delegate = (directory / 'FTPerfSceneDelegate.mm').read_text()
+                self.assertIn('#import "AppController.h"', delegate)
+                self.assertNotIn('AppDelegate', delegate)
+                for method in ('applicationWillResignActive:', 'applicationDidBecomeActive:',
+                               'applicationDidEnterBackground:', 'applicationWillEnterForeground:'):
+                    self.assertIn(method, delegate)
+                active = delegate.split('- (void)sceneDidBecomeActive:', 1)[1].split('\n}', 1)[0]
+                self.assertLess(active.index('applicationDidBecomeActive:'),
+                                active.index('[FTPerfHost refreshTestScreenAwake]'))
+            path.write_text(original.replace('app->start();', 'changedEngineStart();'))
+            before = path.read_text()
+            with self.assertRaisesRegex(ValueError, 'Unrecognized Creator 2'):
+                creator2_native.adopt_ios_scene_lifecycle(directory)
+            self.assertEqual(path.read_text(), before)
+
+    def test_ios_resource_refresh_replaces_stale_entrypoint_and_obsolete_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            export,app=Path(tmp)/'export',Path(tmp)/'app'
+            export.mkdir();app.mkdir()
+            for directory in ('src','assets','jsb-adapter'):
+                (export/directory).mkdir();(app/directory).mkdir()
+                (app/directory/'obsolete.js').write_text('old data')
+                (export/directory/'current.js').write_text('current data')
+            (export/'src/settings.new.js').write_text('window._CCSettings={};')
+            (export/'main.js').write_text("require('src/settings.new.js');")
+            (export/'project.json').write_text('{}')
+            (app/'main.js').write_text("require('src/settings.old.js');")
+            (app/'Info.plist').write_bytes(b'preserved native metadata')
+            record=cocos_build.sync_creator2_ios_resources(export,app)
+            self.assertEqual(record['settings'],['src/settings.new.js'])
+            self.assertEqual((app/'main.js').read_bytes(),(export/'main.js').read_bytes())
+            self.assertTrue((app/'src/settings.new.js').is_file())
+            for directory in ('src','assets','jsb-adapter'):
+                self.assertFalse((app/directory/'obsolete.js').exists())
+            self.assertEqual((app/'Info.plist').read_bytes(),b'preserved native metadata')
+            (export/'main.js').write_text("require('src/settings.missing.js');")
+            with self.assertRaisesRegex(cocos_build.BuildError,'missing exported settings'):
+                cocos_build.sync_creator2_ios_resources(export,app)
+            self.assertEqual((app/'main.js').read_text(),"require('src/settings.new.js');")
+
     def test_shared_resolution_preserves_version_and_cli_precedence(self):
         for platform in ('ios', 'android'):
             parser = argparse.ArgumentParser()
