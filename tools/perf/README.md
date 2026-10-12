@@ -491,7 +491,7 @@ repetition. Generated profiles and resolved per-case overrides remain with the
 manifest; measurements use the same shared report model as compare. Output
 directories containing `matrix.json` are preserved and rejected for a new run;
 saved-plan execution/resume is not implemented. See the
-[Android suite mappings and commands](../../android/README.md#configuration-matrices).
+[Android suite overview](../../android/README.md#configuration-matrices).
 Android sampling sweeps Log/Trace only; RUM/Replay sampling remains fixed by its
 host. Storage varies only supported compression, page size, sync sleep and
 datastore switches. Unsupported suites, conflicting sampling CLI overrides and
@@ -512,7 +512,7 @@ Use canonical `--mode` and unit-bearing arguments in new documentation/scripts.
 For an Android native normal-use reference and sustained stress comparison, use
 [`android/configs/native-usage-stress-sqlite.json`](../../android/configs/native-usage-stress-sqlite.json).
 It explicitly selects Light at 3 samples/s, Medium at 50 samples/s and SQLite;
-see the [Android workflow and sample contents](../../android/README.md#normal-use-reference-and-sustained-stress-with-sqlite).
+see the [Android workflow and sample contents](../../android/README.md#run-your-own-test).
 The scheduler pairs each tier with its same-rate baseline. These inputs are an
 active-use proxy and a sustained stress preset, not production event-rate evidence.
 
