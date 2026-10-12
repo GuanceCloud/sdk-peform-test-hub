@@ -99,6 +99,9 @@ runner defaults to Creator 3 and rejects mismatched engine profiles. For repeate
 observations, use three repetitions, omit duration/warmup overrides and choose a
 new batch directory. For iOS, follow the [Cocos iOS workflow](../README.md#ios-target)
 with this same Creator 2 profile and a signed Creator 2 app.
+Both native targets write comparisons directly into the explicit `--output`
+directory; no additional execution-ID directory is appended. The destination
+must be new or empty. Historical bundles retain their existing paths.
 
 ## Collection technology and scope
 

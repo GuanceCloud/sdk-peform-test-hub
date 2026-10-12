@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
-from contextlib import redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stdout
 import io
 import shutil
 
@@ -19,6 +19,106 @@ spec.loader.exec_module(runner)
 
 
 class CocosRunTests(unittest.TestCase):
+    def test_explicit_compare_output_matches_report_path_on_both_entry_points_and_platforms(self):
+        for shared in (False, True):
+            for platform, target in (('android', 'device'), ('ios', 'device'),
+                                     ('android', 'simulator'), ('ios', 'simulator')):
+                with self.subTest(shared=shared, platform=platform, target=target), \
+                        tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    app = root / ('host.apk' if platform == 'android' else 'host.app')
+                    if platform == 'ios':
+                        app.mkdir(); (app / 'Info.plist').write_text('test app')
+                    else:
+                        app.touch()
+                    output = root / f'{target}-medium-replay-20261013-120000/compare'
+                    if shared:
+                        output.mkdir(parents=True)  # A caller may prepare an empty destination.
+                    def finish(args, profile, callback, **kwargs):
+                        self.assertEqual(args.output, output.resolve())
+                        (args.output / 'matrix.json').write_text('{"cases":[]}')
+                        (args.output / 'matrix_report.html').write_text('test report')
+                        return 0
+                    with ExitStack() as stack:
+                        android = stack.enter_context(patch.object(runner, 'AndroidAdapter'))
+                        ios = stack.enter_context(patch.object(runner, 'IOSAdapter'))
+                        simulator = stack.enter_context(patch.object(runner, 'IOSSimulatorAdapter'))
+                        stack.enter_context(patch.object(runner, 'runtime_environment', return_value={}))
+                        stack.enter_context(patch.object(runner, 'require_single_virtual_device'))
+                        stack.enter_context(patch('android_runner.device_lock', return_value=nullcontext()))
+                        stack.enter_context(patch('device_runner.device_lock', return_value=nullcontext()))
+                        stack.enter_context(patch('simulator_runner.device_lock', return_value=nullcontext()))
+                        stack.enter_context(patch('simulator_runner.resolve_device', return_value='existing-device'))
+                        stack.enter_context(patch('rvi_network.network_authorization', return_value=nullcontext()))
+                        compare = stack.enter_context(patch('preserved_compare.execute_compare', side_effect=finish))
+                        status = runner.main([
+                            '--platform', platform, '--target', target, '--device', 'existing-device',
+                            '--profile', str(ROOT / 'tools/perf/fixtures/cocos-legacy-profile.json'),
+                            '--app', str(app), '--mode', 'compare', '--tiers', 'medium',
+                            '--output', str(output)], shared=shared)
+                    self.assertEqual(status, 0)
+                    compare.assert_called_once()
+                    adapter = android if platform == 'android' else ios if target == 'device' else simulator
+                    self.assertEqual(adapter.return_value.prepare.call_args.args[3], output.resolve())
+                    self.assertTrue((output / 'matrix_report.html').is_file())
+                    self.assertTrue((output / 'resolved-config.json').is_file())
+                    self.assertFalse(any(path.is_dir() for path in output.iterdir()))
+
+    def test_compare_rejects_existing_evidence_before_device_operations_without_changing_it(self):
+        for shared in (False, True):
+            for platform in ('android', 'ios'):
+                for existing in ('matrix.json', 'runs/original/summary.json', 'output-file'):
+                    with self.subTest(shared=shared, platform=platform, existing=existing), \
+                            tempfile.TemporaryDirectory() as temporary:
+                        root = Path(temporary)
+                        app = root / ('host.apk' if platform == 'android' else 'host.app')
+                        if platform == 'ios':
+                            app.mkdir(); (app / 'Info.plist').write_text('test app')
+                        else:
+                            app.touch()
+                        output = root / 'compare'
+                        evidence = output if existing == 'output-file' else output / existing
+                        evidence.parent.mkdir(parents=True, exist_ok=True)
+                        evidence.write_bytes(b'original evidence')
+                        with ExitStack() as stack:
+                            android = stack.enter_context(patch.object(runner, 'AndroidAdapter'))
+                            ios = stack.enter_context(patch.object(runner, 'IOSAdapter'))
+                            stack.enter_context(patch.object(runner, 'runtime_environment', return_value={}))
+                            compare = stack.enter_context(patch('preserved_compare.execute_compare'))
+                            error = stack.enter_context(patch('sys.stderr', new_callable=io.StringIO))
+                            status = runner.main([
+                                '--platform', platform, '--target', 'device', '--device', 'existing-device',
+                                '--profile', str(ROOT / 'tools/perf/fixtures/cocos-legacy-profile.json'),
+                                '--app', str(app), '--mode', 'compare', '--output', str(output)], shared=shared)
+                        self.assertEqual(status, 1)
+                        self.assertIn('choose a new --output', error.getvalue())
+                        android.assert_not_called(); ios.assert_not_called(); compare.assert_not_called()
+                        self.assertEqual(evidence.read_bytes(), b'original evidence')
+                        if output.is_dir():
+                            self.assertEqual([p for p in output.rglob('*') if p.is_file()], [evidence])
+
+    def test_single_and_automatic_compare_outputs_keep_execution_subdirectories(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.object(runner, 'ROOT', root), patch.object(runner, 'DEFAULT_OUTPUT', root / 'legacy'):
+                for shared in (False, True):
+                    for platform in ('android', 'ios'):
+                        for mode, output in (('single', root / 'single'), ('compare', None)):
+                            with self.subTest(shared=shared, platform=platform, mode=mode):
+                                args = SimpleNamespace(mode=mode, platform=platform, output=output)
+                                directory = runner.create_execution_directory(args, shared=shared)
+                                expected = output or (root / 'perf-results/cocos' if shared else root / 'legacy')
+                                self.assertEqual(directory.parent, expected.resolve())
+                                self.assertRegex(directory.name, rf'^\d{{8}}-\d{{6}}-{platform}-[a-f0-9]{{6}}$')
+                                self.assertTrue(directory.is_dir())
+
+    def test_direct_upload_recovery_keeps_legacy_default_destination(self):
+        with patch.object(runner, 'recover_cocos_uploads', return_value=0) as recover:
+            self.assertEqual(runner.main([
+                '--platform', 'android', '--mode', 'recover-uploads',
+                '--device', 'existing-device', '--run-id', 'original-run']), 0)
+        self.assertEqual(recover.call_args.args[0].output, runner.DEFAULT_OUTPUT)
+
     def test_ios_recovery_resolves_process_from_installed_bundle_without_local_app(self):
         adapter = runner.IOSAdapter('device')
         app_url = 'file:///private/var/containers/Bundle/Application/id/FTPerfCocos249-mobile.app/'

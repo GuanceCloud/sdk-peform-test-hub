@@ -84,6 +84,15 @@ artifacts and configuration records together. Reports show SDK-versus-baseline
 and Replay-on-versus-off differences separately; missing measurements remain N/A.
 One short run validates the workflow, not physical-device performance acceptance.
 
+For both Android and iOS, `--mode compare --output "$RUN_DIR/compare"` writes
+directly into that directory, without another timestamp/platform/random-ID layer.
+The destination must be new or empty; an existing result is rejected before
+device operations. The shared and direct Cocos runner entry points use the same
+explicit-output rule for Creator 3 and Creator 2. Without `--output`, the runner
+still creates an automatic execution directory and prints the actual report path.
+Single runs and offline matrix plans retain their existing directory layouts.
+Historical comparison bundles keep their original paths and remain readable.
+
 For Word, install the optional dependencies in
 [requirements-word.txt](../tools/perf/requirements-word.txt) and use the same matrix:
 
@@ -166,6 +175,9 @@ Run the same comparison command with `--platform ios --target simulator`, its
 explicit UDID and `--app /absolute/path/to/FTPerfCocos-mobile.app`. The runner
 supplies the local workload fixture. Creator 2 simulator support has separate
 limits in its [build guide](creator2/README.md#native-builds).
+Choose a new `RUN_DIR` for each iOS batch and retain
+`--output "$RUN_DIR/compare"`; its report is also
+`$RUN_DIR/compare/matrix_report.html`.
 
 For a physical iPhone, supply a locally signed `iphoneos` app, an explicit
 CoreDevice ID and `--target device`. Keep the phone unlocked and trusted.

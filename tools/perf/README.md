@@ -200,6 +200,12 @@ device model for target or append a process ID. Keep device identity in recorded
 metadata. Choose a new timestamp if the directory already exists; never reuse
 a prior batch for a new run. Pass the selected directory explicitly through
 `--output "<batch>/compare"`; directory naming does not change CLI defaults.
+Cocos comparisons on Android and iOS use this explicit output directory directly,
+including both Creator versions and the shared/direct runner entry points. Their
+report is `<batch>/compare/matrix_report.html`, with per-case artifacts under
+`<batch>/compare/runs/`. A new or empty destination is required before device
+operations. Cocos single runs, offline matrix plans and automatically selected
+outputs retain their existing layouts; historical comparison bundles are not moved.
 Renamed local batches retain an old-path alias when existing manifests contain
 absolute paths. Preserve raw bytes, internal case/run IDs and archive revisions.
 Already-published archive URLs remain historical paths; naming changes do not

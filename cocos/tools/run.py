@@ -863,9 +863,21 @@ def parser(shared=False):
     # requires --target explicitly; both use exactly the same vocabulary.
     add_common_arguments(result, default_framework='cocos', require_target=shared)
     add_cocos_arguments(result)
-    if not shared:
-        result.set_defaults(output=DEFAULT_OUTPUT)
     return result
+
+
+def create_execution_directory(args, shared=False):
+    """Explicit comparison outputs are exact destinations on either native OS."""
+    base = (args.output or (ROOT / 'perf-results/cocos' if shared else DEFAULT_OUTPUT)).resolve()
+    if args.mode == 'compare' and args.output is not None:
+        directory = base
+        if directory.exists() and (not directory.is_dir() or any(directory.iterdir())):
+            raise RunError('Comparison output is not empty; choose a new --output')
+        directory.mkdir(parents=True, exist_ok=True)
+    else:
+        directory = base / (time.strftime('%Y%m%d-%H%M%S') + '-' + args.platform + '-' + uuid.uuid4().hex[:6])
+        directory.mkdir(parents=True, exist_ok=False)
+    return directory
 
 
 def build_run_spec(profile, args):
@@ -1123,6 +1135,8 @@ def recover_cocos_uploads(args):
 def main(argv=None, shared=False):
     p = parser(shared=shared)
     args = normalize(p, p.parse_args(argv))
+    if not shared and args.output is None and args.mode != 'compare':
+        args.output = DEFAULT_OUTPUT
     directory = None
     try:
         if args.framework != 'cocos':
@@ -1163,8 +1177,7 @@ def main(argv=None, shared=False):
             validate_gate(gate)
         local_fixture = args.platform == 'android' or args.target == 'simulator'
         runtime_environment(run_spec, os.environ, allow_fixture=local_fixture)
-        directory = (args.output or ROOT / 'perf-results/cocos').resolve() / (
-            time.strftime('%Y%m%d-%H%M%S') + '-' + args.platform + '-' + uuid.uuid4().hex[:6])
+        directory = create_execution_directory(args, shared=shared)
         write_resolution(directory, evidence)
         args.resolution = evidence
         args.output = directory
