@@ -90,6 +90,31 @@ class ReportAssessmentTests(unittest.TestCase):
         self.assertIn('sdk_light: SDK upload settlement does not satisfy the case policy', reasons)
         self.assertIn('sdk_light: Analytical baseline pairing evidence is incomplete', reasons)
 
+    def test_known_discard_explains_repair_instead_of_requesting_more_measurements(self):
+        source = copy.deepcopy(self.source)
+        source['cases']['sdk_light']['status']['delivery'] = 'unknown'
+        reason = 'SDK discarded records; queue recovery cannot restore lost data'
+        source['cases']['sdk_light']['delivery_evidence_reasons'] = [reason]
+        facts = copy.deepcopy(source['cases']['sdk_light']['metrics']['throughput_ratio'])
+        facts.update(min=10, median=12, max=14)
+        facts['definition'] = {'version': '1', 'unit': '%',
+                               'scope': 'measured_process_all_active_cores',
+                               'method': 'median_of_duration_weighted_run_means'}
+        source['cases']['sdk_light']['data_metrics'] = {'cpu_process_pct_total': facts}
+        status = self.status(source)
+        status['assessment_scope'] = 'workload'
+        view = report_assessment(status)
+        self.assertEqual(view['load_verdict'], 'pass')
+        self.assertEqual(view['validity_verdict'], 'inconclusive')
+        self.assertIn('sdk_light: ' + reason, view['reasons'])
+        self.assertEqual(view['headline'], 'SDK discarded data; report validation is blocked')
+        self.assertEqual(view['primary_reason'], view['headline'])
+        self.assertIn('Resolve SDK cache discard or upload rejection and rerun the affected cases', view['next_steps'])
+        self.assertNotIn('Complete the missing execution, collection, upload or pairing evidence', view['next_steps'])
+        visible = assessment_card(status, 'zh')
+        self.assertIn('SDK 已丢弃数据', visible)
+        self.assertIn('解决 SDK 缓存丢弃或上传拒绝问题后', visible)
+
     def test_no_rules_explains_the_gate_without_claiming_a_failure(self):
         status = report_status({'sdk_light': {**self.source['cases']['sdk_light']['status'], 'verdict': 'inconclusive'}})
         view = report_assessment(status)

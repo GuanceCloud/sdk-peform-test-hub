@@ -376,6 +376,8 @@ def acceptance_evidence(profile, summaries, run_rows, records):
                 metrics[metric_id]['count'] = len({row['pair']['baseline_run_id'] for row in valid})
         cases[identifier] = {'status': {key: same_status(key) for key in
                                         ('execution', 'measurement', 'delivery')},
+                             'delivery_evidence_reasons': sorted({reason for row in members
+                                 for reason in row['status_dimensions'].get('delivery_evidence_reasons', [])}),
                              'execution_provenance_reasons': [run_id + ': ' + reason
                                  for run_id in group['run_ids']
                                  for reason in records[run_id]['data']['execution_provenance']['reasons']],

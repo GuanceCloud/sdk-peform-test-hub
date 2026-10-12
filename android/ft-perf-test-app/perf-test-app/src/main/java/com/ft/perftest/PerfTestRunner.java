@@ -1017,7 +1017,7 @@ class PerfTestRunner {
                     .setEnableConsoleLog(true)
                     .setEnableLinkRumData(config.enableRum)
                     .setPrintCustomLogToConsole(false)
-                    .setLogCacheLimitCount(100000));
+                    .setLogCacheLimitCount(config.logCacheLimitCount));
         }
         if (config.enableRum) {
             FTSdk.initRUMWithConfig(new FTRUMConfig()
@@ -1097,7 +1097,7 @@ class PerfTestRunner {
         if (config.enableLog) applied.put("FTLoggerConfig", new JSONObject()
                 .put("sampleRate", config.logSamplingRate).put("enableCustomLog", true)
                 .put("enableConsoleLog", true).put("enableLinkRumData", config.enableRum)
-                .put("printCustomLogToConsole", false).put("logCacheLimitCount", 100000));
+                .put("printCustomLogToConsole", false).put("logCacheLimitCount", config.logCacheLimitCount));
         if (config.enableRum) applied.put("FTRUMConfig", new JSONObject()
                 .put("sampleRate", 1).put("sessionErrorSampleRate", 1)
                 .put("rumAppIdPresent", !PerfConfig.isBlank(config.rumAppId))

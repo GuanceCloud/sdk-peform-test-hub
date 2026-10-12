@@ -78,6 +78,13 @@
       "host": "sdk_config.FTTraceConfig.sampleRate",
       "conversion": "percent_integer",
       "default": 100
+    },
+    {
+      "cli": null,
+      "profile": "extensions.ios.sdk_config.FTLoggerConfig.logCacheLimitCount",
+      "host": "sdk_config.FTLoggerConfig.logCacheLimitCount",
+      "conversion": "identity_integer_1000_through_2147483647",
+      "default": 20000
     }
   ],
   "routing": {

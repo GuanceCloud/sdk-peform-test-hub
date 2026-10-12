@@ -45,7 +45,8 @@
     "quality": "medium",
     "scene": "gameplay_2d",
     "seed": 20260915,
-    "dynamic_resolution": false
+    "dynamic_resolution": false,
+    "node_lifecycle": "supply_wave_v1"
   },
   "sdk_config": {
     "sdk": {
@@ -67,7 +68,8 @@
       "sampleRate": 1,
       "enableCustomLog": true,
       "enableLinkRumData": true,
-      "printCustomLogToConsole": false
+      "printCustomLogToConsole": false,
+      "logCacheLimitCount": 20000
     },
     "trace": {
       "sampleRate": 1,

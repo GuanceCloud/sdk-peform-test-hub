@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const {GameWorkload, GAME_LOG_MESSAGE} = require('./build/tests/GameWorkload');
 const {GameSimulation} = require('./build/tests/GameSimulation');
 const {harness} = require('./runner-harness.cjs');
+const {sceneHarness} = require('./scene-harness.cjs');
 const profile = require('../configs/gameplay-scripted-creator3.json');
 
 test('Light has a fixed 60-second input budget, independent of the rate selector', () => {
@@ -86,4 +87,33 @@ test('a stalled engine skips expired commands without rewriting the remaining pl
   assert.equal(r.sample_expired_count,2); assert.equal(r.sample_target_count,30);
   assert.equal(commands.filter(s=>s.offset_ms===2000).length,0);
   assert.ok(commands.some(s=>s.offset_ms===6000)); assert.equal(r.workload_budgets.moves.completed,5);
+});
+
+test('baseline, SDK and Replay export identical measured node lifecycle counts', async () => {
+  for (const [scenario, replay, warmup] of [['baseline',false,60], ['sdk_medium',false,0], ['sdk_medium',true,0]]) {
+    const {scene,p} = sceneHarness(); Object.assign(p,structuredClone(profile));
+    Object.assign(p.workload,{duration_seconds:60,warmup_seconds:warmup});
+    const applied=scene.apply(p,{}), h=harness(true,{httpDelay:1,effectiveEngine:applied});
+    Object.assign(h.profile,p);
+    h.runner.onGamePhase=()=>scene.resetGameplay(); h.runner.onGameStep=s=>scene.applyGameStep(s);
+    scene.onGameEvent=e=>h.runner.gameEvent(e); h.start(scenario,50,replay);
+    for (let frame=0; frame<=(warmup+61)*60; frame++) {
+      await h.advance(frame*1000/60);
+      const row=scene.update(1/60,h.runner.gameplayPhase!=='idle');
+      scene.dispatchGameEvents(); h.runner.update(1/60,row);
+    }
+    await h.advance((warmup+70)*1000);
+    assert.equal(h.files['summary.json'].status,'completed');
+    const measured=h.files['frame_samples.jsonl'].filter(r=>r.phase==='measured');
+    assert.equal(measured.reduce((n,r)=>n+r.created_nodes,0),4);
+    assert.equal(measured.reduce((n,r)=>n+r.destroyed_nodes,0),4);
+    assert.equal(h.files['run.json'].engine.scene_workload_revision,'space-patrol-scripted-lifecycle-v1');
+    assert.equal(h.files['summary.json'].stress.sample_completed_count,3000);
+    assert.equal(scene.root.children.length,123);
+    if (warmup) {
+      const rows=h.files['frame_samples.jsonl'].filter(r=>r.phase==='warmup');
+      assert.equal(rows.reduce((n,r)=>n+r.created_nodes,0),4);
+      assert.equal(rows.reduce((n,r)=>n+r.destroyed_nodes,0),4);
+    }
+  }
 });

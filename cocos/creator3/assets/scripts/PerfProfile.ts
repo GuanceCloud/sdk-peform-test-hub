@@ -27,7 +27,8 @@ export interface PerfProfile {
   workload: { duration_seconds: number; light_rate_per_second: number; medium_rate_per_second: number;
     thread_count: number; producer_count?: number; max_inflight_samples?: number; warmup_seconds: number; cooldown_seconds: number; repetitions: number; allow_destructive: boolean };
   measurement: { sample_interval_ms: number };
-  engine: { target_fps: number; quality: Quality; scene: 'static_ui' | 'moving_2d' | 'node_churn' | 'gameplay_2d' | 'battle_3d'; seed: number; dynamic_resolution: boolean };
+  engine: { target_fps: number; quality: Quality; scene: 'static_ui' | 'moving_2d' | 'node_churn' | 'gameplay_2d' | 'battle_3d'; seed: number; dynamic_resolution: boolean;
+    node_lifecycle?: 'none' | 'supply_wave_v1' };
   sdk_config: FTCocosReplayConfig;
   scenario_workload?: { kind: 'legacy' | 'gameplay_scripted_v1' };
   execution?: PerfExecution;
@@ -42,6 +43,16 @@ export const scenePresets = {
   low: { renderScale: 0.75, particles: 40, shadows: false, postProcess: false },
   medium: { renderScale: 1, particles: 80, shadows: false, postProcess: false },
   high: { renderScale: 1, particles: 160, shadows: true, postProcess: true },
+};
+
+/** Small visible node lifecycle workload, identical across tiers and SDK switches. */
+export const gameplayNodeLifecycle = {
+  kind: 'supply_wave_v1', cycle_seconds: 60, spawn_seconds: 10, remove_destroy_seconds: 20,
+  nodes_per_cycle: 4, max_live_nodes: 4,
+  time_basis: 'phase_frame_elapsed_seconds', phase_scope: 'warmup_and_measured_separately',
+  late_policy: 'skip_expired_waves_no_catch_up',
+  operation: 'new_Node_addChild_removeFromParent_destroy',
+  destroyed_nodes_scope: 'destroy_calls_deferred_engine_cleanup',
 };
 
 function integer(value: unknown, low: number, high: number, name: string): void {
@@ -82,6 +93,10 @@ export function validateProfile(value: unknown): PerfProfile {
     if (p.execution && ![1, p.workload.medium_rate_per_second].includes(p.execution.baseline_rate_per_second))
       throw new Error('Scripted baseline must select Light (1) or the configured Medium rate');
   }
+  const lifecycle = p.engine.node_lifecycle === undefined ? 'none' : p.engine.node_lifecycle;
+  if (!['none', 'supply_wave_v1'].includes(lifecycle) ||
+      (lifecycle !== 'none' && (kind !== 'gameplay_scripted_v1' || p.engine.scene !== 'gameplay_2d')))
+    throw new Error('Node lifecycle requires scripted gameplay and a supported preset');
   integer(p.measurement.sample_interval_ms, 1000, 5000, 'sample_interval_ms');
   if (![30, 60, 90, 120].includes(p.engine.target_fps)) throw new Error('Unsupported render FPS');
   if (!Object.hasOwnProperty.call(scenePresets, p.engine.quality)) throw new Error('Unknown game quality');
@@ -134,6 +149,8 @@ export function validateProfile(value: unknown): PerfProfile {
   for (const [name, module] of Object.entries({ rum: config.rum, logger: config.logger, trace: config.trace })) {
     if (module) rate(module.sampleRate, `${name}.sampleRate`);
   }
+  if (config.logger && Object.hasOwnProperty.call(config.logger, 'logCacheLimitCount'))
+    integer(config.logger.logCacheLimitCount, 1000, 2147483647, 'logger.logCacheLimitCount');
   if (config.sdk.debug !== false) throw new Error('SDK debug logging must remain off for measurements');
   if (config.autoTrack?.network || config.autoTrack?.console || config.rum?.enableNativeUserResource || config.trace?.enableNativeAutoTrace)
     throw new Error('Manual stress requires automatic network/console/resource tracking off');

@@ -112,6 +112,12 @@ The browsing profile uses the same `native-browsing-v5` input plan as
 or 50 Medium samples/s. It preserves page/scroll/image cadence while Medium adds
 synthetic telemetry, including 1% safe Error inputs at the default rate.
 
+Default performance profiles set `FTLoggerConfig.logCacheLimitCount` to 20,000
+records for Light/Medium and Replay-off/on cases. Override
+`extensions.ios.sdk_config.FTLoggerConfig.logCacheLimitCount` explicitly when
+testing another capacity. Dedicated cache-policy matrix cases retain their
+explicit small-capacity overrides.
+
 Use complete 60-second measured cycles and warmup of 0 or 60 seconds;
 `--light-rate` is unsupported. Simulator single/compare supplies the browsing
 fixture automatically. Manual and physical runs need a reachable fixture as

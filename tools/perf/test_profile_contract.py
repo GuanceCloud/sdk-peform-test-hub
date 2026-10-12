@@ -26,6 +26,68 @@ def arguments(project, extra=(), platform='ios'):
 
 
 class ProfileContractTests(unittest.TestCase):
+    def test_maintained_performance_profiles_resolve_to_20000_log_records(self):
+        cases = [('android', 'android', name) for name in
+                 ('native-default.json', 'native-browsing.json',
+                  'native-usage-stress-sqlite.json', 'native-uncompressed.json')]
+        cases += [('ios', 'ios', name) for name in
+                  ('native-default.json', 'native-browsing.json', 'runner-default.json',
+                   'native-compatibility.json', 'native-network.json', 'native-rum-network.json')]
+        cases += [('cocos', platform, f'gameplay-scripted-creator{version}.json')
+                  for platform in ('android', 'ios') for version in (2, 3)]
+        for project, platform, name in cases:
+            with self.subTest(project=project, platform=platform, profile=name):
+                host, _ = resolve_profile(arguments(project, ['--profile',
+                    str(ROOT / project / 'configs' / name)], platform=platform))
+                sdk = host['sdk_config']
+                count = (sdk['log_cache_limit_count'] if project == 'android' else
+                         sdk['FTLoggerConfig' if project == 'ios' else 'logger']['logCacheLimitCount'])
+                self.assertEqual(count, 20000)
+        for version in (2, 3):
+            bundled = json.loads((ROOT / f'cocos/creator{version}/assets/resources/perf-profile.json').read_text())
+            maintained = json.loads((ROOT / f'cocos/configs/gameplay-scripted-creator{version}.json').read_text())
+            self.assertEqual(bundled, maintained)
+
+    def test_android_log_cache_override_is_validated_before_device_operations(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'profile.json'
+            for count in (1000, 20000, 2147483647, 999, 2147483648, 1000.5, None, '20000', True):
+                path.write_text(json.dumps({'schema_version': 2, 'extensions': {'android': {
+                    'sdk_config': {'log_cache_limit_count': count}}}}))
+                args = arguments('android', ['--profile', str(path)], platform='android')
+                with self.subTest(count=count):
+                    if type(count) is not int or count not in (1000, 20000, 2147483647):
+                        with self.assertRaises(ValueError): resolve_profile(args)
+                    else:
+                        host, evidence = resolve_profile(args)
+                        self.assertEqual(host['sdk_config']['log_cache_limit_count'], count)
+                        self.assertEqual(evidence['config_sources']['extensions.android.sdk_config.log_cache_limit_count'], 'profile')
+
+    def test_cocos_explicit_log_cache_capacity_overrides_default_and_rejects_invalid_values(self):
+        default, _ = resolve_profile(arguments('cocos', platform='android'))
+        self.assertEqual(default['sdk_config']['logger']['logCacheLimitCount'], 20000)
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'profile.json'
+            for version in (1, 2):
+                for count in (1000, 20000, 2147483647, 999, 2147483648, 1000.5, None, '20000', True):
+                    if version == 1:
+                        source = legacy_default('cocos')
+                        source['sdk_config']['logger']['logCacheLimitCount'] = count
+                    else:
+                        source = {'schema_version': 2, 'extensions': {'cocos': {
+                            'sdk_config': {'logger': {'logCacheLimitCount': count}}}}}
+                    path.write_text(json.dumps(source))
+                    args = arguments('cocos', ['--profile', str(path)], platform='android')
+                    with self.subTest(version=version, count=count):
+                        if type(count) is not int or count not in (1000, 20000, 2147483647):
+                            with self.assertRaises(ValueError): resolve_profile(args)
+                        else:
+                            host, evidence = resolve_profile(args)
+                            self.assertEqual(host['sdk_config']['logger']['logCacheLimitCount'], count)
+                            key = 'extensions.cocos.sdk_config.logger.logCacheLimitCount'
+                            self.assertEqual(evidence['resolved_config']['extensions']['cocos']['sdk_config']['logger']['logCacheLimitCount'], count)
+                            self.assertEqual(evidence['config_sources'][key], 'profile')
+
     def test_each_common_field_obeys_profile_cli_precedence_and_host_mapping(self):
         cli_names = {
             'duration_seconds': '--duration-seconds', 'warmup_seconds': '--warmup-seconds',

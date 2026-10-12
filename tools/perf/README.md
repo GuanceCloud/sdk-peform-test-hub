@@ -857,6 +857,13 @@ remain historical snapshots until explicitly regenerated. A platform can omit
 a chart when it has no corresponding measurement, but missing values retain
 the shared N/A semantics and its exact configuration remains in the overview.
 
+Cocos scripted `supply_wave_v1` scene operations use the existing measured-frame
+`created_nodes` and `destroyed_nodes` fields and their shared HTML/Word metrics.
+Destruction counts record calls after `removeFromParent()`; Cocos performs the
+final destruction at frame end. The applied `engine.node_lifecycle` definition
+and scene revision distinguish this preset from retained scenes. No separate
+report calculation path is needed for these counts.
+
 Cocos pool activity uses the recorded engine `pool_activity_scope`. When the
 recorded scope is `not_applicable` and no measured counters exist, single-run
 and matrix HTML retain a compact explanation in place of an empty pool chart.
@@ -1297,6 +1304,31 @@ installs an app, repeats measured work, or rewrites the original summary. Each
 attempt appends `upload-recovery.jsonl` and `upload-recovery-drain.jsonl` evidence.
 Cold restart recovery remains blocked until an adapter proves retained-queue
 compatibility. A locally empty queue is not a backend ingestion receipt.
+
+Cocos compare with `--pending-upload-policy wait` observes upload-only recovery
+after each pending case, including the final case. Recovery exports remain under
+the matrix's `upload-recovery/<case-id>/` directory; their append-only records and
+attempt diagnostics are also attached to the matching case export after checking
+its unchanged `run.json` identity. The matrix records the recovery source. Failed
+recovery stops the comparison with its evidence retained; `force` does not invoke
+this observation. Original summaries and measured samples are not rewritten.
+Reports retain discard/rejection evidence from the original run and every verified
+recovery attempt. A later empty queue cannot establish lossless delivery after
+known transport loss; resolve the cause and rerun the affected workload.
+
+The maintained Android, iOS and Cocos performance profiles use a Log cache limit
+of 20,000 records. Light and Medium share this SDK initialization setting,
+including Replay-off/on variants. Override it through
+`extensions.android.sdk_config.log_cache_limit_count`,
+`extensions.ios.sdk_config.FTLoggerConfig.logCacheLimitCount`, or
+`extensions.cocos.sdk_config.logger.logCacheLimitCount` in v2 profiles; retained
+v1 profiles use the corresponding key under `sdk_config`. The accepted range is
+1,000 through 2,147,483,647 records. Resolved configuration records the chosen
+value; host applied configuration records the value passed to the SDK. Explicit
+cache-policy matrix overrides retain their own settings. Direct legacy
+Cocos host imports that omit the field still use the native SDK default.
+Treat a capacity adjustment as a new SDK configuration requiring new measurements,
+not as a repair to historical discarded records.
 
 
 ### Phase and capture diagnostics

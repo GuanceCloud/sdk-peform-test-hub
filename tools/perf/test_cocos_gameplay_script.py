@@ -36,6 +36,32 @@ class CocosGameplayScriptTests(unittest.TestCase):
         self.assertEqual(host['workload']['medium_rate_per_second'], 80)
         self.assertEqual(host['workload']['warmup_seconds'], 10)
         self.assertEqual(args.baseline_rate, 20)
+        self.assertEqual(host['engine']['node_lifecycle'], 'none')
+
+    def test_retained_scripted_profiles_do_not_inherit_new_lifecycle_work(self):
+        profile = json.loads((ROOT / 'cocos/configs/gameplay-scripted-creator3.json').read_text())
+        del profile['engine']['node_lifecycle']
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'retained.json'
+            for value in (profile, dict(schema_version=2, extensions={'cocos': {
+                    'engine': profile['engine'], 'scenario_workload': profile['scenario_workload']}})):
+                path.write_text(json.dumps(value))
+                host, evidence = resolve_profile(arguments('cocos', ['--profile', str(path)]))
+                self.assertEqual(host['engine']['node_lifecycle'], 'none')
+                self.assertEqual(evidence['config_sources']['extensions.cocos.engine.node_lifecycle'],
+                                 'retained_scene_default')
+
+    def test_node_lifecycle_defaults_and_validation_match_both_creators_and_os_targets(self):
+        for version in (2, 3):
+            path = ROOT / f'cocos/configs/gameplay-scripted-creator{version}.json'
+            for platform in ('ios', 'android'):
+                host, _ = resolve_profile(arguments('cocos', ['--profile', str(path)], platform=platform))
+                self.assertEqual(host['engine']['node_lifecycle'], 'supply_wave_v1')
+                for preset in ('unknown', None, 4):
+                    invalid = json.loads(path.read_text()); invalid['engine']['node_lifecycle'] = preset
+                    with self.assertRaises(ValueError): validate(invalid)
+                invalid = json.loads(path.read_text()); invalid['scenario_workload']['kind'] = 'legacy'
+                with self.assertRaises(ValueError): validate(invalid)
 
     def test_defaults_reject_old_warmup_and_matrix_before_device_work(self):
         for options in (['--warmup-seconds', '10'], ['--mode', 'matrix', '--plan-only']):

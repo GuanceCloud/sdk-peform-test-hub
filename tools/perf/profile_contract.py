@@ -151,7 +151,8 @@ def validate_android_legacy(profile):
     for key in ('auto_sync', 'enable_sdk_debug_log', 'compress', 'enable_file_datastore'):
         if type(sdk[key]) is not bool:
             raise ValueError(f'sdk_config.{key}: expected boolean')
-    for key, low, high in (('page_size', 5, 10000), ('sync_sleep_time_ms', 0, 5000)):
+    for key, low, high in (('page_size', 5, 10000), ('sync_sleep_time_ms', 0, 5000),
+                          ('log_cache_limit_count', 1000, 2147483647)):
         if type(sdk[key]) is not int or not low <= sdk[key] <= high:
             raise ValueError(f'sdk_config.{key}: expected integer {low}–{high}')
 
@@ -227,6 +228,11 @@ def resolve_profile(args):
         if project == 'android' and legacy_requested.get('schema_version') == 1:
             legacy_requested.pop('schema_version')
         merged = merge_known(legacy_template, legacy_requested)
+        if project == 'cocos':
+            engine_request = legacy_requested.get('engine', {})
+            if 'node_lifecycle' not in engine_request and ('scene' in engine_request
+                    or merged['scenario_workload']['kind'] == 'legacy'):
+                merged['engine']['node_lifecycle'] = 'none'
         if merged['platform'] != legacy_template['platform']:
             raise ValueError('Profile platform does not match the selected adapter')
         # Validate the legacy request as well as the translated values.
@@ -255,6 +261,13 @@ def resolve_profile(args):
     sources = {key: 'profile' if key in supplied else 'project_default' for key in leaves(resolved)}
     if project == 'cocos':
         kind = resolved['extensions'][project]['scenario_workload']['kind']
+        # Explicit scene snapshots made before lifecycle presets retain their
+        # original scene workload; only defaults/explicit opt-ins enable waves.
+        engine_request = (requested.get('engine', {}) if legacy_input else
+                          requested.get('extensions', {}).get(project, {}).get('engine', {}))
+        if 'node_lifecycle' not in engine_request and ('scene' in engine_request or kind == 'legacy'):
+            resolved['extensions'][project]['engine']['node_lifecycle'] = 'none'
+            sources[f'extensions.{project}.engine.node_lifecycle'] = 'retained_scene_default'
         if kind not in ('legacy', 'gameplay_scripted_v1'):
             raise ValueError('Unknown Cocos scenario_workload.kind')
         if kind == 'legacy' and 'workload.baseline_rate_per_second' not in supplied:

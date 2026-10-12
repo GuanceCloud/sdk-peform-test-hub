@@ -50,7 +50,7 @@
       "enableCustomLog": true,
       "enableLinkRumData": true,
       "printCustomLogToConsole": false,
-      "logCacheLimitCount": 5000,
+      "logCacheLimitCount": 20000,
       "discardType": "FTDiscard"
     },
     "FTRumConfig": {

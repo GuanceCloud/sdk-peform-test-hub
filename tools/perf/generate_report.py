@@ -293,7 +293,10 @@ def load_run(path):
             and boundary.get('status') in ('timeout', 'unverified', 'failed')):
         summary = {**summary, 'workflow_status': 'failed', 'status': 'upload_pending'}
     from upload_settlement import read_recovery_attempts, latest_valid_recovery
-    recovery = latest_valid_recovery(run['run_id'], read_recovery_attempts(path))
+    recovery_attempts = read_recovery_attempts(path)
+    if recovery_attempts:
+        summary = {**summary, 'upload_recovery_attempts': recovery_attempts}
+    recovery = latest_valid_recovery(run['run_id'], recovery_attempts)
     if recovery and summary.get('workload_status') == 'completed':
         # Normalize only in memory; the original timeout remains in summary.json
         # and upload_completion. The shared core checks transport success as well

@@ -26,6 +26,7 @@
     "android": {
       "modules": {"log": true, "rum": true, "trace": true, "replay": true},
       "sdk_config": {
+        "log_cache_limit_count": 20000,
         "auto_sync": true,
         "enable_sdk_debug_log": true,
         "compress": true,

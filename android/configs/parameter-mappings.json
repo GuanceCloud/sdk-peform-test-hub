@@ -14,7 +14,8 @@
     {"cli": "--medium-rate", "profile": "workload.medium_rate_per_second", "host": "workload.medium_rate_per_second", "conversion": "identity", "default": 80},
     {"cli": "--threads", "profile": "workload.thread_count", "host": "workload.thread_count", "conversion": "identity", "default": 2},
     {"cli": "--log-sample-rate", "profile": "sampling.log_percent", "host": "sdk_config.log_sample_rate", "conversion": "percent_integer", "default": 100},
-    {"cli": "--trace-sample-rate", "profile": "sampling.trace_percent", "host": "sdk_config.trace_sample_rate", "conversion": "percent_integer", "default": 100}
+    {"cli": "--trace-sample-rate", "profile": "sampling.trace_percent", "host": "sdk_config.trace_sample_rate", "conversion": "percent_integer", "default": 100},
+    {"cli": null, "profile": "extensions.android.sdk_config.log_cache_limit_count", "host": "sdk_config.log_cache_limit_count", "conversion": "identity_integer_1000_through_2147483647", "default": 20000}
   ],
   "extensions_namespace": "extensions.android",
   "comparison_scheduling": {

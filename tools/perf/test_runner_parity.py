@@ -21,6 +21,29 @@ def arguments(extra):
 
 
 class RunnerParityTests(unittest.TestCase):
+    def test_android_log_cache_capacity_reaches_intent_and_host_validation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'profile.json'
+            path.write_text(json.dumps({'schema_version': 2, 'extensions': {'android': {
+                'sdk_config': {'log_cache_limit_count': 12345}}}}))
+            for extra, capacity in (([], 20000), (['--profile', str(path)], 12345)):
+                args = arguments(extra)
+                profile = android_runner.profile_for(args)
+                command = android_runner.intent_arguments(args, profile, 'launch', {})
+                index = command.index('log_cache_limit_count')
+                self.assertEqual(command[index - 1:index + 2], ['--ei', 'log_cache_limit_count', str(capacity)])
+                observed = {}
+                for index, token in enumerate(command[:-2]):
+                    if token in ('--ei', '--ef', '--ez'):
+                        key, value = command[index + 1:index + 3]
+                        observed[key] = (value == 'true' if token == '--ez' else
+                                         int(value) if token == '--ei' else float(value))
+                observed['use_file_datastore'] = observed.pop('enable_file_datastore')
+                android_runner.validate_matrix_case({'config': observed}, profile)
+                observed['log_cache_limit_count'] = capacity + 1
+                with self.assertRaisesRegex(RuntimeError, 'log_cache_limit_count'):
+                    android_runner.validate_matrix_case({'config': observed}, profile)
+
     def test_empty_application_argument_does_not_become_the_current_directory(self):
         for value in ('', '   '):
             with self.subTest(value=value), patch('sys.stderr', new_callable=io.StringIO) as error, \

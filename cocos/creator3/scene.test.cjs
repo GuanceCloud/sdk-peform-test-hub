@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const ts = require('typescript');
 const {validateProfile} = require('./build/tests/PerfProfile');
 const {sceneHarness}=require('./scene-harness.cjs');
+const scriptedProfile = require('../configs/gameplay-scripted-creator3.json');
 test('node churn destroys and recreates a bounded subset without leaking active nodes', () => {
   const {scene,p} = sceneHarness(); p.engine.scene = 'node_churn'; validateProfile(p);
   const effective = scene.apply(p, {}); const initial = [...scene.root.children];
@@ -62,4 +63,74 @@ test('gameplay complexity is bounded and pool reuse is distinct from node creati
  assert.deepEqual(scene.root.children,initial);assert.equal(scene.root.children.length,123);
  const reapplied=scene.apply(p,{});assert.equal(reapplied.initialized_nodes,123);
  assert.equal(scene.root.children.length,123);assert.ok(initial.every(node=>node.destroyed));
+});
+
+test('scripted supply waves create, detach and destroy four visible nodes per minute', () => {
+  for (const rate of [1, 50]) {
+    for (const fps of [30, 60, 120]) {
+      const {scene,p} = sceneHarness(); Object.assign(p, structuredClone(scriptedProfile));
+      p.workload.baseline_rate_per_second = rate; p.engine.target_fps = fps;
+      const applied = scene.apply(p, {}), initial = [...scene.root.children];
+      assert.equal(applied.scene_workload_revision, 'space-patrol-scripted-lifecycle-v1');
+      assert.equal(applied.node_lifecycle.nodes_per_cycle, 4);
+      assert.equal(applied.initialized_nodes, 123);
+      let created = 0, destroyed = 0; const waves = new Set();
+      scene.resetGameplay();
+      for (let frame = 0; frame < 180 * fps; frame++) {
+        const row = scene.update(1/fps, true);
+        created += row.created_nodes; destroyed += row.destroyed_nodes;
+        const supplies = scene.root.children.filter(n => n.name.startsWith('Supply crate'));
+        assert.ok(supplies.length <= 4); assert.ok(scene.root.children.length <= 127);
+        for (const node of supplies) {
+          waves.add(node); assert.equal(node.layer, 33554432);
+          assert.ok(Math.abs(node.position[0]) <= 180 && Math.abs(node.position[1]) <= 250);
+        }
+      }
+      assert.equal(created, 12); assert.equal(destroyed, 12); assert.equal(waves.size, 12);
+      assert.ok([...waves].every(n => n.destroyed && !scene.root.children.includes(n)));
+      assert.deepEqual(scene.root.children, initial);
+    }
+  }
+});
+
+test('lifecycle phase reset separates warmup from measurement and idle creates no waves', () => {
+  const {scene,p} = sceneHarness(); Object.assign(p, structuredClone(scriptedProfile)); scene.apply(p, {});
+  assert.equal(scene.update(15).created_nodes, 0); // preview is not a run phase
+  const phase = seconds => {
+    scene.resetGameplay(); let created = 0, destroyed = 0;
+    for (let second = 0; second < seconds; second++) {
+      const row = scene.update(1, true); created += row.created_nodes; destroyed += row.destroyed_nodes;
+    }
+    return {created, destroyed};
+  };
+  assert.deepEqual(phase(60), {created:4, destroyed:4});
+  assert.deepEqual(phase(180), {created:12, destroyed:12});
+  scene.resetGameplay(); assert.equal(scene.update(10, true).created_nodes, 4);
+  const live = scene.root.children.filter(n => n.name.startsWith('Supply crate'));
+  assert.equal(scene.update(1, false).destroyed_nodes, 4);
+  assert.ok(live.every(n => n.destroyed)); assert.equal(scene.root.children.length, 123);
+  assert.equal(scene.update(100, false).created_nodes, 0);
+});
+
+test('stalls skip expired supply waves without a catch-up burst or leaked nodes', () => {
+  const {scene,p} = sceneHarness(); Object.assign(p, structuredClone(scriptedProfile)); scene.apply(p, {});
+  scene.resetGameplay(); assert.equal(scene.update(70, true).created_nodes, 4);
+  const old = scene.root.children.filter(n => n.name.startsWith('Supply crate'));
+  const row = scene.update(200, true);
+  assert.equal(row.created_nodes, 0); assert.equal(row.destroyed_nodes, 4);
+  assert.ok(old.every(n => n.destroyed)); assert.equal(scene.root.children.length, 123);
+  assert.equal(scene.update(41, true).created_nodes, 4);
+  assert.equal(scene.update(1, true).created_nodes, 0);
+  assert.equal(scene.apply(p, {}).initialized_nodes, 123);
+  assert.equal(scene.root.children.length, 123);
+});
+
+test('retained scripted profiles without lifecycle opt-in preserve their scene workload', () => {
+  const {scene,p} = sceneHarness(); Object.assign(p, structuredClone(scriptedProfile)); delete p.engine.node_lifecycle;
+  validateProfile(p); const applied = scene.apply(p, {});
+  assert.equal(applied.scene_workload_revision, 'space-patrol-scripted-v1');
+  assert.equal(applied.node_lifecycle, undefined);
+  for (let second = 0; second < 180; second++) {
+    const row = scene.update(1, true); assert.equal(row.created_nodes, 0); assert.equal(row.destroyed_nodes, 0);
+  }
 });

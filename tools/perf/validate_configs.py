@@ -108,6 +108,11 @@ def validate(config):
             execution = config.get('execution', {})
             require(execution.get('baseline_rate_per_second', 1) in (1, workload['medium_rate_per_second']),
                     'Scripted baseline must match Light or Medium')
+        lifecycle = config['engine'].get('node_lifecycle', 'none')
+        require(lifecycle in ('none', 'supply_wave_v1'), 'unsupported node lifecycle preset')
+        require(lifecycle == 'none' or (kind['kind'] == 'gameplay_scripted_v1'
+                and config['engine']['scene'] == 'gameplay_2d'),
+                'node lifecycle requires scripted gameplay')
         require(config['mode'] == 'standalone', 'example validator supports standalone profiles')
         require(config['required_gate'] == 'G1_ios_native_verified', 'missing iOS prerequisite')
         dependencies = config['dependencies']
@@ -123,6 +128,8 @@ def validate(config):
                 'standalone sdk contains unsupported native tuning or private connection values')
         for group in ('rum', 'logger', 'trace'):
             number(sdk[group]['sampleRate'], 0, 1, group + '.sampleRate')
+        if 'logCacheLimitCount' in sdk['logger']:
+            number(sdk['logger']['logCacheLimitCount'], 1000, 2147483647, 'logger.logCacheLimitCount', True)
         number(sdk['rum']['sessionOnErrorSampleRate'], 0, 1, 'RUM error sample')
         require(sdk['rum']['sampleRate'] > 0 or sdk['replay']['sampleRate'] == 0,
                 'normal Replay recording requires a sampled RUM session')

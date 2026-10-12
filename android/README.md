@@ -84,6 +84,11 @@ a new output directory for each comparison.
 | Sampling or module/storage combinations | `--mode matrix --suite core\|modules\|sampling\|storage`; inspect a `--plan-only` run first |
 | Manual exploration | Open the app, configure the connection/workload, select Light/Medium and SDK on/off, then start; use History to export |
 
+The performance profiles initialize the Log cache with a 20,000-record limit,
+shared by Light/Medium and Replay-off/on cases. Use
+`extensions.android.sdk_config.log_cache_limit_count` for an explicit profile
+override. The host records the requested capacity and the value passed to the SDK.
+
 For three matched rounds at both rates, reuse the installed app and environment:
 
 ```sh

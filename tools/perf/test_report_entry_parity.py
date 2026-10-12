@@ -182,6 +182,43 @@ class ReportEntryParityTests(unittest.TestCase):
                     self.assertEqual(generate(path)['status_dimensions']['delivery'], 'pending')
                 self.assertEqual((path / 'summary.json').read_text(), raw)
 
+    def test_recovery_cannot_hide_original_or_prior_attempt_transport_loss(self):
+        from test_upload_settlement_v4 import boundary
+        for field in ('discard_count', 'upload_rejected_count', 'http_400_count'):
+            for loss_scope in ('original', 'prior_attempt'):
+                with self.subTest(field=field, loss_scope=loss_scope):
+                    path = self.run_fixture('android', field + '-' + loss_scope, baseline='sdk-off')
+                    completed = boundary()
+                    completed['run_id'] = path.name
+                    completed['queue_snapshot']['upload_success_count'] = 441
+                    attempt = {'run_id': path.name, 'attempt_id': 'settled', 'status': 'completed',
+                               'identity_verified': True, 'config_verified': True,
+                               'storage_owner_verified': True, 'upload_completion': completed}
+                    failed = json.loads(json.dumps(completed))
+                    failed.update(status='failed', next_round_blocked=True)
+                    failed['queue_snapshot'][field] = 1
+                    original = {'version': 4, 'run_id': path.name, 'status': 'timeout'}
+                    attempts = []
+                    if loss_scope == 'original':
+                        original = failed
+                    else:
+                        attempts.append({**attempt, 'attempt_id': 'lost', 'status': 'failed',
+                                         'upload_completion': failed})
+                    attempts.append(attempt)
+                    (path / 'upload-recovery.jsonl').write_text(''.join(json.dumps(row) + '\n' for row in attempts))
+                    raw = json.dumps({'run_id': path.name, 'status': 'upload_pending',
+                                      'workload_status': 'completed', 'measurement_status': 'exploratory',
+                                      'delivery_status': 'unknown', 'upload_completion': original})
+                    (path / 'summary.json').write_text(raw)
+                    single = generate(path)
+                    grouped = summarize([path])
+                    word = build_analysis([path])
+                    self.assertEqual(single['status_dimensions']['delivery'], 'unknown')
+                    self.assertTrue(single['status_dimensions']['delivery_evidence_reasons'])
+                    self.assertEqual(grouped['runs'][0]['status_dimensions'], single['status_dimensions'])
+                    self.assertEqual(word['runs'][0]['status_dimensions'], single['status_dimensions'])
+                    self.assertEqual((path / 'summary.json').read_text(), raw)
+
     def test_matched_pair_and_repetitions_use_the_same_raw_values(self):
         baseline = self.run_fixture('ios', 'ios-off', cpu=10)
         current = self.run_fixture('ios', 'ios-on', baseline='ios-off', cpu=14)

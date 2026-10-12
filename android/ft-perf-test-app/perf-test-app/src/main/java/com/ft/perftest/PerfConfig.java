@@ -31,6 +31,7 @@ class PerfConfig {
     float traceSamplingRate = 1f;
     int pageSize = 10;
     int syncSleepTimeMs = 0;
+    int logCacheLimitCount = 20000;
     int durationSeconds = 60;
     int warmupSeconds = 10;
     int cooldownSeconds = 15;
@@ -77,6 +78,7 @@ class PerfConfig {
             config.traceSamplingRate = sp.getFloat("traceSamplingRate", config.traceSamplingRate);
             config.pageSize = sp.getInt("pageSize", config.pageSize);
             config.syncSleepTimeMs = sp.getInt("syncSleepTimeMs", config.syncSleepTimeMs);
+            config.logCacheLimitCount = sp.getInt("logCacheLimitCount", config.logCacheLimitCount);
             config.warmupSeconds = sp.getInt("warmupSeconds", config.warmupSeconds);
             config.durationSeconds = sp.getInt("durationSeconds", config.durationSeconds);
             config.lightRatePerSecond = sp.getInt("lightRatePerSecond", config.lightRatePerSecond);
@@ -120,6 +122,7 @@ class PerfConfig {
                 .putFloat("traceSamplingRate", traceSamplingRate)
                 .putInt("pageSize", pageSize)
                 .putInt("syncSleepTimeMs", syncSleepTimeMs)
+                .putInt("logCacheLimitCount", logCacheLimitCount)
                 .putInt("warmupSeconds", warmupSeconds)
                 .putInt("durationSeconds", durationSeconds)
                 .putInt("lightRatePerSecond", lightRatePerSecond)
@@ -180,6 +183,7 @@ class PerfConfig {
         traceSamplingRate = getFloatExtra(intent, "trace_sampling_rate", traceSamplingRate);
         pageSize = getIntExtra(intent, "page_size", pageSize);
         syncSleepTimeMs = getIntExtra(intent, "sync_sleep_time_ms", syncSleepTimeMs);
+        logCacheLimitCount = getIntExtra(intent, "log_cache_limit_count", logCacheLimitCount);
         warmupSeconds = getIntExtra(intent, "warmup_seconds", warmupSeconds);
         durationSeconds = getIntExtra(intent, "duration_seconds", durationSeconds);
         lightRatePerSecond = getIntExtra(intent, "light_rate_per_second", lightRatePerSecond);
@@ -230,6 +234,7 @@ class PerfConfig {
         requireRange("baseline_rate_per_second", baselineRatePerSecond, 1, 500);
         requireRange("page_size", pageSize, 5, 10000);
         requireRange("sync_sleep_time_ms", syncSleepTimeMs, 0, 5000);
+        requireRange("log_cache_limit_count", logCacheLimitCount, 1000, Integer.MAX_VALUE);
         requireSampling("log_sampling_rate", logSamplingRate);
         requireSampling("trace_sampling_rate", traceSamplingRate);
         if (enableSessionReplay && !enableRum) {
@@ -262,6 +267,7 @@ class PerfConfig {
         }
         pageSize = Math.max(1, pageSize);
         syncSleepTimeMs = Math.max(0, Math.min(5000, syncSleepTimeMs));
+        requireRange("log_cache_limit_count", logCacheLimitCount, 1000, Integer.MAX_VALUE);
         warmupSeconds = Math.max(0, warmupSeconds);
         durationSeconds = Math.max(1, durationSeconds);
         lightRatePerSecond = Math.max(1, lightRatePerSecond);
@@ -294,6 +300,7 @@ class PerfConfig {
         json.put("android_diagnostics", new JSONObject().put("sample_timings", diagnosticSampleTimings));
         json.put("page_size", pageSize);
         json.put("sync_sleep_time_ms", syncSleepTimeMs);
+        json.put("log_cache_limit_count", logCacheLimitCount);
         json.put("compress", compress);
         json.put("duration_seconds", durationSeconds);
         json.put("warmup_seconds", warmupSeconds);
@@ -319,6 +326,7 @@ class PerfConfig {
                 + ", RUM=" + enableRum
                 + ", Trace=" + enableTrace
                 + ", logSamplingRate=" + logSamplingRate
+                + ", logCacheLimitCount=" + logCacheLimitCount
                 + ", traceSamplingRate=" + traceSamplingRate
                 + ", FileDataStore=" + useFileDataStore
                 + ", autoSync=" + autoSync

@@ -170,6 +170,13 @@ def selected_status_evidence(run, summary):
             **{key: recovery[key] for key in ('run_id', 'status', 'identity_verified', 'config_verified',
                                              'storage_owner_verified') if key in recovery},
             'upload_completion': boundary_fields(recovery.get('upload_completion'))}
+    attempts = summary.get('upload_recovery_attempts')
+    if isinstance(attempts, list):
+        selected_summary['upload_recovery_attempts'] = [{
+            **{key: attempt[key] for key in ('run_id', 'identity_verified', 'config_verified',
+                                             'storage_owner_verified') if key in attempt},
+            'upload_completion': boundary_fields(attempt.get('upload_completion'))}
+            for attempt in attempts if isinstance(attempt, dict)]
     return {'run': {**{key: run[key] for key in run_keys if key in run},
                     'process_boundary': {'policy': (run.get('process_boundary') or {}).get('policy')},
                     'config': {'scenario': run['config']['scenario']}
@@ -284,6 +291,9 @@ def selected_acceptance_input(value):
             'analytical_comparison_eligible': item.get('analytical_comparison_eligible') if type(item.get('analytical_comparison_eligible')) is bool else None,
             'execution_provenance_reasons': [reason for reason in (item.get('execution_provenance_reasons') or [])
                                              if isinstance(reason, str) and reason],
+            'delivery_evidence_reasons': [reason for reason in
+                (item.get('delivery_evidence_reasons') or (item.get('status') or {}).get('delivery_evidence_reasons') or [])
+                if isinstance(reason, str) and reason],
             'metrics': selected_metric_facts(item.get('metrics')),
             'data_metrics': selected_metric_facts(item.get('data_metrics'))}
     return {'profile': {**select(profile, ('schema_version', 'profile_id', 'version')),

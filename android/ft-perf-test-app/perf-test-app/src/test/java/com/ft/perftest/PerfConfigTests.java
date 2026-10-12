@@ -11,6 +11,7 @@ public class PerfConfigTests {
         config.baselineRatePerSecond = 20;
         config.validateAutomatedRun();
         assertEquals(2, config.threadCount);
+        assertEquals(20000, config.logCacheLimitCount);
         for (float rate : new float[]{0f, 0.25f, 1f}) {
             config.logSamplingRate = rate;
             config.traceSamplingRate = rate;
@@ -30,7 +31,7 @@ public class PerfConfigTests {
     @Test public void automatedRunRejectsEveryOutOfRangeCommonField() {
         String[] fields = {"duration_seconds", "warmup_seconds", "cooldown_seconds", "repetitions",
                 "baseline_rate_per_second", "light_rate_per_second", "medium_rate_per_second", "thread_count",
-                "log_sampling_rate", "trace_sampling_rate"};
+                "log_sampling_rate", "trace_sampling_rate", "log_cache_limit_count"};
         for (String field : fields) {
             PerfConfig config = PerfConfig.defaults();
             config.baselineRatePerSecond = 20;
@@ -45,6 +46,7 @@ public class PerfConfigTests {
                 case "thread_count": config.threadCount = 9; break;
                 case "log_sampling_rate": config.logSamplingRate = -0.01f; break;
                 case "trace_sampling_rate": config.traceSamplingRate = 1.01f; break;
+                case "log_cache_limit_count": config.logCacheLimitCount = 999; break;
                 default: fail(field);
             }
             try {
@@ -53,6 +55,16 @@ public class PerfConfigTests {
             } catch (IllegalArgumentException expected) {
                 if (!expected.getMessage().contains(field)) fail(expected.getMessage());
             }
+        }
+    }
+
+    @Test public void logCacheCapacityIsValidatedAndExported() throws Exception {
+        PerfConfig config = PerfConfig.defaults();
+        config.baselineRatePerSecond = 20;
+        for (int count : new int[]{1000, 20000, Integer.MAX_VALUE}) {
+            config.logCacheLimitCount = count;
+            config.validateAutomatedRun();
+            assertEquals(count, config.toJson().getInt("log_cache_limit_count"));
         }
     }
 

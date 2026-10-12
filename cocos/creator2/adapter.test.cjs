@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 const { harness } = require('../creator3/runner-harness.cjs');
+const { sceneHarness } = require('../creator3/scene-harness.cjs');
 const { validateProfile } = require('./build/tests/PerfProfile.js');
 const fixture = path.join(__dirname, '../../tools/perf/fixtures/cocos-legacy-profile.json');
 const profile = () => ({...JSON.parse(fs.readFileSync(fixture)), creator_version: '2.4.9'});
@@ -96,6 +97,19 @@ test('Creator 2 runs the shared scripted Medium budget through its SDK bindings'
   assert.equal(row.sample_completed_count,3000); assert.equal(row.rum_action_count,2970);
   assert.equal(row.rum_error_count,30); assert.equal(row.workload_budgets.views.completed,2);
   assert.equal(h.files['run.json'].workload_definition.implementation_id,'cocos-gameplay-scripted-v1');
+});
+
+test('Creator 2 adapter retains visible node creation, detachment and destruction', () => {
+  const {scene,p}=sceneHarness(options());
+  Object.assign(p,JSON.parse(fs.readFileSync(path.join(__dirname,'../configs/gameplay-scripted-creator2.json'))));
+  const applied=scene.apply(p,{}); scene.resetGameplay();
+  assert.equal(applied.scene_workload_revision,'space-patrol-scripted-lifecycle-v1');
+  let created=0,destroyed=0;
+  for (let second=0;second<180;second++) {
+    const row=scene.update(1,true); created+=row.created_nodes;destroyed+=row.destroyed_nodes;
+    assert.ok(scene.root.children.length<=127);
+  }
+  assert.equal(created,12);assert.equal(destroyed,12);assert.equal(scene.root.children.length,123);
 });
 
 test('JSB helpers preserve zero, symbol keys and an own __proto__ property', () => {

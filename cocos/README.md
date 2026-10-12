@@ -59,6 +59,11 @@ Replay off, and SDK with Replay on. Android uses an ADB-reversed HTTP fixture.
 The runner installs once, uses a fresh process per case, retains SDK storage,
 observes upload settlement and collects each result.
 
+With the default `--pending-upload-policy wait`, a pending case gets upload-only
+recovery before the next case and final report. Recovery evidence is retained in
+the matrix and matching run export, including the last case. A cache discard or
+upload rejection remains a report concern after the remaining queue drains.
+
 For repeated observations, choose a new batch directory, use `--repetitions 3`
 and omit the duration/warmup overrides to retain the profile's 180 measured seconds
 and 60 seconds warmup. Light alone produces nine cases; `--tiers light medium`
@@ -90,8 +95,10 @@ at a time and retain the same scene, workload and device for baseline pairing.
 | --- | --- |
 | Duration, warmup, repetitions and Medium rate | Common CLI options / profile `workload` |
 | SDK sampling and supported native settings | Profile `sdk_config`; see [capabilities](configs/capabilities.json) and [parameter mappings](configs/parameter-mappings.json) |
+| Log cache capacity | Profile `sdk_config.logger.logCacheLimitCount`; 20,000 records in both maintained Creator profiles, shared by Light/Medium and Replay off/on |
 | Replay capture FPS and image policy | Profile `sdk_config.replay`; compare off/on under the same game workload |
 | Game FPS, quality and scene | Profile `engine`; supported scenes depend on workload/adapter |
+| Visible node creation/removal/destruction | Profile `engine.node_lifecycle`: `supply_wave_v1` or `none`; scripted gameplay only |
 | Manual exploration | Open the Performance/Gameplay screen, configure Connection and Test settings, select a case and start |
 
 ### Scripted gameplay Light and Medium
@@ -111,6 +118,28 @@ The maintained [Creator 3](configs/gameplay-scripted-creator3.json) and
 Every request verifies a 4 KiB response. Both tiers keep the same game cadence;
 Medium increases telemetry inputs. Baselines execute the same game and HTTP work
 without initializing the SDK. Inputs do not equal uploaded SDK events.
+
+Both maintained profiles enable `engine.node_lifecycle: "supply_wave_v1"`.
+Each 60-second phase cycle creates four visible moving supply-crate nodes at
+10 seconds, then calls `removeFromParent()` and `destroy()` at 20 seconds.
+At most four crates are live. Light, Medium, SDK-off baseline, Replay off and
+Replay on use the same cadence; the measured 180-second phase plans 12 creations
+and 12 removals/destruction calls. This does not add SDK inputs or HTTP requests.
+Projectiles and hit effects continue to reuse their preallocated slots.
+
+The lifecycle clock resets separately for warmup and measurement, and is inactive
+in preview and upload drain. An engine stall skips expired waves without replaying
+a backlog. Existing `created_nodes` and `destroyed_nodes` frame counters record
+actual operations; destruction counts are calls after detachment, while Cocos
+finishes destruction at frame end. Initialization and reset cleanup remain outside
+these measured counters. The applied engine definition records the preset, clock,
+late policy and `space-patrol-scripted-lifecycle-v1` scene revision, so this workload
+cannot be paired with the older scene as equivalent evidence.
+
+Set `engine.node_lifecycle` to `none` in an explicit profile to omit the crates.
+Retained profiles selecting an explicit scene without this field keep `none`;
+they do not silently inherit the new workload. Creator 2 uses the same maintained
+scene logic through its adapter on Android and iOS.
 
 Use complete 60-second measured cycles, warmup of 0 or 60 seconds and `--threads 1`.
 Light's stored rate value `1` selects the fixed script; its actual target is

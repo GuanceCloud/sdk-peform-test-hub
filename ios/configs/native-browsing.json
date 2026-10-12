@@ -22,6 +22,9 @@
         "kind": "browsing_v5"
       },
       "sdk_config": {
+        "FTLoggerConfig": {
+          "logCacheLimitCount": 20000
+        },
         "FTSessionReplayConfig": {
           "imagePrivacy": "FTImagePrivacyLevelMaskNone"
         }

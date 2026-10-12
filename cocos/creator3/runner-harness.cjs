@@ -76,7 +76,7 @@ function harness(verified = true, options = {}) {
   const profile = JSON.parse(fs.readFileSync(options.profilePath || path.join(__dirname, '../../tools/perf/fixtures/cocos-legacy-profile.json'), 'utf8'));
   if (options.creatorVersion) profile.creator_version = options.creatorVersion;
   profile.workload.warmup_seconds = 1;
-  const start = (scenario, baselineRate, replayEnabled = scenario !== 'baseline', links = {}) => runner.start(profile, scenario, {}, {}, {
+  const start = (scenario, baselineRate, replayEnabled = scenario !== 'baseline', links = {}) => runner.start(profile, scenario, {}, options.effectiveEngine ?? {}, {
     datakitUrl: 'http://fixture.invalid/', rumAppId: 'private-test', httpUrl: 'http://fixture.invalid/workload', httpWorkloadId: 'unit-test',
   }, replayEnabled, baselineRate, links);
   async function advance(target) {

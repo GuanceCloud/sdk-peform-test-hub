@@ -215,7 +215,7 @@ export class PerfController extends Component {
     const phase = this.runner?.gameplayPhase ?? 'idle';
     this.gamePhase = phase;
     if (this.scene) this.scene.inputLocked = this.runner.running && this.profile?.scenario_workload?.kind === 'gameplay_scripted_v1';
-    const engine = this.scene?.update(dt);
+    const engine = this.scene?.update(dt, phase !== 'idle');
     // SDK telemetry and artifact I/O are outside the measured scene update.
     this.scene?.dispatchGameEvents(); this.runner?.update(dt, engine);
     // Replay sees the scene camera. Keep runtime connection fields outside its

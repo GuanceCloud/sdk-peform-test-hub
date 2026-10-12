@@ -25,6 +25,17 @@ test('native-only tuning cannot silently pass through standalone config', () => 
   const p = profile(); p.sdk_config.sdk.autoSync = false;
   assert.throws(() => validateProfile(p), /unsupported native setting/);
 });
+test('public logger cache capacity defaults to 20000 and accepts an explicit override', () => {
+  const p = profile(); p.sdk_config.logger.logCacheLimitCount = 1000;
+  validateProfile(p);
+  for (const value of [999, 2147483648, 1000.5, null, '20000', true]) {
+    const invalid = profile(); invalid.sdk_config.logger.logCacheLimitCount = value;
+    assert.throws(() => validateProfile(invalid), /logger.logCacheLimitCount/);
+  }
+  assert.equal(original.sdk_config.logger.logCacheLimitCount, 20000);
+  delete p.sdk_config.logger.logCacheLimitCount;
+  validateProfile(p);
+});
 test('retired rolling quota and wrong sampling units are rejected', () => {
   const p = profile(); p.sdk_config.replay.maxBytesPerMinute = 1024;
   assert.throws(() => validateProfile(p), /Unsupported Replay field/);
@@ -53,6 +64,17 @@ test('logical concurrency is independent from the single engine thread', () => {
     const p = profile(); Object.assign(p.workload,patch); assert.throws(()=>validateProfile(p));
   }
   const p=profile(); delete p.workload.producer_count; delete p.workload.max_inflight_samples; validateProfile(p);
+});
+
+test('node lifecycle presets are explicit and restricted to scripted gameplay', () => {
+  const old = profile(); delete old.engine.node_lifecycle; validateProfile(old);
+  const disabled = profile(); disabled.engine.node_lifecycle = 'none'; validateProfile(disabled);
+  for (const patch of [{node_lifecycle:'unknown'}, {node_lifecycle:null}, {node_lifecycle:4}]) {
+    const p = profile(); Object.assign(p.engine, patch);
+    assert.throws(() => validateProfile(p), /Node lifecycle/);
+  }
+  const legacy = profile(); legacy.scenario_workload.kind = 'legacy';
+  assert.throws(() => validateProfile(legacy), /Node lifecycle/);
 });
 
 test('forced continuation records retained carryover without claiming settlement', () => {

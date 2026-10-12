@@ -19,7 +19,7 @@
   "measurement": {"sample_interval_ms": 1000, "build_type": "release", "physical_device_required": true},
   "sdk_config": {
     "FTSDKConfig": {"autoSync": true, "syncPageSize": 10, "syncSleepTime": 0, "compressIntakeRequests": true, "enableSDKDebugLog": false, "remoteConfiguration": false, "enableLimitWithDbSize": false, "dbCacheLimit": 104857600, "dbDiscardType": "FTDBDiscard"},
-    "FTLoggerConfig": {"sampleRate": 100, "enableCustomLog": true, "enableLinkRumData": true, "printCustomLogToConsole": false, "logCacheLimitCount": 5000, "discardType": "FTDiscard"},
+    "FTLoggerConfig": {"sampleRate": 100, "enableCustomLog": true, "enableLinkRumData": true, "printCustomLogToConsole": false, "logCacheLimitCount": 20000, "discardType": "FTDiscard"},
     "FTRumConfig": {"sampleRate": 100, "sessionOnErrorSampleRate": 0, "enableTraceUserView": false, "enableTraceUserAction": false, "enableTraceUserResource": false, "enableTrackAppCrash": true, "enableTrackAppANR": true, "enableTrackAppFreeze": false, "rumCacheLimitCount": 100000, "rumDiscardType": "FTRUMDiscard"},
     "FTTraceConfig": {"sampleRate": 100, "networkTraceType": "FTNetworkTraceTypeDDtrace", "enableAutoTrace": false, "enableLinkRumData": true},
     "FTSessionReplayConfig": {"sampleRate": 100, "sessionReplayOnErrorSampleRate": 0, "touchPrivacy": "FTTouchPrivacyLevelHide", "textAndInputPrivacy": "FTTextAndInputPrivacyLevelMaskAll", "imagePrivacy": "FTImagePrivacyLevelMaskAll", "enableSwiftUI": false, "externalRecorderMode": false}

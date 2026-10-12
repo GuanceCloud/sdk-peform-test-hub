@@ -79,7 +79,7 @@ def matrix_resolution(args, profile, case):
 
 
 def execute_compare(args, profile, run_case, fixture_context=None, case_factory=None,
-                    profile_variants=None, validate_case=None):
+                    profile_variants=None, validate_case=None, recover_case=None):
     """Matched exploratory cases: fresh processes, settled queues, retained storage."""
     from generate_report import load_run, comparison
     from generate_matrix_report import summarize, render, run_statistics
@@ -209,6 +209,25 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
                 directory = Path(result['run_dir']).resolve()
                 if not directory.is_relative_to((output / 'runs').resolve()):
                     raise RuntimeError('Collected case is outside this comparison')
+                if (pending_completed and recover_case is not None
+                        and (getattr(args, 'pending_upload_policy', None) or 'wait') == 'wait'):
+                    case['delivery_status'] = 'pending'
+                    from pending_uploads import recovery_arguments
+                    from upload_settlement import attach_recovery_evidence
+                    recovery_args = recovery_arguments(child, result['run_id'])
+                    recovery_args.output = output / 'upload-recovery' / case['matrix_case_id']
+                    print(f'Upload settlement: {case["matrix_case_id"]}', flush=True)
+                    recovered = io.StringIO()
+                    with redirect_stdout(recovered):
+                        recovery_code = recover_case(recovery_args)
+                    recovery = json.loads(recovered.getvalue())
+                    # Keep a failed attempt too, before deciding whether another
+                    # case may start. Original summaries and metrics stay intact.
+                    attach_recovery_evidence(directory, Path(recovery['evidence']))
+                    case['upload_recovery_evidence'] = recovery['evidence']
+                    if recovery_code or recovery.get('settled') is not True:
+                        raise RuntimeError('Upload recovery did not settle; storage and evidence retained')
+                    case['local_upload_settlement'] = 'recovered'
                 data = load_run(directory)
                 statistics = run_statistics(data)
                 if not statistics['valid']:
@@ -249,7 +268,8 @@ def execute_compare(args, profile, run_case, fixture_context=None, case_factory=
                         or ('replay_enabled' in case and bool(run.get('config', {}).get('enable_session_replay')) != case['replay_enabled'])):
                     raise RuntimeError('Case failed or collected evidence differs from the planned case')
                 try:
-                    require_settled_upload(run, data['summary'])
+                    from upload_settlement import read_recovery_attempts
+                    require_settled_upload(run, data['summary'], read_recovery_attempts(directory))
                 except RuntimeError:
                     if getattr(args, 'pending_upload_policy', 'fail') == 'fail':
                         raise

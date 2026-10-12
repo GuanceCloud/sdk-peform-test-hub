@@ -91,6 +91,23 @@
     },
     {
       "cli": null,
+      "profile": "extensions.cocos.sdk_config.logger.logCacheLimitCount",
+      "host": "sdk_config.logger.logCacheLimitCount",
+      "conversion": "identity_integer_1000_through_2147483647",
+      "default": 20000,
+      "host_ui": "Imported profile; shared Light/Medium SDK capacity",
+      "omitted_behavior": "shared runner resolves the maintained profile default; direct legacy host imports without this field retain the native SDK default"
+    },
+    {
+      "cli": null,
+      "profile": "extensions.cocos.engine.node_lifecycle",
+      "host": "engine.node_lifecycle",
+      "conversion": "identity",
+      "default": "supply_wave_v1",
+      "host_ui": "Imported profile; supply_wave_v1 or none, scripted gameplay only"
+    },
+    {
+      "cli": null,
       "profile": "extensions.cocos.measurement.sample_interval_ms",
       "host": "measurement.sample_interval_ms",
       "conversion": "identity",
@@ -142,6 +159,7 @@
       "duration": "complete 60-second cycles; default 180",
       "warmup": "0 or 60 seconds; default 60",
       "scene": "gameplay_2d only",
+      "node_lifecycle": "supply_wave_v1: create 4 visible crates at 10s and remove/destroy at 20s per 60s phase cycle; max 4 live; separate phase clocks; skip expired waves after stalls; none preserves the original scripted scene",
       "http": "one exact 4096-byte ASCII response per step; no downloaded images",
       "ui_default": "bundled scripted profile; explicit CLI defaults stay legacy"
     }

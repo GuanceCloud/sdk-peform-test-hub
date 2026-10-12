@@ -48,15 +48,70 @@ class CocosCompareTests(unittest.TestCase):
             summary.update(status='upload_pending', workload_status='completed')
             summary['upload_completion'].update(status='timeout', next_round_blocked=True)
         (directory / 'summary.json').write_text(json.dumps(summary))
-        print(json.dumps({'run_dir': str(directory)}))
+        print(json.dumps({'run_dir': str(directory), 'run_id': identifier,
+                          'workload_status': summary.get('workload_status', 'completed'),
+                          'upload_completion': summary['upload_completion']}))
         return 0
 
-    def execute(self, tiers=None, compare_replay=False, resolution=None):
+    def execute(self, tiers=None, compare_replay=False, resolution=None,
+                recover_case=None, pending_policy=None):
         args = SimpleNamespace(fresh_install=False, device='existing-device', platform='ios',
                                framework='cocos', target='simulator', output=self.output, tiers=tiers,
                                compare_replay=compare_replay, resolution=resolution)
+        if pending_policy is not None:
+            args.pending_upload_policy = pending_policy
         with redirect_stdout(io.StringIO()), patch('sys.stderr', new_callable=io.StringIO):
-            return execute_compare(args, self.profile, self.case, lambda path: nullcontext({}), cocos_cases)
+            return execute_compare(args, self.profile, self.case, lambda path: nullcontext({}), cocos_cases,
+                                   recover_case=recover_case)
+
+    def test_wait_recovers_final_case_and_retains_evidence_in_matrix(self):
+        from test_upload_settlement_v4 import boundary
+        self.pending = 2  # Last case: no next launch can collect its recovery.
+        recovered = []
+        def recover(child):
+            self.assertIsNone(child.app)
+            self.assertIsNone(child.profile)
+            source = self.output / 'runs' / 'case-2'
+            destination = child.output / 'runs' / child.run_id
+            destination.mkdir(parents=True)
+            (destination / 'run.json').write_bytes((source / 'run.json').read_bytes())
+            completed = boundary()
+            completed['run_id'] = child.run_id
+            completed['queue_snapshot']['upload_success_count'] = 20
+            attempt = {'run_id': child.run_id, 'attempt_id': 'verified-recovery', 'status': 'completed',
+                       'identity_verified': True, 'config_verified': True, 'storage_owner_verified': True,
+                       'upload_completion': completed}
+            (destination / 'upload-recovery.jsonl').write_text(json.dumps(attempt) + '\n')
+            recovered.append(child.run_id)
+            print(json.dumps({'run_id': child.run_id, 'settled': True, 'evidence': str(destination)}))
+            return 0
+        self.assertEqual(self.execute(['light'], recover_case=recover, pending_policy='wait'), 0)
+        self.assertEqual(recovered, ['case-2'])
+        matrix = json.loads((self.output / 'matrix.json').read_text())
+        self.assertEqual(matrix['cases'][-1]['local_upload_settlement'], 'recovered')
+        original = self.output / 'runs' / 'case-2'
+        self.assertEqual(json.loads((original / 'summary.json').read_text())['upload_completion']['status'], 'timeout')
+        self.assertTrue((original / 'upload-recovery.jsonl').is_file())
+        summary = json.loads((self.output / 'matrix_summary.json').read_text())
+        row = next(row for row in summary['runs'] if row['run_id'] == 'case-2')
+        self.assertEqual(row['status_dimensions']['delivery'], 'confirmed')
+
+    def test_failed_recovery_retains_attempt_and_stops_before_next_case(self):
+        self.pending = 1
+        def recover(child):
+            source = self.output / 'runs' / 'case-1'
+            attempt = {'run_id': child.run_id, 'attempt_id': 'failed-recovery',
+                       'status': 'pending', 'upload_completion': {'status': 'timeout'}}
+            (source / 'upload-recovery.jsonl').write_text(json.dumps(attempt) + '\n')
+            print(json.dumps({'settled': False, 'evidence': str(source)}))
+            return 1
+        self.assertEqual(self.execute(recover_case=recover, pending_policy='wait'), 1)
+        self.assertEqual(len(self.calls), 2)
+        matrix = json.loads((self.output / 'matrix.json').read_text())
+        self.assertEqual(matrix['cases'][1]['status'], 'upload_pending')
+        self.assertIn('did not settle', matrix['cases'][1]['reason'])
+        self.assertEqual(matrix['cases'][2]['status'], 'pending')
+        self.assertTrue((self.output / 'runs' / 'case-1' / 'upload-recovery.jsonl').is_file())
 
     def test_six_cases_have_same_load_and_explicit_replay_control(self):
         self.assertEqual(self.execute(), 0)

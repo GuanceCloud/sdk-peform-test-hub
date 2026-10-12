@@ -334,8 +334,32 @@ var FTPerfReportCore = (function () {
       boundary.consecutive_empty_samples >= required && keys.every(function (key) { return queues[key] === 0; });
   }
 
+  function transportLossReasons(run, summary) {
+    // Recovery observes a new diagnostic window. Draining the remaining queue
+    // cannot undo rejection or discard already recorded for the same workload.
+    var boundaries = [summary.upload_completion];
+    (Array.isArray(summary.upload_recovery_attempts) ? summary.upload_recovery_attempts : []).forEach(function (attempt) {
+      if (!attempt || typeof attempt !== 'object') return;
+      if (attempt.run_id === run.run_id && attempt.identity_verified === true &&
+          attempt.config_verified === true && attempt.storage_owner_verified === true)
+        boundaries.push(attempt.upload_completion);
+    });
+    var queues = boundaries.filter(function (boundary) {
+      return boundary && boundary.run_id === run.run_id && boundary.queue_snapshot;
+    }).map(function (boundary) { return boundary.queue_snapshot; });
+    function observed(keys) {
+      return queues.some(function (queue) {
+        return keys.some(function (key) { return Number.isInteger(queue[key]) && queue[key] > 0; });
+      });
+    }
+    var reasons = [];
+    if (observed(['discard_count'])) reasons.push('SDK discarded records; queue recovery cannot restore lost data');
+    if (observed(['upload_rejected_count', 'http_400_count'])) reasons.push('SDK upload rejection was recorded for this workload');
+    return reasons;
+  }
+
   function confirmedTransportSource(run, summary) {
-    if (!run.run_id || summary.run_id !== run.run_id) return null;
+    if (!run.run_id || summary.run_id !== run.run_id || transportLossReasons(run, summary).length) return null;
     if (['completed', 'stopped'].indexOf(summary.status) !== -1 && transportConfirmed(run, summary.upload_completion)) {
       return 'summary.upload_completion: SDK upload succeeded and observed queues drained; backend ingestion not required';
     }
@@ -448,6 +472,8 @@ var FTPerfReportCore = (function () {
         delivery: delivery, verdict: verdict,
         sources: {execution: executionSource, measurement: measurementSource,
           delivery: deliverySource, verdict: verdictSource}};
+      var lossReasons = !baseline && summary.run_id === run.run_id ? transportLossReasons(run, summary) : [];
+      if (lossReasons.length) result[caseID].delivery_evidence_reasons = lossReasons;
     });
     return result;
   }
@@ -699,8 +725,12 @@ var FTPerfReportCore = (function () {
       if (status.execution !== 'completed') engineeringReasons.push('Workload execution is incomplete');
       if (status.measurement !== 'valid' && status.measurement !== 'exploratory')
         engineeringReasons.push('Measurement evidence is unusable');
-      if (status.delivery !== policy.delivery_policy)
+      if (status.delivery !== policy.delivery_policy) {
         engineeringReasons.push('SDK upload settlement does not satisfy the case policy');
+        (item.delivery_evidence_reasons || []).forEach(function (reason) {
+          if (typeof reason === 'string' && reason) engineeringReasons.push(reason);
+        });
+      }
       if (policy.comparison_required && item.comparison_eligible !== true && item.analytical_comparison_eligible !== true)
         engineeringReasons.push('Analytical baseline pairing evidence is incomplete');
       outcomes[caseID] = {verdict: verdict, reasons: caseReasons, rules: rules,
@@ -992,25 +1022,35 @@ var FTPerfReportCore = (function () {
     var overall = validityVerdict !== 'pass' ? 'inconclusive' : loadVerdict;
     var labels = {pass: 'Workload target achieved', fail: 'Workload target not achieved',
       inconclusive: 'Workload achievement needs more evidence'};
-    var headline = validityVerdict !== 'pass' ? 'Report validity needs more evidence' :
+    var lossHeadline = validityReasons.some(function (reason) { return /SDK discarded records/.test(reason); }) ?
+      'SDK discarded data; report validation is blocked' :
+      validityReasons.some(function (reason) { return /SDK upload rejection/.test(reason); }) ?
+        'SDK upload rejection blocks report validation' : null;
+    var headline = validityVerdict !== 'pass' ? lossHeadline || 'Report validity needs more evidence' :
       loadVerdict === 'pass' ? 'Workload target achieved; report evidence valid' : labels[loadVerdict];
     var loadReasons = rules.filter(function (rule) { return rule.reason; }).map(function (rule) {
       return rule.case_id + ' / throughput_ratio: ' + rule.reason;
     });
     var reasons = validityReasons.concat(loadReasons);
     var steps = [];
-    if (validityReasons.length) steps.push('Complete the missing execution, collection, upload or pairing evidence');
+    var uploadReason = /Report upload settlement|SDK upload settlement|SDK discarded records|SDK upload rejection/;
+    if (validityReasons.some(function (reason) { return /SDK discarded records|SDK upload rejection/.test(reason); }))
+      steps.push('Resolve SDK cache discard or upload rejection and rerun the affected cases');
+    else if (validityReasons.some(function (reason) { return uploadReason.test(reason); }))
+      steps.push('Complete SDK upload settlement evidence');
+    if (validityReasons.some(function (reason) { return !uploadReason.test(reason); }))
+      steps.push('Complete the missing execution, collection, upload or pairing evidence');
     if (loadVerdict === 'fail') steps.push('Review completed samples and missed scheduling opportunities against the target');
     if (loadVerdict === 'inconclusive') steps.push('Collect completed throughput repetitions with sufficient coverage');
     if (!steps.length) steps.push('Use resource values and baseline differences to make your own performance judgment');
     return {assessment_scope: 'workload', tone: overall === 'pass' ? 'success' : overall === 'fail' ? 'danger' : 'warning',
-      headline: headline, gate: validityVerdict === 'pass' ? 'Report evidence valid' : 'Report validity needs more evidence',
+      headline: headline, gate: validityVerdict === 'pass' ? 'Report evidence valid' : lossHeadline || 'Report validity needs more evidence',
       conclusion: labels[loadVerdict], load_verdict: loadVerdict, validity_verdict: validityVerdict,
       report_verdict: overall, validity_checks: checks, rule_rows: rules,
       formal_conclusion: '', scope_note: 'Only workload achievement and report evidence validity are evaluated; resource performance is left to the user',
       uses_project_defaults: !!evaluation && typeof evaluation.profile_id === 'string' && evaluation.profile_id.indexOf('project-default-') === 0,
       rule: evaluation ? [evaluation.profile_id, evaluation.threshold_version].join(' · ') : null,
-      primary_reason: reasons[0] || 'Completed throughput, collection coverage, upload settlement and matching evidence are sufficient',
+      primary_reason: lossHeadline || reasons[0] || 'Completed throughput, collection coverage, upload settlement and matching evidence are sufficient',
       reasons: reasons, next_steps: steps,
       usage: 'CPU, memory, frames, disk and network values and baseline differences are descriptive measurements'};
   }

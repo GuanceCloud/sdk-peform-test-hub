@@ -1,6 +1,6 @@
 import { Camera, Color, director, game, Graphics, Label, Node, UITransform, view } from 'cc';
 import { GameEvent, GameSimulation } from './GameSimulation';
-import { PerfProfile, scenePresets } from './PerfProfile';
+import { gameplayNodeLifecycle, PerfProfile, scenePresets } from './PerfProfile';
 import type { GameStep } from './GameWorkload';
 
 /** Deterministic procedural 2D workload. 3D-specific features fail explicitly. */
@@ -22,6 +22,7 @@ export class PerfScene {
 
   resetGameplay(): void {
     this.pendingGameEvents = [];
+    this.removeSupplies(); this.lifecycleElapsed = 0; this.lastLifecycleCycle = -1;
     if (this.gameEnabled) this.gameplay = new GameSimulation(Math.ceil(this.particles.length/4), this.seed, e => this.pendingGameEvents.push(e), this.scripted);
   }
   applyGameStep(step: GameStep): boolean {
@@ -37,6 +38,10 @@ export class PerfScene {
   }
   private bolts: Node[] = [];
   private effects: Node[] = [];
+  private supplies: Node[] = [];
+  private lifecycleEnabled = false;
+  private lifecycleElapsed = 0;
+  private lastLifecycleCycle = -1;
   private elapsed = 0;
   private seed = 1;
   private moving = true;
@@ -56,11 +61,12 @@ export class PerfScene {
     // Cocos destruction is deferred until frame end. Detach old children first
     // so same-frame preview/start does not duplicate the exported node count.
     for (const child of [...this.root.children]) { child.removeFromParent(); child.destroy(); }
-    this.particles = []; this.bolts = []; this.effects = []; this.elapsed = 0;
+    this.particles = []; this.bolts = []; this.effects = []; this.supplies = []; this.elapsed = 0;
     this.seed = profile.engine.seed; this.moving = profile.engine.scene !== 'static_ui';
     this.churn = profile.engine.scene === 'node_churn'; this.nextChurn = 1; this.cursor = 0;
     this.gameEnabled = profile.engine.scene === 'gameplay_2d'; this.gameplay = undefined; this.hud = undefined;
     this.scripted = profile.scenario_workload?.kind === 'gameplay_scripted_v1';
+    this.lifecycleEnabled = this.scripted && this.gameEnabled && profile.engine.node_lifecycle === 'supply_wave_v1';
     const particles = this.gameEnabled ? Math.ceil(preset.particles * 1.25) : preset.particles;
     this.root.getComponent(UITransform)!.setContentSize(880, this.gameEnabled ? 700 : 280);
     this.createArena();
@@ -97,7 +103,8 @@ export class PerfScene {
     return {
       target_fps: profile.engine.target_fps, configured_fps: Number(game.frameRate),
       actual_render_fps: null, quality: profile.engine.quality, scene: profile.engine.scene,
-      scene_workload_revision: this.scripted ? 'space-patrol-scripted-v1' : this.gameEnabled ? 'space-patrol-gameplay-v3' : 'space-patrol-2d-v2',
+      scene_workload_revision: this.scripted ? (this.lifecycleEnabled ? 'space-patrol-scripted-lifecycle-v1' : 'space-patrol-scripted-v1') : this.gameEnabled ? 'space-patrol-gameplay-v3' : 'space-patrol-2d-v2',
+      ...(this.lifecycleEnabled ? { node_lifecycle: { ...gameplayNodeLifecycle } } : {}),
       gameplay: this.gameEnabled ? { version: this.scripted ? 4 : 3, input: this.scripted ? 'fixed_business_script_touch_disabled_during_run' : 'automatic_and_touch_shared_commands', physics_step_seconds: 1/60,
         battle_seconds: this.scripted ? 45 : 12, results_seconds: this.scripted ? 15 : 3,
         move_interval_seconds: this.scripted ? null : .5, fire_interval_seconds: this.scripted ? null : .25,
@@ -165,11 +172,45 @@ export class PerfScene {
     return particle;
   }
 
-  update(dt: number): Record<string, number> {
+  private removeSupplies(): number {
+    const count = this.supplies.length;
+    for (const node of this.supplies) { node.removeFromParent(); node.destroy(); }
+    this.supplies = [];
+    return count;
+  }
+
+  private updateSupplies(dt: number, phaseActive: boolean): { created: number; destroyed: number } {
+    if (!this.lifecycleEnabled || !phaseActive) return { created: 0, destroyed: this.removeSupplies() };
+    if (Number.isFinite(dt) && dt > 0) this.lifecycleElapsed += dt;
+    const preset = gameplayNodeLifecycle;
+    const cycle = Math.floor(this.lifecycleElapsed / preset.cycle_seconds);
+    const within = this.lifecycleElapsed - cycle * preset.cycle_seconds;
+    let created = 0, destroyed = 0;
+    if (this.supplies.length && (cycle !== this.lastLifecycleCycle || within >= preset.remove_destroy_seconds))
+      destroyed = this.removeSupplies();
+    // One wave in the current live window only. Stalls never replay expired waves.
+    if (within >= preset.spawn_seconds && within < preset.remove_destroy_seconds && cycle !== this.lastLifecycleCycle) {
+      this.lastLifecycleCycle = cycle;
+      for (let i = 0; i < preset.nodes_per_cycle; i++) {
+        const node = this.drawable(`Supply crate ${cycle + 1}.${i + 1}`, 30, 30);
+        const graphics = node.addComponent(Graphics);
+        graphics.fillColor = new Color(255, 193, 87, 255); graphics.rect(-15, -15, 30, 30); graphics.fill();
+        graphics.strokeColor = new Color(13, 24, 48, 255); graphics.lineWidth = 3;
+        graphics.moveTo(-8, 0); graphics.lineTo(8, 0); graphics.moveTo(0, -8); graphics.lineTo(0, 8); graphics.stroke();
+        this.supplies.push(node); created++;
+      }
+    }
+    for (let i = 0; i < this.supplies.length; i++)
+      this.supplies[i].setPosition(-180 + i * 120, 250 - (within - preset.spawn_seconds) * 30);
+    return { created, destroyed };
+  }
+
+  update(dt: number, phaseActive = false): Record<string, number> {
     const started = performance.now();
     let mutations = 0;
     this.elapsed += this.moving ? dt : 0;
     this.gameplay?.update(dt);
+    const lifecycle = this.updateSupplies(dt, phaseActive);
     if (this.churn && this.elapsed >= this.nextChurn) {
       // Bound churn per frame after stalls; never replay an unbounded backlog.
       mutations = Math.max(1, Math.floor(this.particles.length/10));
@@ -203,7 +244,7 @@ export class PerfScene {
     return { update_ms: performance.now()-started,
       active_nodes: this.gameEnabled ? this.root.children.filter(node => node.active).length : this.root.children.length,
       scene_child_nodes: this.root.children.length, ...(activity ?? {}),
-      created_nodes: mutations, destroyed_nodes: mutations,
-      transform_updates: this.particles.length + this.bolts.length + (this.player ? 1 : 0) + this.effects.filter(node => node.active).length };
+      created_nodes: mutations + lifecycle.created, destroyed_nodes: mutations + lifecycle.destroyed,
+      transform_updates: this.particles.length + this.bolts.length + (this.player ? 1 : 0) + this.effects.filter(node => node.active).length + this.supplies.length };
   }
 }

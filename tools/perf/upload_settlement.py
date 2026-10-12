@@ -1,6 +1,47 @@
 """Shared evidence checks for fresh-process continuation with retained storage."""
 
 import json
+import shutil
+
+
+def attach_recovery_evidence(run_directory, recovery_directory):
+    """Retain a verified export beside its original run without rewriting it."""
+    original = (run_directory / 'run.json').read_bytes()
+    if original != (recovery_directory / 'run.json').read_bytes():
+        raise RuntimeError('Upload recovery export does not match the original run')
+    run_id = json.loads(original)['run_id']
+    attempts = read_recovery_attempts(recovery_directory)
+    if not attempts or any(row.get('run_id') != run_id for row in attempts):
+        raise RuntimeError('Upload recovery export contains missing or foreign run evidence')
+    files = [recovery_directory / name for name in
+             ('upload-recovery.jsonl', 'upload-recovery-drain.jsonl')]
+    detail = recovery_directory / 'upload-recovery'
+    if detail.is_dir():
+        files.extend(path for path in detail.rglob('*') if path.is_file())
+    # Validate the complete copy before adding any files. Logs are append-only;
+    # immutable attempt details must never replace different retained evidence.
+    updates = []
+    for source in files:
+        if not source.is_file():
+            continue
+        if source.is_symlink():
+            raise RuntimeError('Upload recovery export contains a symbolic link')
+        relative = source.relative_to(recovery_directory)
+        destination = run_directory / relative
+        if destination.exists():
+            before, after = destination.read_bytes(), source.read_bytes()
+            append_only = relative.name in ('upload-recovery.jsonl', 'upload-recovery-drain.jsonl')
+            if before != after and (not append_only or not after.startswith(before)):
+                raise RuntimeError('Upload recovery export would replace retained evidence')
+            if before == after:
+                continue
+        updates.append((source, destination))
+    for source, destination in updates:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = destination.with_name(destination.name + '.tmp')
+        shutil.copyfile(source, temporary)
+        temporary.replace(destination)
+    return attempts
 
 
 def read_recovery_attempts(run_directory):

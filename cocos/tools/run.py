@@ -1204,7 +1204,8 @@ def main(argv=None, shared=False):
                 else:
                     fixture_context = lambda _path: nullcontext(runtime_environment(run_spec, os.environ))
                 return execute_compare(args, profile, callback,
-                                       fixture_context=fixture_context, case_factory=cocos_cases)
+                                       fixture_context=fixture_context, case_factory=cocos_cases,
+                                       recover_case=recover_cocos_uploads)
             if local_fixture and not (os.environ.get('FT_PERF_HTTP_URL') and os.environ.get('FT_PERF_HTTP_WORKLOAD_ID')):
                 if args.platform == 'android':
                     fixture = device_fixture(args.device, directory / 'http-workload.jsonl', kind=profile.get('scenario_workload', {}).get('kind', 'legacy'))

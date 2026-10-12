@@ -8,7 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from drain_policy import DEFAULT, resolve, collection_budget
-from upload_settlement import require_settled_upload, settled_v4, read_recovery_attempts
+from upload_settlement import (require_settled_upload, settled_v4, read_recovery_attempts,
+                               attach_recovery_evidence)
 
 
 RUN = '1234567890000-a1b2c3d4'
@@ -28,6 +29,37 @@ def boundary():
 
 
 class UploadSettlementV4Tests(unittest.TestCase):
+    def test_recovery_export_matches_identity_and_only_appends_evidence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            original, recovery = root / 'original', root / 'recovery'
+            original.mkdir(); recovery.mkdir()
+            identity = json.dumps({'run_id': RUN, 'build_identity': 'same-build'})
+            for path in (original, recovery):
+                (path / 'run.json').write_text(identity)
+            (original / 'summary.json').write_text('retained-original-summary')
+            first = json.dumps({'run_id': RUN, 'attempt_id': 'first'}) + '\n'
+            second = json.dumps({'run_id': RUN, 'attempt_id': 'second'}) + '\n'
+            (original / 'upload-recovery.jsonl').write_text(first)
+            (recovery / 'upload-recovery.jsonl').write_text(first + second)
+            detail = recovery / 'upload-recovery' / 'second'
+            detail.mkdir(parents=True)
+            (detail / 'sdk_diagnostics.json').write_text('{"records":1}')
+            attempts = attach_recovery_evidence(original, recovery)
+            self.assertEqual([row['attempt_id'] for row in attempts], ['first', 'second'])
+            self.assertEqual((original / 'upload-recovery.jsonl').read_text(), first + second)
+            self.assertEqual((original / 'summary.json').read_text(), 'retained-original-summary')
+            self.assertEqual((original / 'run.json').read_text(), identity)
+            self.assertEqual((original / 'upload-recovery' / 'second' / 'sdk_diagnostics.json').read_text(), '{"records":1}')
+            # Re-exporting the same attempt is safe; conflicting history is not.
+            attach_recovery_evidence(original, recovery)
+            (recovery / 'upload-recovery.jsonl').write_text(second)
+            with self.assertRaisesRegex(RuntimeError, 'replace retained evidence'):
+                attach_recovery_evidence(original, recovery)
+            (recovery / 'run.json').write_text(json.dumps({'run_id': RUN, 'build_identity': 'other-build'}))
+            with self.assertRaisesRegex(RuntimeError, 'does not match'):
+                attach_recovery_evidence(original, recovery)
+
     def test_native_ios_legacy_numeric_false_keeps_all_queue_checks(self):
         run = {'run_id': RUN, 'platform': 'ios', 'scenario': 'sdk_light'}
         summary = {'run_id': RUN, 'status': 'completed', 'workload_status': 'completed',
