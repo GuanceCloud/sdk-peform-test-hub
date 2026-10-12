@@ -215,7 +215,9 @@ static NSDictionary *FTPerfScreenState;
                     if (![NSFileManager.defaultManager createDirectoryAtURL:directory withIntermediateDirectories:YES attributes:nil error:&error]) @throw [NSException exceptionWithName:@"WriteFailed" reason:error.localizedDescription userInfo:nil];
                     BOOL used = [NSUserDefaults.standardUserDefaults boolForKey:@"FTPerfHasCreatedRun"];
                     [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"FTPerfHasCreatedRun"];
-                    data = @{@"path":directory.path, @"cache_isolation":used ? @"preserved" : @"fresh_install"};
+                    // The run-history marker is not evidence of a clean SDK cache.
+                    data = @{@"path":directory.path, @"cache_isolation":@"preserved",
+                             @"first_run_in_host_storage":@(!used)};
                 } else if ([action isEqual:@"export"]) {
                     NSData *summary = [NSData dataWithContentsOfURL:[directory URLByAppendingPathComponent:@"summary.json"]];
                     NSDictionary *row = summary ? [NSJSONSerialization JSONObjectWithData:summary options:0 error:nil] : nil;

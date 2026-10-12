@@ -1330,6 +1330,16 @@ Cocos host imports that omit the field still use the native SDK default.
 Treat a capacity adjustment as a new SDK configuration requiring new measurements,
 not as a repair to historical discarded records.
 
+Cocos host run-history markers are separate from SDK cache isolation. New hosts
+record `cache_isolation: preserved` and a separate
+`storage_initialization.first_run_in_host_storage` observation. The shared reader
+adapts a historical first-baseline `fresh_install` marker only with a matching
+runner launch and complete settled preserved-process evidence. The normalized
+run retains `cache_isolation_evidence`, matrix rows expose the normalization
+sources, and original JSON/sample files remain unchanged. This restores the
+baseline repetition group without claiming clean storage or changing acceptance
+requirements; unverified or conflicting history remains separate.
+
 
 ### Phase and capture diagnostics
 

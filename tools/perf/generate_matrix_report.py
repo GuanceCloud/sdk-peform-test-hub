@@ -462,6 +462,8 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
         canonical = json.dumps(condition, sort_keys=True, ensure_ascii=False)
         group_id = hashlib.sha256(canonical.encode()).hexdigest()[:16]
         row = {'run_id': identifier, 'group_id': group_id, 'metrics': stats['metrics'],
+               'normalization_sources': data.get('normalization_sources', []),
+               'cache_isolation_evidence': data['run'].get('cache_isolation_evidence'),
                'execution_provenance': data['execution_provenance'],
                'sdk_event_cache_evidence': stats['sdk_event_cache_evidence'],
                'uploaded_events': data.get('uploaded_events', {}),

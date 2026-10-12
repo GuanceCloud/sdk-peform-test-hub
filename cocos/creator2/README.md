@@ -62,6 +62,18 @@ integration, scene-lifecycle adaptation and resource copying; it preserves the
 installed editor. Build logs, manifests and artifact paths are retained under
 `perf-results/cocos/`. Export-only output is not a runnable app.
 
+The builder checks that the exported main script bundle contains the public
+storage-policy and first-run observation fields. Creator 2 can return success
+with a cached script bundle while its imported scripts have already changed;
+this check rejects that stale export instead of marking the app ready. Refresh
+the editor's script imports before rebuilding. This is a storage-metadata
+contract check, not a general proof that every compiled script matches its source.
+
+Android integration declares exported assets as Gradle inputs and synchronizes
+the Cocos-owned asset paths on changes. The builder also compares APK resources
+byte-for-byte with that export, preventing Gradle's legacy asset-copy hook from
+silently packaging stale scripts. Native compiler caches remain reusable.
+
 ### 2. Run and inspect a comparison
 
 Prepare the [shared environment](../../README.md#shared-runtime-environment), then

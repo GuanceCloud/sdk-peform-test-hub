@@ -171,6 +171,8 @@ export class PerfRun {
           trace_operation: sdkConfig.trace && sdkConfig.rum ? 'manual_headers_when_sdk_on' : 'disabled' } : {}) },
       effective_config: { engine: effectiveEngine, sdk: scenario === 'baseline' ? { sdk_initialized: false } : publicSDKConfig }, engine: effectiveEngine,
       http_workload_id: connection.httpWorkloadId || null, cache_isolation: this.store.cacheIsolation, performance_eligible: false,
+      storage_initialization: { schema_version: 1, source: 'native_host_run_history_marker',
+        first_run_in_host_storage: this.store.firstRunInHostStorage },
       performance_eligibility_reason: 'Native build type, device and complete measurement gate require host-side audit',
       config: { duration_seconds: p.workload.duration_seconds, rate_per_second: this.rate, thread_count: 1,
         producer_count: p.workload.producer_count ?? 8, max_inflight_samples: p.workload.max_inflight_samples ?? 256,

@@ -15,6 +15,58 @@ from test_measurement_contract import CONTRACT
 
 
 class ReportTests(unittest.TestCase):
+    def test_cocos_first_run_marker_requires_verified_preserved_storage_launch(self):
+        for platform in ('android', 'ios'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary) / 'launch-one' / 'runs' / 'run-one'
+                path.mkdir(parents=True)
+                boundary = {'version': 1, 'policy': 'settled_preserved_process_v1',
+                            'launch_id': 'launch-one', 'previous_run_id': None,
+                            'history_settled': True, 'sdk_storage_retained': True}
+                run = {'schema_version': 3, 'run_id': 'run-one', 'platform': 'cocos',
+                       'native_platform': platform, 'scenario': 'baseline',
+                       'host_launch_id': 'launch-one', 'cache_isolation': 'fresh_install',
+                       'execution_policy': 'exploratory_preserved_storage_v1',
+                       'process_boundary': boundary,
+                       'isolation_evidence': {'version': 1, 'launch_id': 'launch-one',
+                           'sdk_initialized_before_run': False, 'performance_runs_in_process': 1}}
+                launch = {'framework': 'cocos', 'platform': platform, 'native_platform': platform,
+                          'target': 'device', 'mode': 'single', 'scenario': 'baseline',
+                          'launch_id': 'launch-one', 'run_dir': str(path), 'process_boundary': boundary}
+                sidecar = path.parent.parent / 'launch.json'
+                def write(source, recorded):
+                    (path / 'run.json').write_text(json.dumps(source))
+                    sidecar.write_text(json.dumps(recorded))
+                write(run, launch)
+                original = {file: file.read_bytes() for file in (path / 'run.json', sidecar)}
+                data = load_run(path)
+                self.assertEqual(data['run']['cache_isolation'], 'preserved')
+                self.assertEqual(data['run']['cache_isolation_evidence']['reported_value'], 'fresh_install')
+                self.assertIs(data['run']['cache_isolation_evidence']['clean_sdk_storage_verified'], False)
+                self.assertTrue(any('legacy Cocos first-run marker' in value for value in data['normalization_sources']))
+                self.assertEqual({file: file.read_bytes() for file in original}, original)
+                variants = [
+                    ('missing previous identity', 'run', lambda v: v['process_boundary'].pop('previous_run_id')),
+                    ('previous run', 'run', lambda v: v['process_boundary'].update(previous_run_id='older')),
+                    ('forced boundary', 'run', lambda v: v['process_boundary'].update(policy='forced_preserved_process_v1')),
+                    ('storage unverified', 'run', lambda v: v['process_boundary'].update(sdk_storage_retained=False)),
+                    ('multiple process runs', 'run', lambda v: v['isolation_evidence'].update(performance_runs_in_process=2)),
+                    ('SDK already initialized', 'run', lambda v: v['isolation_evidence'].update(sdk_initialized_before_run=True)),
+                    ('launch mismatch', 'launch', lambda v: v.update(launch_id='other')),
+                    ('sidecar policy conflict', 'launch', lambda v: v['process_boundary'].update(sdk_storage_retained=False)),
+                    ('isolation identity conflict', 'run', lambda v: v['isolation_evidence'].update(launch_id='other')),
+                    ('unknown execution policy', 'run', lambda v: v.update(execution_policy='unknown')),
+                ]
+                for label, source, mutate in variants:
+                    with self.subTest(reject=label):
+                        values = {'run': copy.deepcopy(run), 'launch': copy.deepcopy(launch)}
+                        mutate(values[source]); write(values['run'], values['launch'])
+                        data = load_run(path)
+                        self.assertEqual(data['run']['cache_isolation'], 'fresh_install')
+                        self.assertNotIn('cache_isolation_evidence', data['run'])
+                write(run, launch); sidecar.unlink()
+                self.assertEqual(load_run(path)['run']['cache_isolation'], 'fresh_install')
+
     def test_native_execution_provenance_preserves_legacy_scalar_device_metadata(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)

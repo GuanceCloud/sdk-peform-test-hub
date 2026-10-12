@@ -163,6 +163,42 @@ def cocos_launch_evidence(path, run):
     return None
 
 
+def normalize_cocos_storage_policy(run, launch):
+    """Adapt the legacy first-run marker using a verified retained-storage launch.
+
+    The old native host called an unused run-history marker 'fresh_install'.
+    A matched preserved-process boundary establishes the actual comparison
+    policy; it still does not establish clean SDK storage or strict acceptance.
+    """
+    if (launch is None or run.get('platform') != 'cocos' or run.get('schema_version') != 3
+            or run.get('scenario') != 'baseline' or run.get('cache_isolation') != 'fresh_install'
+            or run.get('execution_policy') != 'exploratory_preserved_storage_v1'):
+        return False
+    boundary = run.get('process_boundary') or {}
+    recorded = launch.get('process_boundary') or {}
+    isolation = run.get('isolation_evidence') or {}
+    if not all(isinstance(value, dict) for value in (boundary, recorded, isolation)):
+        return False
+    expected = {'version': 1, 'policy': 'settled_preserved_process_v1',
+                'history_settled': True, 'sdk_storage_retained': True, 'previous_run_id': None}
+    if (not all(key in boundary and key in recorded
+                and type(boundary[key]) is type(value) and type(recorded[key]) is type(value)
+                and boundary[key] == recorded[key] == value for key, value in expected.items())
+            or type(isolation.get('version')) is not int or isolation['version'] != 1
+            or isolation.get('sdk_initialized_before_run') is not False
+            or type(isolation.get('performance_runs_in_process')) is not int
+            or isolation['performance_runs_in_process'] != 1
+            or isolation.get('launch_id') != run.get('host_launch_id')):
+        return False
+    run['cache_isolation'] = 'preserved'
+    run['cache_isolation_evidence'] = {
+        'schema_version': 1, 'reported_value': 'fresh_install', 'normalized_value': 'preserved',
+        'source': 'run.json:process_boundary and identity-matched ../../launch.json',
+        'reason': 'Legacy Cocos first-run marker; the recorded comparison retains SDK storage',
+        'clean_sdk_storage_verified': False}
+    return True
+
+
 def execution_provenance(run, launch, diagnostics):
     """Project recorded execution identity without certifying cache isolation.
 
@@ -250,6 +286,8 @@ def load_run(path):
     # records its validated device target beside the collection; use it only
     # when the raw run, directory, process boundary and sidecar identities agree.
     launch = cocos_launch_evidence(path, run)
+    if normalize_cocos_storage_policy(run, launch):
+        normalization_sources.append('run.json:cache_isolation (legacy Cocos first-run marker; verified preserved-process launch)')
     device = run.get('device')
     if launch is not None and isinstance(device, dict) and device.get('simulator') is None:
         device['simulator'] = launch['target'] == 'simulator'

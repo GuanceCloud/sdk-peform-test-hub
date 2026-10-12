@@ -47,7 +47,10 @@ function harness(verified = true, options = {}) {
       return { cpu_process_ms: now / 10, cpu_core_count: 2, memory_phys_footprint_bytes: 1024 };
     },
     NativeRunStore: class {
-      constructor(id) { this.runID = id; createCount++; }
+      constructor(id) {
+        this.runID = id; this.cacheIsolation = 'preserved';
+        this.firstRunInHostStorage = !options.hostStorageUsed && createCount === 0; createCount++;
+      }
       write(file, value) { files[file] = JSON.parse(JSON.stringify(value)); }
       append(file, row) { (files[file] ??= []).push(JSON.parse(JSON.stringify(row))); }
     },

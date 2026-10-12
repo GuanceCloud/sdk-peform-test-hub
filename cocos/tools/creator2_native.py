@@ -86,6 +86,31 @@ def integrate_android(directory, identity, versions):
                  '  sourceCompatibility JavaVersion.VERSION_1_8\n'
                  '  targetCompatibility JavaVersion.VERSION_1_8\n} }\n')
         gradle.write_text(text)
+    marker = '// FT_PERF_CREATOR2_EXPORTED_ASSETS'
+    if marker not in text:
+        # The legacy doLast copy has no inputs; Gradle may reuse old scripts.
+        text += '''
+// FT_PERF_CREATOR2_EXPORTED_ASSETS
+android.applicationVariants.all { variant ->
+    def ftPerfExport = file("${buildDir}/../../../../..")
+    variant.mergeAssets.inputs.files(fileTree(ftPerfExport) {
+        include 'assets/**', 'src/**', 'jsb-adapter/**', 'main.js', 'project.json'
+    }).withPropertyName('ftPerfCreator2Export')
+    variant.mergeAssets.doLast {
+        def ftPerfOutput = project.file(variant.mergeAssets.outputDir)
+        // Only replace the Cocos-owned exported resource layout.
+        ['assets', 'src', 'jsb-adapter', 'main.js', 'project.json'].each { name ->
+            delete new File(ftPerfOutput, name)
+        }
+        copy {
+            from ftPerfExport
+            include 'assets/**', 'src/**', 'jsb-adapter/**', 'main.js', 'project.json'
+            into ftPerfOutput
+        }
+    }
+}
+'''
+        gradle.write_text(text)
     namespace = 'http://schemas.android.com/apk/res/android'
     ET.register_namespace('android', namespace)
     manifest = app / 'AndroidManifest.xml'

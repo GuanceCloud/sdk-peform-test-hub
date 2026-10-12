@@ -54,15 +54,75 @@ class CocosCompareTests(unittest.TestCase):
         return 0
 
     def execute(self, tiers=None, compare_replay=False, resolution=None,
-                recover_case=None, pending_policy=None):
+                recover_case=None, pending_policy=None, run_case=None):
         args = SimpleNamespace(fresh_install=False, device='existing-device', platform='ios',
                                framework='cocos', target='simulator', output=self.output, tiers=tiers,
                                compare_replay=compare_replay, resolution=resolution)
         if pending_policy is not None:
             args.pending_upload_policy = pending_policy
         with redirect_stdout(io.StringIO()), patch('sys.stderr', new_callable=io.StringIO):
-            return execute_compare(args, self.profile, self.case, lambda path: nullcontext({}), cocos_cases,
+            return execute_compare(args, self.profile, run_case or self.case, lambda path: nullcontext({}), cocos_cases,
                                    recover_case=recover_case)
+
+    def test_initial_baseline_marker_keeps_three_groups_and_full_metric_repetitions(self):
+        from generate_report import load_run
+        from generate_word_report import build_analysis
+        self.profile['workload'].update(repetitions=3, duration_seconds=60, warmup_seconds=0)
+        originals = {}
+        def recorded_case(args, profile, source_environment):
+            launch_id = f'launch-{len(self.calls)}'
+            previous = f'case-{len(self.calls) - 1}' if self.calls else None
+            args.output = args.output / launch_id / 'runs'
+            captured = io.StringIO()
+            with redirect_stdout(captured): code = self.case(args, profile, source_environment)
+            result = json.loads(captured.getvalue())
+            path = Path(result['run_dir']); run = json.loads((path / 'run.json').read_text())
+            boundary = {'version': 1, 'policy': 'settled_preserved_process_v1',
+                        'launch_id': launch_id, 'previous_run_id': previous,
+                        'history_settled': True, 'sdk_storage_retained': True}
+            run.update(schema_version=3, host_launch_id=launch_id, process_boundary=boundary,
+                       cache_isolation='fresh_install' if previous is None else 'preserved',
+                       isolation_evidence={'version': 1, 'launch_id': launch_id,
+                           'sdk_initialized_before_run': False, 'performance_runs_in_process': 1})
+            run['config']['duration_seconds'] = 60
+            (path / 'run.json').write_text(json.dumps(run))
+            event = json.loads((path / 'stress.jsonl').read_text())
+            event.update(duration_ms=60000, value=args.baseline_rate * 60,
+                         sample_completed_count=args.baseline_rate * 60)
+            (path / 'stress.jsonl').write_text(json.dumps(event) + '\n')
+            resource = json.loads((path / 'resource_samples.jsonl').read_text())
+            resource['sample_interval_ms'] = 60000
+            (path / 'resource_samples.jsonl').write_text(json.dumps(resource) + '\n')
+            frame = json.loads((path / 'frame_samples.jsonl').read_text())
+            frame.update(foreground_duration_ms=60000, frame_count=3600,
+                         frame_times_ms=[1000 / 60] * 3600)
+            (path / 'frame_samples.jsonl').write_text(json.dumps(frame) + '\n')
+            (path.parent.parent / 'launch.json').write_text(json.dumps({
+                'framework': 'cocos', 'platform': 'ios', 'native_platform': 'ios', 'target': 'simulator',
+                'mode': 'single', 'scenario': args.scenario, 'launch_id': launch_id,
+                'run_dir': str(path), 'process_boundary': boundary}))
+            originals.update({file: file.read_bytes() for file in path.iterdir() if file.is_file()})
+            print(json.dumps(result)); return code
+        self.assertEqual(self.execute(['medium'], compare_replay=True, run_case=recorded_case), 0)
+        matrix = json.loads((self.output / 'matrix.json').read_text())
+        summary = json.loads((self.output / 'matrix_summary.json').read_text())
+        self.assertEqual(len(matrix['cases']), 9)
+        self.assertEqual(len(summary['groups']), 3)
+        self.assertEqual([g['valid_repetitions'] for g in summary['groups']], [3, 3, 3])
+        self.assertEqual({g['conditions']['cache_isolation'] for g in summary['groups']}, {'preserved'})
+        self.assertTrue(all(row['valid_count'] == 3 and row['verdict'] == 'pass'
+                            for row in summary['assessment']['validity_checks']))
+        self.assertEqual(sum(row['pair']['eligible'] for row in summary['runs']), 6)
+        self.assertEqual(sum(row['replay_pair']['eligible'] for row in summary['runs']), 3)
+        paths = [Path(c['run_dir']) for c in matrix['cases']]
+        self.assertEqual(load_run(paths[0])['run']['cache_isolation_evidence']['reported_value'], 'fresh_install')
+        links = {c['run_id']: {k: c[k] for k in ('baseline_run_id', 'replay_control_run_id') if c.get(k)}
+                 for c in matrix['cases'] if c.get('baseline_run_id')}
+        word = build_analysis(paths, links, acceptance_policy='default')
+        for key in ('groups', 'runs', 'assessment'):
+            self.assertEqual(summary[key], word[key])
+        self.assertEqual({file: file.read_bytes() for file in originals}, originals)
+
 
     def test_wait_recovers_final_case_and_retains_evidence_in_matrix(self):
         from test_upload_settlement_v4 import boundary

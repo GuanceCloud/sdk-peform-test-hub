@@ -26,6 +26,8 @@ for (const [scenario, replay] of [['baseline', false], ['sdk_light', false], ['s
     const h = harness(false, options({httpDelay: 5}));
     Object.assign(h.profile.workload, {duration_seconds: 2, warmup_seconds: 0});
     h.start(scenario, scenario === 'sdk_medium' ? 80 : 20, replay);
+    assert.equal(h.files['run.json'].cache_isolation, 'preserved');
+    assert.equal(h.files['run.json'].storage_initialization.first_run_in_host_storage, true);
     for (let ms = 0; ms <= 2300; ms += 1000/60) { await h.advance(ms); h.runner.update(1/60); }
     await h.advance(10000);
     assert.equal(h.files['run.json'].creator_version, '2.4.9');

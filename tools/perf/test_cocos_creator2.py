@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zipfile
 import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
@@ -22,6 +23,39 @@ from validate_configs import validate
 
 
 class Creator2Tests(unittest.TestCase):
+    def test_android_packaged_resources_reject_stale_exported_scripts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); export = root / 'export'; export.mkdir()
+            (export / 'main.js').write_text('current script')
+            (export / 'project.json').write_text('{}')
+            apk = root / 'app.apk'
+            with zipfile.ZipFile(apk, 'w') as z:
+                z.writestr('assets/main.js', 'old script'); z.writestr('assets/project.json', '{}')
+            with self.assertRaisesRegex(cocos_build.BuildError, 'stale'):
+                cocos_build.verify_creator2_android_resources(export, apk)
+            with zipfile.ZipFile(apk, 'w') as z:
+                z.writestr('assets/main.js', 'current script'); z.writestr('assets/project.json', '{}')
+            result = cocos_build.verify_creator2_android_resources(export, apk)
+            self.assertEqual(result['policy'], 'exact_export_copy_before_installation')
+            self.assertEqual(set(result['sha256']), {'main.js', 'project.json'})
+
+    def test_storage_metadata_export_rejects_stale_bundles(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            main = root / 'assets/main'; main.mkdir(parents=True)
+            script = main / 'index.current.js'
+            script.write_text('cache_isolation')
+            with self.assertRaisesRegex(cocos_build.BuildError, 'stale or unreadable'):
+                cocos_build.verify_creator2_storage_metadata_export(root)
+            script.write_text('cache_isolation storage_initialization first_run_in_host_storage')
+            record = cocos_build.verify_creator2_storage_metadata_export(root)
+            self.assertEqual(record['policy'], 'public_storage_metadata_contract_v1')
+            self.assertIn('assets/main/index.current.js', record['scripts_sha256'])
+            for token in record['required_tokens']:
+                script.write_text(' '.join(value for value in record['required_tokens'] if value != token))
+                with self.assertRaisesRegex(cocos_build.BuildError, token):
+                    cocos_build.verify_creator2_storage_metadata_export(root)
+
     def setUp(self):
         self.profile = json.loads((ROOT / 'tools/perf/fixtures/cocos-legacy-profile.json').read_text())
         self.profile['creator_version'] = '2.4.9'

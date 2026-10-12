@@ -2,6 +2,15 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { harness, settle } = require('./runner-harness.cjs');
 
+for (const used of [false, true]) test(`host-history used=${used} keeps the same retained-storage policy`, () => {
+  const h = harness(false, { hostStorageUsed: used }); h.start('baseline');
+  const run = h.files['run.json'];
+  assert.equal(run.cache_isolation, 'preserved');
+  assert.equal(run.storage_initialization.first_run_in_host_storage, !used);
+  assert.equal(run.performance_eligible, false);
+  assert.equal(h.counts().sdkStarts, 0);
+});
+
 test('pending physical acceptance permits exploratory runs without claiming acceptance', () => {
   const h = harness(false); h.start('sdk_light');
   assert.equal(h.files['run.json'].performance_eligible, false);

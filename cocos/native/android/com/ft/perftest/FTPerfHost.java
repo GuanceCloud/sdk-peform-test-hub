@@ -202,7 +202,9 @@ public final class FTPerfHost {
                     SharedPreferences preferences = GlobalObject.getActivity().getSharedPreferences("ft-perf-host", 0);
                     boolean used = preferences.getBoolean("has_created_run", false);
                     if (!preferences.edit().putBoolean("has_created_run", true).commit()) throw new IllegalStateException("Run marker write failed");
-                    data.put("path", directory.getAbsolutePath()).put("cache_isolation", used ? "preserved" : "fresh_install");
+                    // Creating a host run does not clear or verify the SDK cache.
+                    data.put("path", directory.getAbsolutePath()).put("cache_isolation", "preserved")
+                            .put("first_run_in_host_storage", !used);
                 } else if ("export".equals(action)) {
                     File[] files = directory.listFiles();
                     if (files == null) throw new IllegalArgumentException("Run not found");

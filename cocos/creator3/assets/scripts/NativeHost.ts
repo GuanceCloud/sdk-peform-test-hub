@@ -16,9 +16,11 @@ export function host<T = Record<string, unknown>>(action: string, payload: Recor
 
 export class NativeRunStore {
   readonly cacheIsolation: string;
+  readonly firstRunInHostStorage: boolean | null;
   constructor(readonly runID: string) {
-    const created = host<{ cache_isolation?: string }>('create', { run_id: runID });
+    const created = host<{ cache_isolation?: string; first_run_in_host_storage?: boolean }>('create', { run_id: runID });
     this.cacheIsolation = created.cache_isolation ?? 'unverified';
+    this.firstRunInHostStorage = typeof created.first_run_in_host_storage === 'boolean' ? created.first_run_in_host_storage : null;
   }
   write(file: string, value: unknown): void { host('write', { run_id: this.runID, file, value }); }
   append(file: string, value: unknown): void { host('append', { run_id: this.runID, file, value }); }

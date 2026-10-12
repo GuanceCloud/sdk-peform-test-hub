@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 COCOS = Path(__file__).resolve().parents[1]
 REPOSITORY = COCOS.parent
@@ -61,6 +62,38 @@ def asset_identity(config: dict, project: Path = PROJECT) -> str:
                     if path.suffix == '.meta' else path.read_bytes())
         digest.update(str(path.relative_to(project)).encode() + b'\0' + contents + b'\0')
     return digest.hexdigest()
+
+
+def verify_creator2_storage_metadata_export(export: Path) -> dict:
+    """Reject a stale script bundle missing the current public storage contract."""
+    scripts = sorted((export / 'assets/main').glob('index*.js'))
+    required = ('cache_isolation', 'storage_initialization', 'first_run_in_host_storage')
+    contents = {str(path.relative_to(export)): path.read_bytes() for path in scripts}
+    missing = [token for token in required
+               if not any(token.encode() in data for data in contents.values())]
+    if missing:
+        raise BuildError('Creator 2 exported a stale or unreadable storage-metadata script bundle: '
+                         + ', '.join(missing) + '; refresh the editor script import before rebuilding')
+    return {'schema_version': 1, 'policy': 'public_storage_metadata_contract_v1',
+            'required_tokens': list(required),
+            'scripts_sha256': {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()}}
+
+
+def verify_creator2_android_resources(export: Path, apk: Path) -> dict:
+    """Check packaged resources against the exact export before calling it ready."""
+    files = [export / name for name in ('main.js', 'project.json')]
+    for name in ('assets', 'src', 'jsb-adapter'):
+        files.extend(path for path in (export / name).rglob('*') if path.is_file())
+    hashes = {}
+    with zipfile.ZipFile(apk) as package:
+        names = set(package.namelist())
+        for path in files:
+            relative = path.relative_to(export).as_posix()
+            entry = 'assets/' + relative
+            if not path.is_file() or entry not in names or package.read(entry) != path.read_bytes():
+                raise BuildError(f'Android APK contains missing or stale Creator 2 resources: {relative}')
+            hashes[relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return {'schema_version': 1, 'policy': 'exact_export_copy_before_installation', 'sha256': hashes}
 
 
 def sync_creator2_ios_resources(export: Path, app: Path) -> dict:
@@ -482,6 +515,9 @@ module.exports = { load() {
                 hook.write_bytes(original)
             if (not args.assets_only and not native.is_dir()) or asset_identity(config, project) != fingerprint:
                 raise BuildError('Creator 2 did not export a stable native project')
+        self.manifest['script_export_validation'] = verify_creator2_storage_metadata_export(build_root)
+        self.save()
+        if not args.skip_export:
             atomic_json(marker, {'schema_version': 1, 'creator_version': '2.4.9', 'asset_input_sha256': fingerprint})
         if args.assets_only:
             if not (build_root / 'assets').is_dir() or not (build_root / 'src').is_dir():
@@ -603,6 +639,8 @@ module.exports = { load() {
         built = native / f'app/build/outputs/apk/{variant}/FTPerfCocos249-{variant}.apk'
         if not built.is_file():
             raise BuildError(f'Android build completed without the expected APK: {built}')
+        self.manifest['android_resource_export'] = verify_creator2_android_resources(native.parents[2], built)
+        self.save()
         artifact = self.output / built.name
         shutil.copy2(built, artifact)
         return artifact

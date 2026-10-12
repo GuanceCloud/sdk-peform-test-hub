@@ -59,6 +59,14 @@ Replay off, and SDK with Replay on. Android uses an ADB-reversed HTTP fixture.
 The runner installs once, uses a fresh process per case, retains SDK storage,
 observes upload settlement and collects each result.
 
+All cases in this preserved-storage comparison use `cache_isolation: preserved`,
+including the first baseline. `storage_initialization.first_run_in_host_storage`
+records the separate host-history marker; it never proves that SDK storage is clean.
+Historical first-baseline `fresh_install` markers are normalized only when an
+identity-matched runner sidecar and complete preserved-process boundary verify
+the actual policy. Raw files stay unchanged, and strict cache isolation remains
+unverified. Equivalent baseline repetitions then form one report group.
+
 With the default `--pending-upload-policy wait`, a pending case gets upload-only
 recovery before the next case and final report. Recovery evidence is retained in
 the matrix and matching run export, including the last case. A cache discard or
