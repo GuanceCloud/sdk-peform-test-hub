@@ -940,8 +940,24 @@ linked baseline. Strict eligibility still rejects preserved storage. The host ha
 Node. Workload-pair checks compare common workload fields, measurement sampling
 interval, controlled HTTP identity, run completion and HTTP fixture definitions;
 the host hashes HTTP identities before invoking Node. Pair context checks compare
-OS, device, engine/build, HTTP workload identity and initial thermal/power state;
-the host hashes their detailed values before invoking Node. Replay increment
+OS, device, engine/build, HTTP workload identity and power state. iOS native and
+Cocos hosts use `ios_nominal_fair_v1`: accumulated heat and transitions between
+thermal states 0 (nominal) and 1 (fair) are permitted, including different launch
+states. A recorded state 2 (serious) or 3 (critical) at launch, during warmup or
+measurement rejects SDK-total and Replay-increment pairs; matching hot states do
+not establish eligibility. Missing or invalid launch states remain ineligible.
+Drain-only heating does not invalidate an earlier measured window. Other native
+platforms retain their initial-state matching rule. The host sends only selected
+iOS phase/state observations and hashes private context before invoking Node.
+Matrix reports group permitted nominal/fair repetitions together and preserve
+actual initial states per run. The native App applies the same thermal rule to
+exploratory and strict pair analysis. Public thermal states are a conservative
+performance-limit proxy, not CPU-frequency measurements: eligible pairs mean no
+recorded serious/critical state, not proof of no throttling between observations.
+Historical exports without thermal samples cannot establish continuous monitoring.
+The scheduler retains its configured cooldown; this change does not add automatic
+cooling, retries, or mid-run cancellation. Raw results and SDK storage are retained.
+Replay increment
 pairs use the same core for on/off switches, SDK versions, requested groups and
 applied SDK settings; the host hashes private configuration groups. Eligible scalar pairs also
 use it for absolute and relative differences; a zero reference leaves the

@@ -1396,9 +1396,31 @@ var FTPerfReportCore = (function () {
       });
       var ae = a.environment && typeof a.environment === 'object' ? a.environment : {};
       var be = b.environment && typeof b.environment === 'object' ? b.environment : {};
-      if (!equal(ae.thermal_state, be.thermal_state)) reasons.push('Initial thermal state differs');
+      var thermalReasons = [], thermalPolicy = 'matching_initial_state';
+      if (a.native_platform === 'ios' && b.native_platform === 'ios') {
+        // Public iOS thermal states are a performance-limit proxy, not CPU clocks.
+        // Allow accumulated heat within nominal/fair; reject serious/critical
+        // observed at launch or during warmup/measurement, even if both match.
+        thermalPolicy = 'ios_nominal_fair_v1';
+        [pair.current, pair.reference].forEach(function (side) {
+          var states = [side.run.environment && side.run.environment.thermal_state];
+          (Array.isArray(side.resource_samples) ? side.resource_samples : []).forEach(function (row) {
+            if (row && (row.phase === 'warmup' || row.phase === 'measured') &&
+                present(row, 'thermal_state')) states.push(row.thermal_state);
+          });
+          states.forEach(function (state) {
+            var reason = !Number.isInteger(state) || state < 0 || state > 3
+              ? 'iOS thermal state unavailable or invalid'
+              : state >= 2 ? 'iOS thermal performance limitation observed' : null;
+            if (reason && thermalReasons.indexOf(reason) === -1) thermalReasons.push(reason);
+          });
+        });
+      } else if (!equal(ae.thermal_state, be.thermal_state)) {
+        thermalReasons.push('Initial thermal state differs');
+      }
+      reasons = reasons.concat(thermalReasons);
       if (!equal(ae.low_power_mode, be.low_power_mode)) reasons.push('Initial low power mode differs');
-      result[caseID] = {reasons: reasons};
+      result[caseID] = {reasons: reasons, thermal_reasons: thermalReasons, thermal_policy: thermalPolicy};
     });
     return result;
   }

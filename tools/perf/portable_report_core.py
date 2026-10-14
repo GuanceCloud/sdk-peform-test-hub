@@ -505,9 +505,16 @@ def pair_context_reasons(pairs):
         run = data.get('run') if isinstance(data.get('run'), dict) else {}
         selected = {key: comparable(run[key]) for key in keys if key in run}
         environment = run.get('environment') if isinstance(run.get('environment'), dict) else {}
-        selected['environment'] = {key: comparable(environment[key])
+        ios = run.get('native_platform') == 'ios'
+        if ios:
+            selected['native_platform'] = 'ios'
+        selected['environment'] = {key: json_safe(environment[key]) if ios and key == 'thermal_state'
+                                   else comparable(environment[key])
                                    for key in ('thermal_state', 'low_power_mode') if key in environment}
-        return {'run': selected}
+        samples = [{'phase': row['phase'], 'thermal_state': json_safe(row['thermal_state'])}
+                   for row in data.get('resource_samples', []) if isinstance(row, dict)
+                   and row.get('phase') in ('warmup', 'measured') and 'thermal_state' in row] if ios else []
+        return {'run': selected, 'resource_samples': samples}
 
     selected = {case_id: {'kind': pair.get('kind'), 'current': side(pair.get('current')),
                           'reference': side(pair.get('reference'))}

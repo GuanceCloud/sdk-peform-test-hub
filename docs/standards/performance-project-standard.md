@@ -203,6 +203,20 @@ particular error bound. Define any numeric tolerance before evaluating results.
 Balance case order where the host can provide equivalent initial conditions;
 when SDK hooks require baseline-first execution, record that order limitation.
 
+iOS native and framework pressure comparisons permit accumulated heat within
+the nominal/fair band (`NSProcessInfo.thermalState` 0/1). Initial states need not
+match within that band. Record actual launch states and warmup/measured thermal
+observations; aggregate allowed-band repetitions without splitting solely on
+0 versus 1. A recorded serious/critical state (2/3) at launch or during warmup or
+measurement excludes the pair from non-thermally-limited comparisons, including
+when both sides share that state. Drain-only heating does not invalidate earlier
+measurement. Missing/invalid launch evidence remains ineligible; historical
+missing samples cannot prove continuous monitoring. Public thermal states are a
+conservative performance-limit proxy, not evidence of actual CPU clocks or proof
+that no throttling occurred between samples. Preserve all raw results. This rule
+does not itself add automatic cooldown, retries or mid-run termination, and does
+not change power-mode, workload, delivery or storage-isolation requirements.
+
 Keep measured-phase CPU/memory separate from upload-tail observations. A fixed
 tail window or observed quiet interval may guide exploratory scheduling, with
 the policy, remaining work and observed tail recorded; neither is a delivery

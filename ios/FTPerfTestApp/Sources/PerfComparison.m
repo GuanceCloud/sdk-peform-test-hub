@@ -306,6 +306,12 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback, i
                 else if ([name isEqual:@"stress.jsonl"] && [sample[@"phase"] isEqual:@"complete"] && [sample[@"scenario"] isEqual:entry[@"scenario"]]) { lastStress = sample; completeEvents++; }
             }
         }
+        NSMutableArray *thermalSamples=[NSMutableArray new];
+        for (NSDictionary *sample in resourceSamples) {
+            if (([sample[@"phase"] isEqual:@"warmup"] || [sample[@"phase"] isEqual:@"measured"]) && sample[@"thermal_state"])
+                [thermalSamples addObject:@{@"phase":sample[@"phase"],@"thermal_state":sample[@"thermal_state"]}];
+        }
+        strictEvidence[@"resource_samples"]=thermalSamples;
         NSError *frameError=nil;
         NSDictionary *frameSummary=[PerfReportCore frameTimings:@{row[@"case_id"]:frameSamples} error:&frameError][row[@"case_id"]];
         if (frameError) row[@"frame_analysis_error"]=frameError.localizedDescription;
@@ -495,6 +501,8 @@ static NSDictionary *ReportResources(NSArray *samples, NSDictionary *fallback, i
         if (base && ![base[@"quality_eligible"] boolValue]) [pairReasons addObject:@"Baseline case is not quality eligible"];
         if (base && ![row[@"rate"] isEqual:base[@"rate"]]) [pairReasons addObject:@"Target rates differ"];
         if (base && ![row[@"scheduler"] isEqual:base[@"scheduler"]]) [pairReasons addObject:@"Schedulers differ"];
+        if (base && contextError) [pairReasons addObject:@"Shared pair context analysis unavailable"];
+        else if (base) [pairReasons addObjectsFromArray:contextResults[row[@"case_id"]][@"thermal_reasons"] ?: @[]];
         BOOL paired = pairReasons.count == 0;
         row[@"pair_eligible"] = @(paired); row[@"pair_reasons"] = pairReasons;
         NSArray *deltaKeys=@[@"cpu_pct",@"cpu_total_pct",@"footprint_bytes",@"thread_peak",@"fd_peak",@"fps"];

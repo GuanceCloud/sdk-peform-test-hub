@@ -31,7 +31,7 @@ from measurement_contract import (GENERATOR_VERSION, contract, duration_statisti
 from report_details import extra_metrics, event_cache_evidence, grid, disk_table, network_table, browsing_budget_table
 from report_sections import SECTIONS, assemble_sections
 from report_review_context import attach_review_context, review_html
-from portable_report_core import repeated_metrics, paired_deltas, report_status, report_assessment, selected_acceptance_input, workload_throughput
+from portable_report_core import repeated_metrics, paired_deltas, report_status, report_assessment, selected_acceptance_input, workload_throughput, pair_context_reasons
 from default_acceptance import resolve_default_acceptance, select_acceptance_policy, metric_definition
 from sdk_inner_log import SIGNAL_KEYS, count_log_signals
 from compatibility_evidence import collect_compatibility, compatibility_html
@@ -188,6 +188,13 @@ def conditions(data):
                   low_power_mode=run.get('environment', {}).get('low_power_mode'),
                   frame_sources=sorted({row.get('source', 'unknown') for row in data['frame_samples'] if row.get('phase') == 'measured'}),
                   api_quantile_methods=sorted({row.get('api_quantile_method', 'unrecorded') for row in data['stress'] if row.get('phase') == 'complete'}))
+    if run.get('native_platform') == 'ios':
+        thermal = pair_context_reasons({'run': {'kind': 'sdk_total', 'current': data, 'reference': data}})['run']
+        result.update(thermal_policy=thermal['thermal_policy'], thermal_reasons=thermal['thermal_reasons'])
+        if not thermal['thermal_reasons']:
+            # Pool nominal/fair repetitions under the same permitted heat band.
+            # Each row retains the actual launch state; raw artifacts stay intact.
+            result['initial_thermal_state'] = 'nominal_or_fair'
     return redact(result)
 
 
@@ -462,6 +469,7 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
         canonical = json.dumps(condition, sort_keys=True, ensure_ascii=False)
         group_id = hashlib.sha256(canonical.encode()).hexdigest()[:16]
         row = {'run_id': identifier, 'group_id': group_id, 'metrics': stats['metrics'],
+               'initial_thermal_state': data['run'].get('environment', {}).get('thermal_state'),
                'normalization_sources': data.get('normalization_sources', []),
                'cache_isolation_evidence': data['run'].get('cache_isolation_evidence'),
                'execution_provenance': data['execution_provenance'],
@@ -510,8 +518,10 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
             concerns.append('Fewer than three strict Replay pairs with verified delivery')
         if condition['initial_thermal_state'] is None or condition['low_power_mode'] is None:
             concerns.append('Initial thermal/power metadata unavailable')
-        elif condition['initial_thermal_state'] != 0 or condition['low_power_mode'] is not False:
+        elif (condition.get('thermal_policy') != 'ios_nominal_fair_v1' and condition['initial_thermal_state'] != 0
+              or condition['low_power_mode'] is not False):
             concerns.append('Initial thermal/power conditions require review')
+        concerns.extend(condition.get('thermal_reasons', []))
         if condition.get('config', {}).get('duration_seconds', 0) < 60:
             concerns.append('Measurement shorter than the 60-second core acceptance duration')
         if condition['cache_isolation'] != 'fresh_install':
