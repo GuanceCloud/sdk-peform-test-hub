@@ -3,6 +3,8 @@
 A workspace for testing how Guance mobile SDK configurations affect application
 performance on Android, iOS and Cocos hosts.
 
+Browse the [performance reports](https://static.guance.com/ft-sdk-package/perform_report/).
+
 ## Why this project exists
 
 Collecting more telemetry can improve observability, but it also consumes CPU,
