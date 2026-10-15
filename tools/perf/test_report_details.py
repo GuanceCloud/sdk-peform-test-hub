@@ -110,9 +110,11 @@ class ReportDetailTests(unittest.TestCase):
 
     def test_fps_delta_uses_relative_percent_and_display_bound_preserves_source(self):
         from report_presentation import resource_charts
-        paired = [{'render_fps_relative_pct': 2}, {'render_fps_relative_pct': 6.47e-12}]
+        paired = [{}, {'render_fps_relative_pct': 3}, {'render_fps_relative_pct': 6.47e-12}]
         original = copy.deepcopy(paired)
-        html = resource_charts(['C1', 'C2'], [{'render_fps': 60}, {'render_fps': 60}], paired_metrics=paired)
+        html = resource_charts(['C1', 'C2', 'C3'],
+                               [{'render_fps': 60}, {'render_fps': 61.2}, {'render_fps': 60 + 1e-10}],
+                               paired_metrics=paired, baseline_indices=[None, 0, 0])
         self.assertIn('Δ +2.00%', html)
         self.assertIn('Δ |change| &lt;0.01%', html)
         self.assertNotIn('Δ +2.00 pp', html)
@@ -124,7 +126,8 @@ class ReportDetailTests(unittest.TestCase):
             {'cpu_process_pct_total': 8.7, 'cpu_process_pct_single_core': 34.8},
             {'cpu_process_pct_total': 26.9, 'cpu_process_pct_single_core': 107.6}],
             paired_metrics=[{}, {'cpu_process_pct_total_delta': 18.2,
-                                  'cpu_process_pct_single_core_delta': 72.8}])
+                                  'cpu_process_pct_single_core_delta': 72.8}],
+            baseline_indices=[None, 0])
         self.assertEqual(large_panels(chart).count('aria-label="Process CPU by denominator"'), 1)
         self.assertIn('class="chart-card chart-card-compact"', chart)
         self.assertIn('All active cores', chart)
@@ -408,7 +411,7 @@ if __name__ == '__main__':
 
 
 class ReportImprovementTests(unittest.TestCase):
-    def test_peak_annotations_use_paired_differences_and_keep_zero_negative_and_missing(self):
+    def test_annotations_subtract_bar_values_and_keep_zero_negative_and_missing(self):
         from report_presentation import resource_charts
         from report_assets.svg_charts import cocos_bar_layout
         mib = 1048576
@@ -417,6 +420,7 @@ class ReportImprovementTests(unittest.TestCase):
                     'memory_native_heap_allocated_bytes_max': peak*mib,
                     'cpu_process_pct_total_max': cpu, 'cpu_process_pct_single_core_max': cpu*4}
                    for mean, peak, cpu in ((10, 12, 8), (12, 20, 10), (9, 11, 7), (13, 21, 11))]
+        metrics[1].update(cpu_process_pct_total_max=8, cpu_process_pct_single_core_max=28)
         pairs = [{}, {'memory_native_heap_allocated_bytes_delta': 1.5*mib,
                       'memory_native_heap_allocated_bytes_max_delta': 3*mib,
                       'cpu_process_pct_total_max_delta': 0,
@@ -425,7 +429,7 @@ class ReportImprovementTests(unittest.TestCase):
                   'memory_native_heap_allocated_bytes_max_delta': -2*mib}, {}]
         original = copy.deepcopy((metrics, pairs))
         output = resource_charts(labels, metrics, paired_metrics=pairs, include_peaks=True,
-                                 native_platform='android')
+                                 native_platform='android', baseline_indices=[None, 0, 0, 0])
 
         def chart(markup, title):
             return next(ET.fromstring(raw) for raw in re.findall(r'<svg.*?</svg>', markup, re.S)
@@ -434,8 +438,8 @@ class ReportImprovementTests(unittest.TestCase):
         heap = chart(large_panels(output), 'Native heap allocated')
         peaks = {rect.attrib['data-case']: rect.find('title').text for rect in heap.findall('rect')
                  if rect.attrib['data-series'] == 'Per-run peak · median across runs'}
-        self.assertIn('Δ +3.00 MiB', peaks['C2 sdk_light'])  # Displayed peak medians differ by 8 MiB.
-        self.assertIn('Δ -2.00 MiB', peaks['C3 sdk_medium'])
+        self.assertIn('Δ +8.00 MiB', peaks['C2 sdk_light'])
+        self.assertIn('Δ -1.00 MiB', peaks['C3 sdk_medium'])
         self.assertNotIn('Δ', peaks['C1 baseline'])
         self.assertNotIn('Δ', peaks['C4 sdk_light'])
         cpu = chart(large_panels(output), 'Process CPU peaks by denominator')
@@ -445,12 +449,26 @@ class ReportImprovementTests(unittest.TestCase):
         self.assertEqual((metrics, pairs), original)
         with cocos_bar_layout():
             preserved = resource_charts(labels, metrics, paired_metrics=pairs, include_peaks=True,
-                                        native_platform='android')
+                                        native_platform='android', baseline_indices=[None, 0, 0, 0])
         legacy = chart(preserved, 'Native heap allocated')
         legacy_peaks = [rect.find('title').text for rect in legacy.findall('rect')
                         if 'Per-run peak · median across runs' in rect.find('title').text]
         self.assertEqual(len(legacy_peaks), 4)
         self.assertTrue(all('Δ' not in title for title in legacy_peaks))
+
+    def test_bar_delta_requires_explicit_visible_baseline_and_metric_pair(self):
+        from report_presentation import resource_charts
+        metrics = [{'cpu_process_pct_total': 10}, {'cpu_process_pct_total': 18}]
+        pairs = [{}, {'cpu_process_pct_total_delta': 3}]
+        for references in (None, [None, None], [None, 2], [None, 1]):
+            output = resource_charts(['C1', 'C2'], metrics, paired_metrics=pairs,
+                                     baseline_indices=references)
+            self.assertNotIn('Δ +', output)
+        for absent in (None, float('nan')):
+            output = resource_charts(['C1', 'C2'], metrics,
+                                     paired_metrics=[{}, {'cpu_process_pct_total_delta': absent}],
+                                     baseline_indices=[None, 0])
+            self.assertNotIn('Δ +', output)
 
     def test_gameplay_counters_remain_missing_for_history_and_render_real_counts(self):
         from report_details import extra_metrics, events_table, GAME_FIELDS

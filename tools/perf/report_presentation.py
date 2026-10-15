@@ -842,16 +842,30 @@ def stress_charts(labels, metrics, targets, scenarios=None):
 
 def resource_charts(labels, metrics, delta=False, paired_metrics=None,
                     prepend_charts=None, cpu_wide=True, native_platform=None, include_peaks=False,
-                    include_frames=True):
+                    include_frames=True, baseline_indices=None):
     charts = list(prepend_charts or [])
     paired_metrics = paired_metrics or []
+    baseline_indices = baseline_indices or []
     show_peak_deltas = not uses_cocos_bar_layout()
 
     def annotations(key, unit, scale=1, relative=False):
         suffix = ' pp' if unit == '%' and not relative else unit
+        metric_key = key.removesuffix('_relative_pct' if relative else '_delta')
         result = []
-        for row in paired_metrics:
-            value = row.get(key)
+        for index, current in enumerate(metrics):
+            # Paired statistics establish eligibility only. A label on a value
+            # bar must describe that bar minus its displayed baseline bar.
+            reference = baseline_indices[index] if index < len(baseline_indices) else None
+            paired = paired_metrics[index] if index < len(paired_metrics) else {}
+            value = None
+            if (finite(paired.get(key)) and isinstance(reference, int)
+                    and 0 <= reference < len(metrics) and reference != index):
+                a, b = current.get(metric_key), metrics[reference].get(metric_key)
+                if finite(a) and finite(b):
+                    if not relative:
+                        value = a - b
+                    elif b != 0:
+                        value = (a - b) / abs(b) * 100
             if finite(value):
                 scaled = value * scale
                 sign = '+' if scaled > 0 else ''
@@ -874,7 +888,7 @@ def resource_charts(labels, metrics, delta=False, paired_metrics=None,
                            'annotations': annotations(key + '_delta', '%') if not delta else []})
     charts.append(bars('Process CPU by denominator' + (' delta vs baseline' if delta else ''),
                        labels, cpu_series, ' pp' if delta else '%',
-                       'All-core and one-core percentages have different denominators. One-core CPU may exceed 100%. Compare baseline and SDK within the same series; Δ marks a paired percentage-point change.',
+                       'All-core and one-core percentages have different denominators. One-core CPU may exceed 100%. Δ is the SDK bar value minus its linked baseline bar value, in percentage points, within the same series.',
                        wide=cpu_wide))
 
     if include_peaks and not delta:
@@ -917,6 +931,6 @@ def resource_charts(labels, metrics, delta=False, paired_metrics=None,
                     'color': '#16a34a', 'values': [row.get(key) for row in metrics],
                     'annotations': annotations('render_fps_relative_pct', '%', relative=True) if not delta else []}],
                   '%' if delta else ' FPS',
-                  'Δ is a paired relative percentage change. |change| <0.01% is a display bound; exact values remain in evidence.'))
+                  'Δ is the relative change between the SDK and linked baseline bar values. |change| <0.01% is a display bound; exact values remain in evidence.'))
     return chart_grid(charts, 'N/A — no eligible paired measurements. See the baseline exclusions below.' if delta
                       else 'N/A — no metrics meet measured coverage requirements.')

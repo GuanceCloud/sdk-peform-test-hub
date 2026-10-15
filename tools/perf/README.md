@@ -136,11 +136,13 @@ retain their recorded scenario cohorts. Comparisons of up to three cases stay
 in one Cartesian plot at every responsive width and in print, using wrapped
 case labels and staggered captions where needed. Larger comparisons may still
 use stacked panels with a shared scale.
-Native resource charts annotate both mean and peak bars with their respective
-valid paired differences. Each annotation is the median of per-run SDK minus
-linked-baseline values, not the difference between the two displayed medians.
-Missing pairs have no delta label; valid zero and negative deltas remain visible.
-CPU mean/peak deltas retain their own denominator and percentage-point unit.
+Resource charts annotate mean and peak bars with the SDK bar value minus the
+linked baseline bar value, calculated before display rounding. Eligible metric
+pairs and one unambiguous baseline in the same chart are required. Missing or
+ambiguous comparisons have no delta label; zero and negative differences remain
+visible. CPU differences retain their own denominator and percentage-point unit.
+Per-run paired difference medians remain separate analytical statistics in the
+data evidence and companion JSON; they do not supply value-bar annotations.
 
 `report_assets/svg_charts.py` owns this layout and `report_assets/report.css` owns
 responsive/print selection. Cocos retains its existing geometry through the

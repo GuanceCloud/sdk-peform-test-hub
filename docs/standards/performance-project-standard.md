@@ -546,11 +546,14 @@ observations. Place validated baseline pairs next to each other without changing
 their case IDs or comparison eligibility. The shared Android/iOS/Cocos HTML
 generators implement this layout; native in-app geometry remains an explicit
 presentation migration gap until its separately scoped redesign.
-Native resource mean and peak bars show their respective valid paired difference
-annotations: calculate each run's SDK value minus its linked baseline value,
-then take the median of those differences. Do not substitute the difference of
-the displayed medians. Preserve valid zero/negative differences and CPU
-denominators; absent pairs have no delta annotation.
+Resource mean and peak bar annotations show the SDK bar value minus its linked
+baseline bar value, calculated before display rounding. Require eligible metric
+pairs and one unambiguous baseline displayed in the same chart. Preserve zero
+and negative differences and CPU denominators; missing or ambiguous comparisons
+have no annotation. Keep analytical paired statistics separate: subtract each
+run's linked baseline before aggregating, then show the paired difference median
+and range in explicitly labeled evidence. These statistics may differ from the
+bar-value differences and must not be used as annotations on absolute-value bars.
 Render common workload, resource, traffic, and measured-phase timeline metrics
 with the same chart components and section placement on every host. Keep
 platform-specific measurements in clearly scoped additional charts; place

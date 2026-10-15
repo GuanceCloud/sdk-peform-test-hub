@@ -234,8 +234,9 @@ class CocosReportTests(unittest.TestCase):
         charts = resource_charts(['C1 baseline', 'C2 sdk_light'],
                     [{'cpu_process_pct_total_max': 10}, {'cpu_process_pct_total_max': 13}],
                     paired_metrics=[{}, {'cpu_process_pct_total_max_delta': -2}],
-                    include_peaks=True, native_platform='ios', include_frames=False)
-        self.assertIn('Δ -2.00 pp', charts)
+                    include_peaks=True, native_platform='ios', include_frames=False,
+                    baseline_indices=[None, 0])
+        self.assertIn('Δ +3.00 pp', charts)
         self.assertNotIn('Render FPS</h4>', charts)
         self.assertEqual(groups, original)
 

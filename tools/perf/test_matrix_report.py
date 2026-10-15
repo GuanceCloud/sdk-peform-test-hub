@@ -14,7 +14,7 @@ from test_measurement_contract import CONTRACT
 
 class MatrixReportTests(unittest.TestCase):
     def test_chart_order_uses_eligible_pairs_without_changing_ids_or_unpaired_order(self):
-        from generate_matrix_report import comparison_group_order, comparison_bar_group_labels, traffic_repetition_groups
+        from generate_matrix_report import comparison_group_order, comparison_bar_group_labels, comparison_baseline_indices, traffic_repetition_groups
         groups = [{'group_id': str(index), 'conditions': {'scenario': scenario}, 'run_ids': [str(index)]}
                   for index, scenario in enumerate(('baseline', 'baseline', 'baseline',
                                                     'sdk_light', 'sdk_light', 'sdk_medium'), 1)]
@@ -27,6 +27,8 @@ class MatrixReportTests(unittest.TestCase):
         original = copy.deepcopy(summary)
         ordered = comparison_group_order(summary)
         self.assertEqual([group['group_id'] for group in ordered], ['2', '4', '1', '5', '3', '6'])
+        self.assertEqual(comparison_baseline_indices(summary, ordered), [None, 0, None, 2, None, 4])
+        self.assertEqual(comparison_baseline_indices(summary, [groups[3], None]), [None, None])
         self.assertEqual([group['label'].split()[0] for group in traffic_repetition_groups(groups, ordered)],
                          ['C2', 'C4', 'C1', 'C5', 'C3', 'C6'])
         self.assertEqual(comparison_bar_group_labels(summary), {
@@ -39,6 +41,7 @@ class MatrixReportTests(unittest.TestCase):
         summary['runs'].append({'run_id': 'repeat-6', 'group_id': '6',
                                 'pair': {'eligible': True, 'baseline_run_id': '1'}})
         self.assertNotIn('C6 sdk_medium', comparison_bar_group_labels(summary))
+        self.assertIsNone(comparison_baseline_indices(summary, groups)[5])
 
     def test_verdict_diagnostics_preserve_sources_and_strict_pair_reasons(self):
         from report_presentation import status_cards, verdict_diagnostics
@@ -748,6 +751,40 @@ class MatrixReportTests(unittest.TestCase):
         sections = ['id="resources"', 'id="stress"', 'id="timelines"', 'id="compatibility"', 'id="raw"', 'id="json"']
         self.assertEqual([text.index(section) for section in sections], sorted(text.index(section) for section in sections))
 
+    def test_repeated_cpu_bar_deltas_do_not_use_median_of_paired_differences(self):
+        # The SDK median and paired-difference median come from different rounds.
+        for platform, native in (('android', 'android'), ('ios', 'ios'),
+                                  ('cocos', 'android'), ('cocos', 'ios')):
+            with self.subTest(platform=platform, native_platform=native):
+                def host(run):
+                    run.update(platform=platform, native_platform=native)
+                prefix = f'{platform}-{native}'
+                paths = []
+                for index, (baseline, current) in enumerate(((23.877133, 24.424938),
+                                                            (19.124427, 28.489126),
+                                                            (33.188495, 29.092932))):
+                    base_id = f'{prefix}-base-{index}'
+                    for name, value, reference in ((base_id, baseline, None),
+                                                   (f'{prefix}-sdk-{index}', current, base_id)):
+                        path = self.run_fixture(name, cpu=value, baseline=reference, changes=host)
+                        sample_path = path / 'resource_samples.jsonl'
+                        row = json.loads(sample_path.read_text())
+                        row['cpu_process_pct_single_core'] = value * 6
+                        sample_path.write_text(json.dumps(row) + '\n')
+                        paths.append(path)
+                result = summarize(paths)
+                sdk = next(group for group in result['groups'] if group['conditions']['scenario'] != 'baseline')
+                self.assertAlmostEqual(sdk['paired_deltas']['cpu_process_pct_total_delta']['median'], .547805)
+                original = copy.deepcopy(result)
+                with patch('report_presentation.build_grouped_bar_chart', return_value='') as chart:
+                    rendered = render(result, paths, lang='zh')
+                cpu = next(call for call in chart.call_args_list if call.args[0] == 'Process CPU by denominator')
+                self.assertEqual(cpu.args[2][0]['annotations'], [None, 'Δ +4.61 pp'])
+                self.assertEqual(cpu.args[2][1]['annotations'], [None, 'Δ +27.67 pp'])
+                self.assertIn('逐轮配对差值中位数单独列在数据证据中', rendered)
+                self.assertIn('可能与核心性能图中的柱值之差不同', rendered)
+                self.assertEqual(result, original)
+
     def test_common_matrix_charts_use_the_same_components_on_all_hosts(self):
         titles = ('Stress Throughput: Target vs Actual', 'Stress Completion Ratio',
                   'SDK Call Group Tail Duration', 'SDK Generated Calls', 'Process CPU by denominator')
@@ -804,7 +841,7 @@ class MatrixReportTests(unittest.TestCase):
         delta = [call for call in chart.call_args_list
                  if call.args[0] == 'Process CPU by denominator delta vs baseline']
         self.assertEqual(delta, [])
-        self.assertIn('实测值与配对差值共用', rendered)
+        self.assertIn('核心性能展示实测值及柱值之差', rendered)
         comparison = rendered.split('id="section-comparisons"', 1)[1].split('id="section-specialized"', 1)[0]
         self.assertNotIn('未提供关联的有效基线', comparison)
 

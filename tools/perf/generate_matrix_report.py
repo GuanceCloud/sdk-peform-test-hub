@@ -660,6 +660,17 @@ def comparison_group_order(summary):
     return ordered + [group for group in summary['groups'] if group['group_id'] not in seen]
 
 
+def comparison_baseline_indices(summary, selected):
+    """Resolve only unambiguous eligible baselines present in this chart."""
+    references = comparison_group_references(summary)
+    positions = {group['group_id']: index for index, group in enumerate(selected) if group}
+    result = []
+    for group in selected:
+        baselines = references.get(group['group_id'], set()) if group else set()
+        result.append(positions.get(next(iter(baselines))) if len(baselines) == 1 else None)
+    return result
+
+
 def comparison_bar_group_labels(summary):
     """Layout families require one unambiguous, eligible baseline group."""
     labels = {group['group_id']: chart_case_label(index, group['conditions'])
@@ -1111,7 +1122,7 @@ def _render(summary, paths=(), lang="en"):
         workload_charts.append(heading + stress_charts(labels, metrics, targets, scenarios))
     sections = ['<p class="muted">Mean and peak bars show medians of per-run duration-weighted means and measured peaks, respectively. Exact values, ranges, sample counts and coverage remain in data evidence.</p>',
                 '<p class="muted">PSS, Java heap, Native heap and private dirty memory have different accounting scopes; do not add them together.</p>']
-    delta_note = 'Orange Δ labels show medians of per-run paired differences against the linked baseline, separately for means and peaks; missing pairs have no Δ label.'
+    delta_note = 'Orange Δ labels show each SDK bar value minus its linked baseline bar value, separately for means and peaks, before display rounding. Per-run paired difference medians are listed separately in data evidence. Missing or ambiguous baseline comparisons have no Δ label.'
     sections.append('<p class="muted">' + delta_note + '</p>')
     for panel_index, (labels, selected, heading) in enumerate(comparison_panels):
         metrics = [{key: value.get('median') for key, value in group['metrics'].items()} if group else {}
@@ -1122,6 +1133,7 @@ def _render(summary, paths=(), lang="en"):
                             for group in selected if group}
         native_platform = next(iter(native_platforms)) if len(native_platforms) == 1 else None
         sections.append(heading + resource_charts(labels, metrics, paired_metrics=paired,
+            baseline_indices=comparison_baseline_indices(summary, selected),
             prepend_charts=[traffic_chart] if panel_index == 0 and traffic_chart else None,
             cpu_wide=False, native_platform=native_platform, include_peaks=True,
             include_frames=not any(group and group['conditions'].get('platform') == 'cocos' for group in selected)))
@@ -1136,7 +1148,7 @@ def _render(summary, paths=(), lang="en"):
                  '<p class="muted">Deltas require explicitly linked, comparable baseline runs. CPU absolute deltas use percentage points. Same-process cache isolation cannot supply accepted overhead.</p>']
     if any(g['conditions'].get('cache_isolation') == 'preserved' and g['paired_repetitions'] for g in summary['groups']):
         sections.append('<p class="data-note">Preserved-storage pairs show exploratory differences after queue settlement and fresh-process launch. SDK caches remain on disk; these differences do not establish strict isolated overhead or confirmed backend delivery.</p>')
-    sections.append('<p class="muted">Measured values and paired differences share the charts in Core Performance.</p>')
+    sections.append('<p class="muted">Core Performance shows measured values and differences between bar values. Per-run paired difference medians are listed separately in data evidence.</p>')
     pairing_rows = []
     for index, group in enumerate(summary['groups'], 1):
         if group['conditions'].get('scenario') == 'baseline':
@@ -1255,6 +1267,7 @@ def _render(summary, paths=(), lang="en"):
                      table([{'metric': key, **value} for key, value in group['metrics'].items()
                             if not key.startswith('network_') and key not in ('http_response_body_bytes', 'replay_upload_bytes')], [('metric', 'Per-run metric'), ('median', 'Median'), ('min', 'Minimum'), ('max', 'Maximum'), ('count', 'Valid runs')]),
                      '<h3>Matched baseline deltas</h3>',
+                     '<p class="muted">These medians are calculated after subtracting each run\'s linked baseline. They can differ from the differences between bar values in Core Performance.</p>',
                      table([{'metric': key, **value} for key, value in group['paired_deltas'].items() if not key.startswith('network_')], [('metric', 'Metric (CPU absolute = pp)'), ('median', 'Median'), ('min', 'Minimum'), ('max', 'Maximum'), ('count', 'Pairs')]),
                      table(group['review_flags'], [('metric', 'Review metric'), ('median', 'Median'), ('threshold', 'Review line'), ('reason', 'Reason')]),
                      '<details><summary>Run identities</summary><pre>' + display(group['run_ids']) + '</pre></details>']
