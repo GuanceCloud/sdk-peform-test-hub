@@ -80,6 +80,7 @@ test('wrong fixture bytes cannot satisfy scripted completion budgets',async()=>{
 });
 test('a stalled engine skips expired commands without rewriting the remaining plan',async()=>{
   const h=harness(true,{httpDelay:1}); Object.assign(h.profile,structuredClone(profile));
+  h.profile.scenario_workload.admission_policy='shared_v1';
   h.profile.workload.duration_seconds=60; h.profile.workload.warmup_seconds=0;
   const commands=[]; h.runner.onGameStep=s=>{commands.push(s);return true;};
   h.start('baseline',1,false); await h.advance(1); h.at(5000); await h.advance(61000);
@@ -87,6 +88,62 @@ test('a stalled engine skips expired commands without rewriting the remaining pl
   assert.equal(r.sample_expired_count,2); assert.equal(r.sample_target_count,30);
   assert.equal(commands.filter(s=>s.offset_ms===2000).length,0);
   assert.ok(commands.some(s=>s.offset_ms===6000)); assert.equal(r.workload_budgets.moves.completed,5);
+});
+
+test('reserved business admission tolerates a 300 ms frame stall and records the late command', async()=>{
+  const h=harness(true,{httpDelay:1}); Object.assign(h.profile,structuredClone(profile));
+  Object.assign(h.profile.workload,{duration_seconds:60,warmup_seconds:0});
+  const commands=[]; h.runner.onGameStep=s=>{commands.push(s);return true;};
+  h.start('sdk_medium',50,false); await h.advance(1990); h.at(2300); await h.advance(61000);
+  const r=h.files['stress.jsonl'].find(r=>r.phase==='complete');
+  assert.equal(r.workload_revision,'cocos-gameplay-scripted-v2');
+  assert.equal(r.workload_budgets.moves.completed,6);
+  assert.equal(commands.filter(s=>s.offset_ms===2000).length,1);
+  assert.equal(r.business_late_count,1); assert.equal(r.business_expired_count,0);
+  assert.ok(r.pressure_expired_count>0); assert.ok(r.business_delay_max_ms>=300);
+  const admitted=h.files['business-schedule.jsonl'].find(r=>r.planned_offset_ms===2000&&r.outcome==='admitted');
+  assert.equal(admitted.delay_ms,300); assert.equal(admitted.measurement_phase,'measured');
+  assert.equal(h.files['run.json'].workload_definition.business_admission.reserved_slots,8);
+});
+
+test('business deadlines still expire without replaying stale commands after a long stall',async()=>{
+  const h=harness(true,{httpDelay:1}); Object.assign(h.profile,structuredClone(profile));
+  Object.assign(h.profile.workload,{duration_seconds:60,warmup_seconds:0});
+  h.runner.onGameStep=()=>true;
+  h.start('baseline',50,false); await h.advance(1990); h.at(3501); await h.advance(61000);
+  const r=h.files['stress.jsonl'].find(r=>r.phase==='complete');
+  assert.equal(r.workload_budgets.moves.completed,5); assert.equal(r.business_expired_count,1);
+  assert.equal(r.business_late_count,1);
+  const observations=h.files['business-schedule.jsonl'].filter(r=>r.planned_offset_ms===2000);
+  assert.equal(observations.length,1); assert.equal(observations[0].outcome,'expired');
+});
+
+test('slow HTTP cannot consume reserved business capacity or increase the total input budget',async()=>{
+  const h=harness(true,{httpDelay:6000}); Object.assign(h.profile,structuredClone(profile));
+  Object.assign(h.profile.workload,{duration_seconds:60,warmup_seconds:0});
+  h.runner.onGameStep=()=>true;
+  h.start('sdk_medium',50,false); await h.advance(70000);
+  const r=h.files['stress.jsonl'].find(r=>r.phase==='complete');
+  assert.equal(r.sample_target_count,3000); assert.ok(r.sample_attempted_count<3000);
+  assert.ok(r.pressure_backpressure_count>0); assert.equal(r.business_backpressure_count,0);
+  assert.equal(r.workload_budgets.moves.completed,6); assert.equal(r.workload_budgets.fires.completed,5);
+  assert.equal(r.workload_budgets.rounds.completed,2); assert.equal(r.business_completed_count,13);
+  assert.ok(r.sample_inflight_peak<=256); assert.equal(r.sample_failed_count,0);
+  const ids=h.files['workload-inputs.jsonl'].map(r=>r.index);
+  assert.equal(new Set(ids).size,ids.length); assert.equal(h.requests.length,r.sample_attempted_count);
+});
+
+test('exhausted total capacity remains a business failure and shutdown accounts for future commands',async()=>{
+  const h=harness(); Object.assign(h.profile,structuredClone(profile));
+  Object.assign(h.profile.workload,{duration_seconds:60,warmup_seconds:0,max_inflight_samples:9});
+  h.runner.onGameStep=()=>true;
+  h.start('sdk_medium',50,false); await h.advance(35000);
+  const scheduler=h.runner.scheduler, before=scheduler.snapshot();
+  assert.equal(before.sample_inflight_peak,9); assert.ok(before.business_backpressure_count>0);
+  scheduler.close(); const r=scheduler.snapshot();
+  assert.ok(r.business_phase_closed_count>0);
+  assert.equal(r.business_target_count,r.business_attempted_count+r.business_expired_count+
+    r.business_backpressure_count+r.business_phase_closed_count);
 });
 
 test('baseline, SDK and Replay export identical measured node lifecycle counts', async () => {

@@ -13,7 +13,7 @@ import re
 import sys
 
 from report_presentation import chart_unit, throughput_availability, REPLAY_CAPTURE_NOTE, UPLOAD_ACCEPTANCE_NOTE, sdk_versions_text
-from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows, CPU_PEAK_COLUMNS, cpu_peak_rows, cocos_pool_availability
+from report_details import PHASE_NOTE, PHASE_COLUMNS, phase_resource_rows, CPU_PEAK_COLUMNS, cpu_peak_rows, cocos_pool_availability, workload_budget_keys, ADMISSION_COLUMNS
 from generate_matrix_report import THRESHOLDS, chart_case_label, collect_inputs, replay_state, summarize, traffic_repetition_groups, workload_target
 from generate_report import METRICS, load_run, numeric, read_json, redact
 from report_presentation import (ASSESSMENT_COLUMNS, DEFAULT_ACCEPTANCE_NOTE, assessment_details, assessment_validity_rows,
@@ -46,14 +46,29 @@ def number(value):
 METRIC_LABELS = {
     **{f'budget_{key}_{field}': (f'{key} {field}', f'{label} {"计划" if field == "planned" else "完成"}', 'count', 1)
        for key, label in [('steps', '业务步骤'), ('logs', '日志输入'), ('actions', 'Action 输入'), ('views', '页面进入'),
-                          ('scrolls', '滚动'), ('http', 'HTTP 请求'), ('images', '网络图片显示'), ('errors', 'Error 输入')]
+                          ('scrolls', '滚动'), ('http', 'HTTP 请求'), ('images', '网络图片显示'), ('errors', 'Error 输入'),
+                          ('moves', '移动'), ('fires', '开火'), ('rounds', '回合切换')]
        for field in ('planned', 'completed')},
+    'sample_expired_count': ('Expired input slots', '超期输入', 'count', 1),
+    'business_target_count': ('Planned business inputs', '计划业务输入', 'count', 1),
+    'business_attempted_count': ('Admitted business inputs', '已准入业务输入', 'count', 1),
+    'business_completed_count': ('Completed business inputs (including HTTP)', '已完成业务输入（含 HTTP）', 'count', 1),
+    'business_failed_count': ('Failed business inputs', '失败业务输入', 'count', 1),
+    'business_expired_count': ('Expired business inputs', '超期业务输入', 'count', 1),
+    'business_backpressure_count': ('Business capacity rejected', '业务容量拒绝', 'count', 1),
+    'business_phase_closed_count': ('Business inputs not reached before close', '结束前未执行的业务输入', 'count', 1),
+    'business_late_count': ('Business inputs delayed over 250 ms', '延迟超过 250 ms 的业务输入', 'count', 1),
+    'business_delay_max_ms': ('Maximum business admission delay ms', '最大业务准入延迟 ms', 'ms', 1),
+    'pressure_backpressure_count': ('Pressure capacity rejected', '压力容量拒绝', 'count', 1),
+    'pressure_expired_count': ('Expired pressure inputs', '超期压力输入', 'count', 1),
     'business_action_count': ('Business actions', '业务 Action', 'count', 1),
     'synthetic_action_count': ('Synthetic actions', '合成 Action', 'count', 1),
     'synthetic_error_count': ('Synthetic errors', '合成 Error 输入', 'count', 1),
     'network_image_displayed_count': ('Network images displayed', '网络图片显示', 'count', 1),
     'schedule_late_count': ('Expired slots skipped', '过期调度跳过', 'count', 1),
     'schedule_delay_max_ms': ('Maximum scheduling delay', '最大调度延迟', 'ms', 1),
+    'completed_throughput_ratio': ('Completed throughput / target', '完成吞吐 / 目标吞吐', '%', .01),
+    'budget_completion_ratio': ('Lowest operation budget completion', '最低操作预算完成率', '%', .01),
     'memory_java_heap_used_bytes': ('Java heap used', 'Java 堆已用内存', 'MiB', 1048576),
     'memory_native_heap_allocated_bytes': ('Native heap allocated', 'Native 堆已分配内存', 'MiB', 1048576),
     'memory_private_dirty_kb': ('Private dirty memory', '私有脏页内存', 'MiB', 1024),
@@ -781,15 +796,19 @@ def render_docx(analysis, output, lang='en'):
         doc.add_paragraph(tr(lang, 'SDK internal logs and server ingestion are not verified by this report. Only completed workloads with usable measurements contribute to comparisons.',
                                  '本报告未核验 SDK 内部日志和服务端入库。仅已完成负载且测量可用的运行参与对比。'))
         if 'budget_steps_planned' in group['metrics']:
-            doc.add_heading(case_label + ' · ' + tr(lang, 'Browsing workload budgets', '浏览场景负载预算'), 2)
+            game = 'budget_moves_planned' in group['metrics']
+            doc.add_heading(case_label + ' · ' + (tr(lang, 'Scripted gameplay budgets', '游戏脚本负载预算') if game else tr(lang, 'Browsing workload budgets', '浏览场景负载预算')), 2)
             doc.add_paragraph(tr(lang,
+                'Business commands and pressure inputs retain their original input budgets. Admission deadlines do not bound HTTP completion. Achievement is the minimum of duration-adjusted completed throughput and operation budget completion.',
+                '业务指令与压力输入保留原输入预算。准入截止时间不限制 HTTP 完成时间。达成率取计入尾部耗时的完成速率比例与各操作预算完成率中的最低值。') if game else tr(lang,
                 'Light counts meaningful scripted steps, excluding idle time. Medium replaces mixed requests with browsing requests to preserve its total target. Achievement uses the lowest budget completion ratio and duration-adjusted completed steps. Image display does not prove Replay asset upload.',
                 'Light 仅统计有业务内容的脚本步骤，不计空闲 tick。Medium 的浏览请求替换混合请求，保持总目标速率。负载达成取各预算完成比例与计入尾部时间的步骤速率比例中的最低值。图片显示不能证明 Replay 图片上传。'))
-            keys = [f'budget_{key}_{field}' for key in ('steps', 'logs', 'actions', 'views', 'scrolls', 'http', 'images')
+            keys = [f'budget_{key}_{field}' for key in workload_budget_keys([group['metrics']])
                     for field in ('planned', 'completed')]
-            if 'budget_errors_planned' in group['metrics']:
-                keys += ['budget_errors_planned', 'budget_errors_completed']
-            keys += ['business_action_count', 'synthetic_action_count', 'network_image_displayed_count', 'schedule_late_count', 'schedule_delay_max_ms']
+            keys += ['completed_throughput_ratio', 'budget_completion_ratio', 'throughput_ratio']
+            keys += [key for key, _, _ in ADMISSION_COLUMNS if group['metrics'].get(key, {}).get('count', 0)]
+            if not game:
+                keys += ['business_action_count', 'synthetic_action_count', 'network_image_displayed_count', 'schedule_late_count', 'schedule_delay_max_ms']
             add_table(doc, headers, [metric_row(key, group['metrics'].get(key, {}), lang) for key in keys], [6.1, 2, 2.7, 5.3, 1.3])
         capture('correctness')
     traffic_items = analysis.get('sdk_traffic', analysis.get('android_sdk_traffic', []))

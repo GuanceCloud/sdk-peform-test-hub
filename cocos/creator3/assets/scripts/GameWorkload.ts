@@ -1,5 +1,8 @@
 /** Versioned business input plan. Independent of SDK enablement and render FPS. */
 export const GAME_WORKLOAD = 'cocos-gameplay-scripted-v1';
+export const GAME_WORKLOAD_RESERVED = 'cocos-gameplay-scripted-v2';
+export const BUSINESS_ADMISSION = { policy: 'business_reserved_v2', reserved_slots: 8,
+  deadline_ms: 1000, late_observation_ms: 250 } as const;
 export type GameStep = { offset_ms: number; cycle: number; name: string;
   command?: 'move' | 'fire' | 'battle' | 'results'; y: number;
   log: boolean; action: boolean; error: boolean; view: boolean };
@@ -11,8 +14,19 @@ export const GAME_LOG_MESSAGE = 'Cocos patrol state '.padEnd(256, 'x');
 export class GameWorkload {
   readonly size: number;
   readonly late_tolerance_ms = 250;
-  constructor(readonly duration_ms: number, readonly tier: 'light' | 'medium', readonly rate: number) {
+  readonly business?: { slots: number[]; reserved_slots: number; deadline_ms: number };
+  constructor(readonly duration_ms: number, readonly tier: 'light' | 'medium', readonly rate: number,
+              reservedBusiness = false) {
     this.size = tier === 'light' ? duration_ms / 60000 * 30 : duration_ms / 1000 * rate;
+    if (reservedBusiness) {
+      const slots: number[] = [];
+      for (let cycle = 0; cycle < duration_ms / 60000; cycle++)
+        for (const position of business)
+          slots.push(tier === 'light' ? cycle * 30 + position
+            : Math.round((cycle * 60000 + offsets[position]) * rate / 1000));
+      this.business = { slots, reserved_slots: BUSINESS_ADMISSION.reserved_slots,
+        deadline_ms: BUSINESS_ADMISSION.deadline_ms };
+    }
   }
   offsetMillis(index: number): number {
     return this.tier === 'light' ? Math.floor(index / 30) * 60000 + offsets[index % 30] : index * 1000 / this.rate;

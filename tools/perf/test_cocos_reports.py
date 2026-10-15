@@ -14,6 +14,30 @@ from test_report_details import write_fixture
 from measurement_contract import pairing_reasons
 
 class CocosReportTests(unittest.TestCase):
+    def test_business_admission_and_game_budgets_share_html_word_metrics(self):
+        from report_details import browsing_budget_table, workload_budget_keys, ADMISSION_COLUMNS, extra_metrics
+        from generate_word_report import metric_info
+        event = dict(sample_expired_count=1, sample_backpressure_count=123,
+                     business_late_count=1, business_expired_count=0, business_backpressure_count=0,
+                     business_delay_max_ms=300, pressure_backpressure_count=123,
+                     workload_budgets={key: dict(planned=planned, completed=completed)
+                         for key, planned, completed in [('steps',9000,8877),('moves',18,17),('fires',15,15),('rounds',6,6)]})
+        metrics = extra_metrics(event, {}, [], 'cocos')
+        metrics.update(label='C1', completed_throughput_ratio=.9861, budget_completion_ratio=17/18, throughput_ratio=17/18)
+        markup = browsing_budget_table([metrics])
+        self.assertIn('Scripted gameplay budgets',markup)
+        for key in ('moves','fires','rounds'):
+            self.assertIn(key,workload_budget_keys([metrics]))
+            self.assertRegex(markup, r'<td[^>]*>'+key+r'</td>')
+            self.assertNotEqual(metric_info('budget_'+key+'_completed','zh')[0],'budget_'+key+'_completed')
+        self.assertIn('98.61',markup)
+        self.assertIn('94.44',markup)
+        self.assertIn('Expired input slots',markup)
+        for key, label, _ in ADMISSION_COLUMNS:
+            if key in event:
+                self.assertEqual(metrics[key],event[key])
+                self.assertNotEqual(metric_info(key,'zh')[0],key)
+
     def test_pool_availability_requires_recorded_scope_and_preserves_zero(self):
         identity = {'engine': {'scene': 'moving_2d', 'pool_activity_scope': 'not_applicable'}}
         self.assertEqual(cocos_pool_availability(identity, {})['status'], 'not_applicable')
@@ -292,9 +316,19 @@ class CocosReportTests(unittest.TestCase):
     def test_cocos_concurrency_and_collector_identity_cannot_mix(self):
         run={'platform':'cocos','measurement_contract':{'version':1,'scheduler':'cocos-js',
             'producer_count':8,'max_inflight_samples':256,'collector_version':'v2','execution_model':'logical','http_fixture':'fixture'}}
-        for key in ('producer_count','max_inflight_samples','collector_version','execution_model','http_fixture'):
+        for key in ('producer_count','max_inflight_samples','collector_version','execution_model','http_fixture','scheduler','workload_revision'):
             other=copy.deepcopy(run);other['measurement_contract'][key]='changed'
             self.assertTrue(any(key in reason for reason in pairing_reasons(run,other)))
+
+    def test_business_admission_revisions_cannot_share_a_baseline(self):
+        from portable_report_core import strict_pair_prerequisites
+        current = {'run': {'workload_definition': {'schema_version': 1, 'implementation_id': 'cocos-gameplay-scripted-v2'}}}
+        reference = copy.deepcopy(current)
+        pair = {'kind': 'sdk_total', 'current': current, 'reference': reference}
+        reason = 'Versioned workload definitions differ'
+        self.assertNotIn(reason, strict_pair_prerequisites({'pair': pair})['pair']['reasons'])
+        reference['run']['workload_definition']['implementation_id'] = 'cocos-gameplay-scripted-v1'
+        self.assertIn(reason, strict_pair_prerequisites({'pair': pair})['pair']['reasons'])
 
 class CocosTripletTests(unittest.TestCase):
     def test_unmeasured_sdk_timing_has_explanation_without_a_fake_axis(self):

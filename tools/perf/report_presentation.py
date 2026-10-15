@@ -814,7 +814,9 @@ def stress_chart_data(labels, metrics, targets, lang='en', scenarios=None):
             {'label': 'Completed sample/s', 'color': '#2563eb', 'values': values('actual_rate_per_second')}], '/s',
             'Legacy runs without completion counts use attempted throughput; that fallback does not prove success.'),
         chart('Stress Completion Ratio', [
-            {'label': 'Completed / target', 'color': '#16a34a', 'values': values('throughput_ratio', 100)}], '%',
+            *([{'label': 'Completed throughput / target', 'color': '#2563eb', 'values': values('completed_throughput_ratio', 100)},
+               {'label': 'Lowest operation budget completion', 'color': '#f97316', 'values': values('budget_completion_ratio', 100)}] if scripted else []),
+            {'label': 'Workload achievement' if scripted else 'Completed / target', 'color': '#16a34a', 'values': values('throughput_ratio', 100)}], '%',
             ('Scripted achievement is the lowest operation-budget completion and duration-adjusted step ratio. Image display does not prove Replay upload.'
              if scripted else 'Completed rate includes in-flight tail time. Local completion does not prove SDK ingestion.')),
         *[chart(title, [

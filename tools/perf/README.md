@@ -1150,6 +1150,17 @@ must reach at least 95% of the configured target with three distinct rounds and
 at least 54 seconds of measured coverage per round. A repeat range crossing the
 bound remains inconclusive. A below-target workload can still produce valid data.
 
+For scripted workloads, `throughput_ratio` remains the minimum of the
+duration-adjusted completed-step rate ratio and each nonempty operation budget's
+completion ratio. `completed_throughput_ratio` and `budget_completion_ratio` expose
+these components separately; `limiting_budgets` identifies budgets at the composite
+minimum. Cocos gameplay reports include moves, fires and rounds as well as telemetry
+and HTTP budgets. New admission counters distinguish business lateness/expiration
+and capacity rejection from pressure-input loss when recorded. Missing historical
+counters remain unavailable. These diagnostics do not relax the 95% threshold or
+reclassify historical 17/18 game budgets as passing. HTML and Word consume the same
+shared calculation and metrics.
+
 Validity checks use completed usable runs, recorded execution provenance,
 collection coverage, declared upload settlement and independent analytical
 baseline pairs. Core CPU and native PSS/footprint require three covered rounds;

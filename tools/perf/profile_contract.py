@@ -229,6 +229,10 @@ def resolve_profile(args):
             legacy_requested.pop('schema_version')
         merged = merge_known(legacy_template, legacy_requested)
         if project == 'cocos':
+            scenario_request = legacy_requested.get('scenario_workload', {})
+            if ('scenario_workload' in legacy_requested and 'admission_policy' not in scenario_request
+                    or merged['scenario_workload']['kind'] == 'legacy' and 'admission_policy' not in scenario_request):
+                merged['scenario_workload']['admission_policy'] = 'shared_v1'
             engine_request = legacy_requested.get('engine', {})
             if 'node_lifecycle' not in engine_request and ('scene' in engine_request
                     or merged['scenario_workload']['kind'] == 'legacy'):
@@ -261,6 +265,12 @@ def resolve_profile(args):
     sources = {key: 'profile' if key in supplied else 'project_default' for key in leaves(resolved)}
     if project == 'cocos':
         kind = resolved['extensions'][project]['scenario_workload']['kind']
+        scenario_request = (requested.get('scenario_workload') if legacy_input else
+                            requested.get('extensions', {}).get(project, {}).get('scenario_workload'))
+        if ((scenario_request is not None and 'admission_policy' not in scenario_request)
+                or kind == 'legacy' and not (scenario_request or {}).get('admission_policy')):
+            resolved['extensions'][project]['scenario_workload']['admission_policy'] = 'shared_v1'
+            sources[f'extensions.{project}.scenario_workload.admission_policy'] = 'retained_workload_default'
         # Explicit scene snapshots made before lifecycle presets retain their
         # original scene workload; only defaults/explicit opt-ins enable waves.
         engine_request = (requested.get('engine', {}) if legacy_input else

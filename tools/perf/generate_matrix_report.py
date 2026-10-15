@@ -215,7 +215,9 @@ def run_statistics(data):
     throughput = workload_throughput({'run': {'event': event,
         'target_rate_per_second': target_rate}})['run']
     metrics.update(actual_rate_per_second=throughput['actual_rate_per_second'],
-                   throughput_ratio=throughput['throughput_ratio'])
+                   throughput_ratio=throughput['throughput_ratio'],
+                   completed_throughput_ratio=throughput.get('completed_throughput_ratio'),
+                   budget_completion_ratio=throughput.get('budget_completion_ratio'))
     for quantile in ('p95', 'p99'):
         ns = event.get(f'api_call_{quantile}_ns')
         metrics[f'api_call_{quantile}_ms'] = ns / 1e6 if numeric(ns) else None
@@ -238,7 +240,8 @@ def run_statistics(data):
             'throughput_provenance': {key: throughput.get(key) for key in
                                       ('count_source', 'rate_availability_reason',
                                        'ratio_availability_reason', 'target_rate_per_second',
-                                       'load_basis', 'budget_ratios', 'budget_availability_reason')},
+                                       'load_basis', 'budget_ratios', 'budget_availability_reason',
+                                       'completed_throughput_ratio', 'budget_completion_ratio', 'limiting_budgets')},
             'frame_sources': frames['sources'],
             'resource_coverage_ms': {key: value['coverage_ms'] for key, value in resources.items()},
             'metric_coverage_ms': metric_coverage}
@@ -605,7 +608,7 @@ def summarize(paths, links=None, thresholds=None, *, allowed_platforms=('ios', '
 def workload_target(condition):
     definition = condition.get('workload_definition') or {}
     count, duration = definition.get('planned_sample_count'), definition.get('planned_duration_ms')
-    if definition.get('implementation_id') in ('cocos-gameplay-scripted-v1', 'android-native-browsing-v1', 'android-native-browsing-v2', 'android-native-browsing-v3', 'android-native-browsing-v4', 'ios-native-browsing-v4', 'android-native-browsing-v5', 'ios-native-browsing-v5'):
+    if definition.get('implementation_id') in ('cocos-gameplay-scripted-v1', 'cocos-gameplay-scripted-v2', 'android-native-browsing-v1', 'android-native-browsing-v2', 'android-native-browsing-v3', 'android-native-browsing-v4', 'ios-native-browsing-v4', 'android-native-browsing-v5', 'ios-native-browsing-v5'):
         return count * 1000 / duration if numeric(count) and numeric(duration) and duration > 0 else None
     return (condition.get('config') or {}).get('rate_per_second')
 
@@ -614,10 +617,10 @@ def condition_label(condition):
     config = condition.get('config') or {}
     engine = condition.get('requested_engine') or {}
     label = f"{condition.get('platform')} / {condition.get('scenario')} / {workload_target(condition)} samples/s"
-    if (condition.get('workload_definition') or {}).get('implementation_id') in ('cocos-gameplay-scripted-v1', 'android-native-browsing-v1', 'android-native-browsing-v2', 'android-native-browsing-v3', 'android-native-browsing-v4', 'ios-native-browsing-v4', 'android-native-browsing-v5', 'ios-native-browsing-v5'):
+    if (condition.get('workload_definition') or {}).get('implementation_id') in ('cocos-gameplay-scripted-v1', 'cocos-gameplay-scripted-v2', 'android-native-browsing-v1', 'android-native-browsing-v2', 'android-native-browsing-v3', 'android-native-browsing-v4', 'ios-native-browsing-v4', 'android-native-browsing-v5', 'ios-native-browsing-v5'):
         label += ' / scripted browsing' if condition['workload_definition'].get('tier') == 'light' else ' / mixed inputs with matched browsing'
     if condition.get('platform') == 'cocos':
-        if (condition.get('workload_definition') or {}).get('implementation_id') == 'cocos-gameplay-scripted-v1':
+        if (condition.get('workload_definition') or {}).get('implementation_id') in ('cocos-gameplay-scripted-v1', 'cocos-gameplay-scripted-v2'):
             label = label.replace('scripted browsing', 'scripted gameplay').replace('matched browsing', 'matched gameplay')
         replay = (condition.get('sdk_config') or {}).get('replay') or {}
         state = 'on' if condition.get('replay_enabled') is True and condition.get('scenario') != 'baseline' else 'off' if condition.get('replay_enabled') is False or condition.get('scenario') == 'baseline' else 'unrecorded'

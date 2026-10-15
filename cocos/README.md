@@ -136,6 +136,31 @@ Every request verifies a 4 KiB response. Both tiers keep the same game cadence;
 Medium increases telemetry inputs. Baselines execute the same game and HTTP work
 without initializing the SDK. Inputs do not equal uploaded SDK events.
 
+Maintained profiles select `scenario_workload.admission_policy: business_reserved_v2`.
+Business commands have an independent admission cursor and reserve eight of the
+existing 256 in-flight slots; pressure inputs can occupy at most 248 slots.
+The total limit and input budgets remain unchanged. Business commands may start
+up to 1,000 ms after their planned time, with delays over 250 ms still recorded;
+pressure inputs retain the 250 ms expiration rule. This deadline governs admission,
+not HTTP completion. Commands beyond the deadline or total capacity remain missing
+budget inputs; the scheduler does not retry or manufacture completed operations.
+The business cadence is at least two seconds, preventing a backlog of executable
+business commands within the one-second deadline.
+
+`business-schedule.jsonl` records each command's planned/observed offsets,
+operation, phase and admission/completion/failure outcome. Stress rows distinguish
+business and pressure expiration/rejection and retain maximum business admission
+delay. A completed business input includes its HTTP completion; operation budgets
+record the actual scene operation independently. Reports expose both completed
+throughput and individual game budgets, including moves, fires and rounds. The
+composite achievement remains their minimum, so 17/18 moves remains 94.44%.
+
+This policy records workload revision `cocos-gameplay-scripted-v2` and scheduler
+`cocos_js_reserved_business_admission_v3`. Explicit retained profiles without the
+policy keep `shared_v1` and the original revision. New and old revisions must not
+share a baseline pair. Both Creators and both operating systems use this scheduler;
+new physical-device runs are required to establish its performance acceptance.
+
 Both maintained profiles enable `engine.node_lifecycle: "supply_wave_v1"`.
 Each 60-second phase cycle creates four visible moving supply-crate nodes at
 10 seconds, then calls `removeFromParent()` and `destroy()` at 20 seconds.

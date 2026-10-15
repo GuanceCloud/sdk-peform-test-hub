@@ -598,6 +598,8 @@ def _generate(path, baseline_path=None, lang="en"):
                             'uploaded_events': data['uploaded_events'],
                             'actual_rate_per_second': throughput['actual_rate_per_second'],
                             'throughput_ratio': throughput['throughput_ratio'],
+                            'completed_throughput_ratio': throughput.get('completed_throughput_ratio'),
+                            'budget_completion_ratio': throughput.get('budget_completion_ratio'),
                             **duration_metrics(row, run.get('platform'))})
         overview = '<h3 id="overview">Scenario Overview</h3>' + scenario_table(metrics)
         groups['cases'].append(overview)

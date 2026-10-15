@@ -97,6 +97,7 @@
     }
   },
   "scenario_workload": {
-    "kind": "gameplay_scripted_v1"
+    "kind": "gameplay_scripted_v1",
+    "admission_policy": "business_reserved_v2"
   }
 }

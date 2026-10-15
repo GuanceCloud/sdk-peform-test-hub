@@ -5,6 +5,17 @@ const { validateProfile, setReplayQuality } = require('./build/tests/PerfProfile
 const original = JSON.parse(fs.readFileSync('../configs/gameplay-scripted-creator3.json', 'utf8'));
 const profile = () => JSON.parse(JSON.stringify(original));
 
+test('business reservation validates explicit policies and preserves omitted historical policy',()=>{
+  const old=profile(); delete old.scenario_workload.admission_policy;
+  assert.equal(validateProfile(old).scenario_workload.admission_policy,undefined);
+  for (const policy of ['unknown',null,3]) {
+    const p=profile();p.scenario_workload.admission_policy=policy;
+    assert.throws(()=>validateProfile(p),/Reserved business/);
+  }
+  const small=profile();small.workload.max_inflight_samples=8;
+  assert.throws(()=>validateProfile(small),/at least 9/);
+});
+
 test('default profile and bundled profile stay in sync', () => {
   validateProfile(original);
   assert.deepEqual(JSON.parse(fs.readFileSync('assets/resources/perf-profile.json', 'utf8')), JSON.parse(fs.readFileSync('../configs/gameplay-scripted-creator3.json', 'utf8')));
@@ -73,7 +84,7 @@ test('node lifecycle presets are explicit and restricted to scripted gameplay', 
     const p = profile(); Object.assign(p.engine, patch);
     assert.throws(() => validateProfile(p), /Node lifecycle/);
   }
-  const legacy = profile(); legacy.scenario_workload.kind = 'legacy';
+  const legacy = profile(); legacy.scenario_workload = {kind:'legacy'};
   assert.throws(() => validateProfile(legacy), /Node lifecycle/);
 });
 

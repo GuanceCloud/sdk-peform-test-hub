@@ -100,6 +100,7 @@
   ],
   "scenario_workloads": {
     "legacy": "Existing uniform workloads and engine matrix planning",
-    "gameplay_scripted_v1": "Shared Creator 2/3 business script and Medium safe-error mix; single/compare; procedural assets and fixed 4 KiB ASCII HTTP; Android emulator functional verification, iOS runtime pending"
+    "gameplay_scripted_v1": "Shared Creator 2/3 business script and Medium safe-error mix; single/compare; procedural assets and fixed 4 KiB ASCII HTTP; Android emulator functional verification, iOS runtime pending",
+    "business_reserved_v2": "Shared Creator 2/3 versioned business admission on Android/iOS; reserved capacity and bounded admission delay with per-command evidence; physical-device acceptance requires new runs"
   }
 }

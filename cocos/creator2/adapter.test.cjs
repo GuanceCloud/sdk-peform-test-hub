@@ -98,7 +98,9 @@ test('Creator 2 runs the shared scripted Medium budget through its SDK bindings'
   const row=h.files['summary.json'].stress;
   assert.equal(row.sample_completed_count,3000); assert.equal(row.rum_action_count,2970);
   assert.equal(row.rum_error_count,30); assert.equal(row.workload_budgets.views.completed,2);
-  assert.equal(h.files['run.json'].workload_definition.implementation_id,'cocos-gameplay-scripted-v1');
+  assert.equal(h.files['run.json'].workload_definition.implementation_id,'cocos-gameplay-scripted-v2');
+  assert.equal(row.business_completed_count,13);
+  assert.equal(h.files['business-schedule.jsonl'].filter(r=>r.outcome==='admitted').length,13);
 });
 
 test('Creator 2 adapter retains visible node creation, detachment and destruction', () => {

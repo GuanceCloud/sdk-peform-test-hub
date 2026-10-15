@@ -3,8 +3,16 @@ import html
 from measurement_contract import finite, duration_metrics, duration_statistics
 
 GAME_FIELDS = ('game_move_count', 'game_fire_count', 'game_hit_count', 'game_round_start_count', 'game_round_complete_count')
+ADMISSION_COLUMNS = [
+    ('sample_backpressure_count', 'Capacity rejected', 1), ('sample_expired_count', 'Expired input slots', 1),
+    ('business_target_count', 'Planned business inputs', 1), ('business_attempted_count', 'Admitted business inputs', 1),
+    ('business_completed_count', 'Completed business inputs (including HTTP)', 1),
+    ('business_failed_count', 'Failed business inputs', 1), ('business_expired_count', 'Expired business inputs', 1),
+    ('business_backpressure_count', 'Business capacity rejected', 1), ('business_phase_closed_count', 'Business inputs not reached before close', 1),
+    ('business_late_count', 'Business inputs delayed over 250 ms', 1), ('business_delay_max_ms', 'Maximum business admission delay ms', 1),
+    ('pressure_backpressure_count', 'Pressure capacity rejected', 1), ('pressure_expired_count', 'Expired pressure inputs', 1)]
 
-EVENT_FIELDS = GAME_FIELDS + ('business_action_count', 'synthetic_action_count', 'synthetic_error_count', 'network_image_displayed_count', 'schedule_late_count', 'schedule_delay_max_ms',
+EVENT_FIELDS = GAME_FIELDS + tuple(column[0] for column in ADMISSION_COLUMNS) + ('business_action_count', 'synthetic_action_count', 'synthetic_error_count', 'network_image_displayed_count', 'schedule_late_count', 'schedule_delay_max_ms',
                 'log_count', 'rum_action_count', 'rum_resource_count', 'rum_error_count',
                 'http_success_count', 'http_failure_count', 'http_response_body_bytes',
                 'uploaded_count',
@@ -141,23 +149,40 @@ def events_table(rows):
            if any(any(row.get(k) is not None for k in GAME_FIELDS) for row in rows) else [])) + browsing_budget_table(rows)
 
 
+def workload_budget_keys(rows):
+    game = any(row.get('budget_moves_planned') is not None for row in rows)
+    keys = ('steps', 'logs', 'actions', 'views', 'http', 'errors', 'moves', 'fires', 'rounds') if game else (
+        'steps', 'logs', 'actions', 'views', 'scrolls', 'http', 'images', 'errors')
+    return [key for key in keys if key != 'errors' or any(row.get('budget_errors_planned') is not None for row in rows)]
+
+
 def browsing_budget_table(rows):
     if not any(row.get('budget_steps_planned') is not None for row in rows):
         return ''
     budgets = [{'label': row['label'], 'operation': key,
                 'planned': row.get(f'budget_{key}_planned'), 'completed': row.get(f'budget_{key}_completed')}
                for row in rows if row.get('budget_steps_planned') is not None
-               for key in ('steps', 'logs', 'actions', 'views', 'scrolls', 'http', 'images', 'errors')
-               if key != 'errors' or row.get('budget_errors_planned') is not None]
-    return ('<h4>Browsing workload budgets</h4><p class="muted">Business and synthetic inputs are separate from SDK uploads. '
-            'Light counts meaningful scripted steps, excluding idle time. Medium counts mixed samples across all producers; '
-            'its browsing requests replace mixed requests. Load achievement uses the lowest completion ratio across budgets '
-            'and duration-adjusted completed steps. Network image display does not prove Replay asset upload.</p>'
+               for key in workload_budget_keys([row])]
+    game = any(row.get('budget_moves_planned') is not None for row in rows)
+    admission = [column for column in ADMISSION_COLUMNS if any(row.get(column[0]) is not None for row in rows)]
+    admission_rows = [{'label': row['label'], 'metric': label, 'value': row.get(key)}
+                      for row in rows for key, label, _ in admission]
+    note = ('Business commands and pressure inputs retain their original input budgets. Admission deadlines do not bound HTTP completion. '
+            'Achievement is the minimum of duration-adjusted completed throughput and operation budget completion.' if game else
+            'Business and synthetic inputs are separate from SDK uploads. Light counts meaningful scripted steps, excluding idle time. '
+            'Medium counts mixed samples across all producers; its browsing requests replace mixed requests. Load achievement uses the lowest completion ratio across budgets '
+            'and duration-adjusted completed steps. Network image display does not prove Replay asset upload.')
+    return ('<h4>' + ('Scripted gameplay budgets' if game else 'Browsing workload budgets') + '</h4><p class="muted">' + note + '</p>'
             + grid(budgets, [('label', 'Scenario / load'), ('operation', 'Operation'), ('planned', 'Planned', 1), ('completed', 'Completed', 1)])
-            + grid(rows, [('label', 'Scenario / load'),
+            + '<h4>Throughput and script fidelity</h4>'
+            + grid(rows, [('label', 'Scenario / load'), ('completed_throughput_ratio', 'Completed throughput / target %', .01),
+                          ('budget_completion_ratio', 'Lowest operation budget completion %', .01),
+                          ('throughput_ratio', 'Workload achievement %', .01)])
+            + ('<h4>Admission evidence</h4>' + grid(admission_rows, [('label', 'Scenario / load'), ('metric', 'Event metric'), ('value', 'Event value', 1)]) if admission else '')
+            + ('' if game else grid(rows, [('label', 'Scenario / load'),
                 ('business_action_count', 'Business actions', 1), ('synthetic_action_count', 'Synthetic actions', 1),
                 ('network_image_displayed_count', 'Network images displayed', 1), ('schedule_late_count', 'Late slots skipped', 1),
-                ('schedule_delay_max_ms', 'Maximum scheduling delay ms', 1)]))
+                ('schedule_delay_max_ms', 'Maximum scheduling delay ms', 1)])))
 
 
 

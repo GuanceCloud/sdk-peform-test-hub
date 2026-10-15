@@ -552,7 +552,7 @@ var FTPerfReportCore = (function () {
       if (event.load_basis === 'scripted_budget_v1') {
         var budgets = event.workload_budgets;
         var keys = ['steps', 'logs', 'actions', 'views', 'scrolls', 'http', 'images'];
-        var gameScript = event.workload_revision === 'cocos-gameplay-scripted-v1';
+        var gameScript = ['cocos-gameplay-scripted-v1', 'cocos-gameplay-scripted-v2'].indexOf(event.workload_revision) !== -1;
         if (gameScript) keys = ['steps', 'logs', 'actions', 'views', 'http', 'errors', 'moves', 'fires', 'rounds'];
         var errorMix = /^(android|ios)-native-browsing-v5$/.test(event.workload_revision);
         if (errorMix) keys.push('errors');
@@ -575,6 +575,7 @@ var FTPerfReportCore = (function () {
         }
       }
       var ratio = rate !== null && finite(target) && target > 0 ? rate / target : null;
+      var completedRatio = ratio;
       if (event.load_basis === 'scripted_budget_v1') {
         if (budgetReason) ratio = null;
         else if (ratio !== null) Object.keys(budgetRatios).forEach(function (key) { ratio = Math.min(ratio, budgetRatios[key]); });
@@ -595,6 +596,9 @@ var FTPerfReportCore = (function () {
         result[caseID].load_basis = event.load_basis;
         result[caseID].budget_ratios = budgetRatios;
         result[caseID].budget_availability_reason = budgetReason;
+        result[caseID].completed_throughput_ratio = finite(completedRatio) ? completedRatio : null;
+        result[caseID].budget_completion_ratio = budgetReason ? null : Math.min.apply(null, Object.keys(budgetRatios).map(function (key) { return budgetRatios[key]; }));
+        result[caseID].limiting_budgets = budgetReason || ratio === null ? [] : Object.keys(budgetRatios).filter(function (key) { return budgetRatios[key] === ratio; });
       }
     });
     return result;
@@ -878,7 +882,7 @@ var FTPerfReportCore = (function () {
     }
     var ruleRows = [];
     var metricLabels = {
-      throughput_ratio: 'Completed throughput / target',
+      throughput_ratio: 'Workload achievement',
       cpu_process_pct_total_delta: 'Process CPU increase vs baseline (all cores)',
       memory_pss_kb_delta: 'PSS increase vs baseline',
       memory_phys_footprint_bytes_delta: 'Footprint increase vs baseline',

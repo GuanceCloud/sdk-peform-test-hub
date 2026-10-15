@@ -149,6 +149,8 @@
     "gameplay_scripted_v1": {
       "profile": "extensions.cocos.scenario_workload.kind",
       "host": "scenario_workload.kind",
+      "admission_policy": "extensions.cocos.scenario_workload.admission_policy -> scenario_workload.admission_policy; maintained default business_reserved_v2; explicit retained profiles without policy preserve shared_v1",
+      "business_reserved_v2": "cocos-gameplay-scripted-v2; reserve 8 existing in-flight slots for business commands; 1000 ms admission deadline; observe delays over 250 ms; pressure expiration 250 ms; unchanged total capacity and input budgets",
       "profiles": [
         "gameplay-scripted-creator3.json",
         "gameplay-scripted-creator2.json"

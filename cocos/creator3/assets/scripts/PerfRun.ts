@@ -4,8 +4,8 @@ import { guanceSdk as baseSdk } from '@cloudcare/cocos-sdk/creator3';
 import { withSessionReplay } from '@cloudcare/cocos-session-replay/creator3';
 import { host, NativeRunStore } from './NativeHost';
 import { PerfProfile, Scenario, validateProfile } from './PerfProfile';
-import { DurationHistogram, LoadScheduler, SCHEDULER, WORKLOAD_REVISION } from './LoadScheduler';
-import { GAME_LOG_MESSAGE, GAME_WORKLOAD, GameBudgetKey, GameStep, GameWorkload } from './GameWorkload';
+import { BUSINESS_SCHEDULER, DurationHistogram, LoadScheduler, SCHEDULER, WORKLOAD_REVISION } from './LoadScheduler';
+import { BUSINESS_ADMISSION, GAME_LOG_MESSAGE, GAME_WORKLOAD, GAME_WORKLOAD_RESERVED, GameBudgetKey, GameStep, GameWorkload } from './GameWorkload';
 
 const sdk = withSessionReplay(baseSdk);
 type Row = Record<string, unknown>;
@@ -22,7 +22,9 @@ export class PerfRun {
   private gamePlan?: GameWorkload;
   private preparedBudget: Partial<Record<GameBudgetKey, number>> = {};
   private get scripted(): boolean { return this.profile?.scenario_workload?.kind === 'gameplay_scripted_v1'; }
-  private get workloadRevision(): string { return this.scripted ? GAME_WORKLOAD : WORKLOAD_REVISION; }
+  private get reservedBusiness(): boolean { return this.profile?.scenario_workload?.admission_policy === 'business_reserved_v2'; }
+  private get schedulerIdentity(): string { return this.reservedBusiness ? BUSINESS_SCHEDULER : SCHEDULER; }
+  private get workloadRevision(): string { return this.scripted ? (this.reservedBusiness ? GAME_WORKLOAD_RESERVED : GAME_WORKLOAD) : WORKLOAD_REVISION; }
   private get gameTier(): 'light' | 'medium' { return this.rate === 1 ? 'light' : 'medium'; }
   get gameplayPhase(): string { return this.running && !this.stopping && this.scheduler ? this.phase : 'idle'; }
   private store?: NativeRunStore;
@@ -131,7 +133,7 @@ export class PerfRun {
       build_type: device.build_type ?? null, build_identity: device.build_identity ?? null,
       measurement_contract: { version: 1, collector_version: 'cocos-native-collectors-v4',
         cpu_total_denominator: 'cpu_core_count', resource_phase: 'measured', resource_aggregation: 'duration_weighted',
-        scheduler: SCHEDULER, execution_model: 'single_engine_thread_logical_lanes_async_http',
+        scheduler: this.schedulerIdentity, execution_model: 'single_engine_thread_logical_lanes_async_http',
         sample_unit: p.engine.scene === 'gameplay_2d' ? 'game_state_sync_request' : 'producer_iteration_attempt', event_count_scope: 'generated_calls_not_delivery',
         throughput_window: 'measured_including_inflight_completion', warmup_seconds: p.workload.warmup_seconds, drain_seconds: this.uploadDrain.hard_seconds,
         workload_revision: this.workloadRevision, producer_count: p.workload.producer_count ?? 8,
@@ -147,11 +149,13 @@ export class PerfRun {
         ...(this.scripted ? { tier: this.gameTier, load_basis: 'scripted_budget_v1', cycle_seconds: 60,
           battle_seconds: 45, results_seconds: 15, light_rate_semantics: 'tier_selector_1_not_issued_rate',
           budget_scope: 'prepared_inputs_and_completed_HTTP_not_SDK_delivery', log_message_bytes: 256,
-          planned_budgets: new GameWorkload(p.workload.duration_seconds * 1000, this.gameTier, this.rate).budgets(),
+          planned_budgets: new GameWorkload(p.workload.duration_seconds * 1000, this.gameTier, this.rate, this.reservedBusiness).budgets(),
           http_response_body_bytes: 4096, network_images: 0, graphics: 'procedural_no_downloaded_textures',
-          late_input_policy: 'skip_after_250ms_no_catch_up_business_commands', touch_during_run: 'disabled' } : {}),
+          late_input_policy: this.reservedBusiness ? 'business_1000ms_pressure_250ms_reserved_capacity' : 'skip_after_250ms_no_catch_up_business_commands',
+          ...(this.reservedBusiness ? { business_admission: { ...BUSINESS_ADMISSION, deadline_scope: 'admission_not_HTTP_completion' } } : {}),
+          touch_during_run: 'disabled' } : {}),
         sample_unit: p.engine.scene === 'gameplay_2d' ? 'game_state_sync_request' : 'producer_iteration_attempt', target_rate_scope: 'total_across_logical_lanes',
-        scheduler: SCHEDULER, admission_limit_per_turn: 32, producer_threads: 1,
+        scheduler: this.schedulerIdentity, admission_limit_per_turn: 32, producer_threads: 1,
         producer_count: p.workload.producer_count ?? 8, max_inflight_samples: p.workload.max_inflight_samples ?? 256,
         http_fixture_id: connection.httpWorkloadId || 'unverified', http_method: 'GET',
         http_request_body_bytes: 0, http_timeout_ms: 5000, http_response_body_policy: this.scripted ? 'require_exact_4096_ASCII_bytes' : 'xhr_completion_without_byte_collector',
@@ -164,7 +168,7 @@ export class PerfRun {
         error_operation: this.scripted ? 'medium_safe_errors_replace_synthetic_actions_protect_business' : sdkConfig.rum && p.engine.scene !== 'gameplay_2d' ? 'manual_error_after_http_completion_when_index_multiple_of_50' : 'disabled',
         phase_policy: 'separate_warmup_and_measured', scene: effectiveEngine,
         ...(this.scripted ? { sample_unit: 'scripted_input_attempt',
-          planned_sample_count: new GameWorkload(p.workload.duration_seconds * 1000, this.gameTier, this.rate).size,
+          planned_sample_count: new GameWorkload(p.workload.duration_seconds * 1000, this.gameTier, this.rate, this.reservedBusiness).size,
           planned_duration_ms: p.workload.duration_seconds * 1000,
           log_message: GAME_LOG_MESSAGE, log_operation: 'scripted_prepared_logs_manual_logger_when_sdk_on',
           action_operation: 'scripted_prepared_actions_manual_rum_when_sdk_on',
@@ -273,11 +277,14 @@ export class PerfRun {
     }
     const generation = this.generation;
     const duration = (measured ? this.profile.workload.duration_seconds : this.profile.workload.warmup_seconds)*1000;
-    this.gamePlan = this.scripted ? new GameWorkload(duration, this.gameTier, this.rate) : undefined;
+    this.gamePlan = this.scripted ? new GameWorkload(duration, this.gameTier, this.rate, this.reservedBusiness) : undefined;
     const scheduler = new LoadScheduler(this.rate,
       duration,
       this.profile.workload.producer_count ?? 8, this.profile.workload.max_inflight_samples ?? 256,
-      (index, lane) => this.produce(index, lane), this.gamePlan);
+      (index, lane) => this.produce(index, lane), this.gamePlan,
+      row => this.store!.append('business-schedule.jsonl', { ...row, run_id: this.store!.runID,
+        measurement_phase: this.phase, workload_revision: this.workloadRevision,
+        deadline_scope: 'admission_not_HTTP_completion', operation: this.gamePlan!.step(row.index - 1).name }));
     this.scheduler = scheduler;
     this.onGamePhase();
     // start event precedes the first admission and uses an explicit empty count.
@@ -313,7 +320,7 @@ export class PerfRun {
   private async produceGame(index: number, lane: number, sdkOn: boolean): Promise<boolean> {
     const step = this.gamePlan!.step(index - 1), config = this.profile!.sdk_config;
     const tags = { run_id: this.store!.runID, index, logical_lane: lane, cycle: step.cycle,
-      phase: this.phase, workload_revision: GAME_WORKLOAD, operation: step.name };
+      phase: this.phase, workload_revision: this.workloadRevision, operation: step.name };
     const prepared = (key: GameBudgetKey) => { this.preparedBudget[key] = (this.preparedBudget[key] ?? 0) + 1; };
     if (step.command && !this.onGameStep(step)) throw new Error('Game command adapter unavailable');
     if (step.command === 'move') prepared('moves'); if (step.command === 'fire') prepared('fires');
@@ -419,8 +426,8 @@ export class PerfRun {
     const stats = this.scheduler?.snapshot() ?? {};
     const row = { run_id: this.store!.runID, scenario: this.scenario, phase, time_ms: Date.now(),
       metric: 'sample.generated', value: this.counters.generated, ...this.counters, ...stats,
-      measurement_contract_version: 1, scheduler: SCHEDULER,
-      ...(this.gamePlan ? { workload_revision: GAME_WORKLOAD, load_basis: 'scripted_budget_v1',
+      measurement_contract_version: 1, scheduler: this.schedulerIdentity,
+      ...(this.gamePlan ? { workload_revision: this.workloadRevision, load_basis: 'scripted_budget_v1',
         planned_duration_ms: this.gamePlan.duration_ms, workload_budgets: Object.fromEntries(
           Object.entries(this.gamePlan.budgets()).map(([key, planned]) => [key, { planned, completed: this.preparedBudget[key as GameBudgetKey] ?? 0 }])) } : {}),
       ...this.sampleDurations.fields('sample_duration', 'admitted_sample_including_http_and_sdk_calls'),

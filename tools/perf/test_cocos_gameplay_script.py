@@ -89,6 +89,43 @@ class CocosGameplayScriptTests(unittest.TestCase):
         profile = json.loads(path.read_text()); profile['engine']['scene'] = 'moving_2d'
         with self.assertRaises(ValueError): validate(profile)
 
+    def test_reserved_admission_defaults_preserve_explicit_historical_profiles(self):
+        source = json.loads((ROOT / 'cocos/configs/gameplay-scripted-creator3.json').read_text())
+        self.assertEqual(source['scenario_workload']['admission_policy'], 'business_reserved_v2')
+        del source['scenario_workload']['admission_policy']
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'retained.json'
+            for value in (source, {'schema_version': 2, 'extensions': {'cocos': {
+                    'scenario_workload': source['scenario_workload']}}}):
+                path.write_text(json.dumps(value))
+                host, evidence = resolve_profile(arguments('cocos', ['--profile', str(path)]))
+                self.assertEqual(host['scenario_workload']['admission_policy'], 'shared_v1')
+                self.assertEqual(evidence['config_sources']['extensions.cocos.scenario_workload.admission_policy'],
+                                 'retained_workload_default')
+        for policy in ('unknown', None, 3):
+            invalid = json.loads((ROOT / 'cocos/configs/gameplay-scripted-creator3.json').read_text())
+            invalid['scenario_workload']['admission_policy'] = policy
+            with self.assertRaises(ValueError): validate(invalid)
+        invalid['scenario_workload']['admission_policy'] = 'business_reserved_v2'
+        invalid['workload']['max_inflight_samples'] = 8
+        with self.assertRaises(ValueError): validate(invalid)
+
+    def test_rate_and_business_fidelity_are_separate_without_changing_the_v1_verdict(self):
+        counts = dict(steps=9000, logs=9000, actions=8910, views=6, http=9000,
+                      errors=90, moves=18, fires=15, rounds=6)
+        for revision in ('cocos-gameplay-scripted-v1', 'cocos-gameplay-scripted-v2'):
+            event = dict(workload_revision=revision, load_basis='scripted_budget_v1', duration_ms=180000,
+                         planned_duration_ms=180000, sample_target_count=9000, sample_completed_count=8999,
+                         workload_budgets={key: dict(planned=value, completed=value - int(key in
+                             ('steps', 'logs', 'actions', 'http', 'moves'))) for key, value in counts.items()})
+            result = workload_throughput({'case': {'event': event}})['case']
+            self.assertAlmostEqual(result['completed_throughput_ratio'], 8999/9000)
+            self.assertAlmostEqual(result['budget_completion_ratio'], 17/18)
+            self.assertAlmostEqual(result['throughput_ratio'], 17/18)
+            self.assertEqual(result['limiting_budgets'], ['moves'])
+            definition = metric_definition('throughput_ratio', {'workload_definition': {'implementation_id': revision}})
+            self.assertEqual(definition['version'], 'scripted-budget-1')
+
     def test_fixture_returns_exact_ascii_bytes_and_rejects_image_requests(self):
         with tempfile.TemporaryDirectory() as tmp, workload_fixture(Path(tmp) / 'http.jsonl', 'gameplay_scripted_v1') as env:
             url = urlsplit(env['FT_PERF_HTTP_URL']); client = http.client.HTTPConnection(url.hostname, url.port, timeout=3)

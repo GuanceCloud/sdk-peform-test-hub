@@ -98,7 +98,13 @@ def validate(config):
             require(sdk[group].get(key, choices[0]) in choices, f'unsupported {group}.{key}')
     elif config['platform'] == 'cocos':
         kind = config.get('scenario_workload', {'kind': 'legacy'})
-        require(kind in ({'kind': 'legacy'}, {'kind': 'gameplay_scripted_v1'}), 'unsupported Cocos workload')
+        require(isinstance(kind, dict) and set(kind) <= {'kind', 'admission_policy'}
+                and kind.get('kind') in ('legacy', 'gameplay_scripted_v1'), 'unsupported Cocos workload')
+        admission = kind.get('admission_policy', 'shared_v1')
+        require(admission in ('shared_v1', 'business_reserved_v2'), 'unsupported Cocos admission policy')
+        require(admission != 'business_reserved_v2' or (kind['kind'] == 'gameplay_scripted_v1'
+                and workload.get('max_inflight_samples', 256) > 8),
+                'reserved business admission requires scripted gameplay and at least 9 in-flight slots')
         if kind['kind'] == 'gameplay_scripted_v1':
             require(config['engine']['scene'] == 'gameplay_2d', 'scripted gameplay requires gameplay_2d')
             require(workload['light_rate_per_second'] == 1 and workload['medium_rate_per_second'] >= 2,

@@ -30,7 +30,7 @@ export interface PerfProfile {
   engine: { target_fps: number; quality: Quality; scene: 'static_ui' | 'moving_2d' | 'node_churn' | 'gameplay_2d' | 'battle_3d'; seed: number; dynamic_resolution: boolean;
     node_lifecycle?: 'none' | 'supply_wave_v1' };
   sdk_config: FTCocosReplayConfig;
-  scenario_workload?: { kind: 'legacy' | 'gameplay_scripted_v1' };
+  scenario_workload?: { kind: 'legacy' | 'gameplay_scripted_v1'; admission_policy?: 'shared_v1' | 'business_reserved_v2' };
   execution?: PerfExecution;
 }
 
@@ -82,8 +82,12 @@ export function validateProfile(value: unknown): PerfProfile {
   integer(p.workload.light_rate_per_second, 1, 500, 'light_rate_per_second');
   integer(p.workload.medium_rate_per_second, 1, 500, 'medium_rate_per_second');
   const kind = p.scenario_workload?.kind ?? 'legacy';
+  const admission = p.scenario_workload?.admission_policy === undefined ? 'shared_v1' : p.scenario_workload.admission_policy;
   if (!['legacy', 'gameplay_scripted_v1'].includes(kind) ||
-      (p.scenario_workload && Object.keys(p.scenario_workload).join(',') !== 'kind')) throw new Error('Unknown scenario workload');
+      (p.scenario_workload && Object.keys(p.scenario_workload).some(key => !['kind', 'admission_policy'].includes(key)))) throw new Error('Unknown scenario workload');
+  if (!['shared_v1', 'business_reserved_v2'].includes(admission) ||
+      (admission === 'business_reserved_v2' && (kind !== 'gameplay_scripted_v1' || (p.workload.max_inflight_samples ?? 256) <= 8)))
+    throw new Error('Reserved business admission requires scripted gameplay and at least 9 in-flight slots');
   if (kind === 'gameplay_scripted_v1') {
     if (p.engine.scene !== 'gameplay_2d') throw new Error('Scripted gameplay requires gameplay_2d');
     if (p.workload.light_rate_per_second !== 1 || p.workload.medium_rate_per_second < 2)

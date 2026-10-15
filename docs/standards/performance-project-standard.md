@@ -122,6 +122,19 @@ Keep historical v4 definitions unchanged and reject mismatched baseline revision
 Reports derive scripted target rates from the versioned plan, never the reserved
 legacy light value. Baselines select the same script and tier as their SDK run.
 
+Cocos `gameplay_scripted_v1` input composition supports versioned admission policies.
+The maintained `business_reserved_v2` policy records implementation
+`cocos-gameplay-scripted-v2`: reserve eight existing in-flight slots for business
+commands, retain the total capacity, and use an independent business cursor with
+a 1,000 ms admission deadline. Record business delays over 250 ms; pressure inputs
+retain the 250 ms expiration rule. These deadlines do not bound HTTP completion.
+Record planned, admitted, completed, failed, expired, capacity-rejected and
+phase-closed business inputs, with per-command timing evidence. Missing commands
+remain budget shortfalls. Preserve `shared_v1` for explicit historical profiles
+without this policy and reject baseline pairs across these workload revisions.
+Report completed-rate and budget ratios separately without changing their minimum
+as the scripted workload achievement or changing the acceptance threshold.
+
 ### 3.2 Precedence and Mapping
 
 - Common field precedence: explicit CLI > explicit profile > shared defaults.
